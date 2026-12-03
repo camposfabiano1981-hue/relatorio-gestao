@@ -73,8 +73,34 @@
 
   const isDireta = (tipo) => tipo === 'direta';
 
-  /** Organograma inicial (Seção I): só a moldura; as unidades são preenchidas pela UG. */
-  function organogramaPadrao(tipo) {
+  /**
+   * Estrutura do Poder Executivo de Corumbá/MS (dados públicos da legislação municipal). A pedido do usuário
+   * (2026-12-03), os relatórios da administração direta de Corumbá já começam com o organograma preenchido
+   * e ligado; o gerente de GAF ajusta o que for preciso.
+   */
+  const ORGANOGRAMA_CORUMBA = {
+    aplica: true,
+    titulo: 'Organograma da Estrutura Administrativa do Poder Executivo',
+    topo: 'Prefeito Municipal',
+    lateral: 'Vice-Prefeito(a)',
+    assessoria: 'Gabinete do Prefeito\nProcuradoria-Geral do Município\nSecretaria Especial de Articulação Política e Institucional\nControladoria-Geral do Município',
+    grupos: [
+      { titulo: 'Planejamento, Coordenação, Controle e Gestão', itens: 'Secretaria Municipal de Governo e Gestão Estratégica\nSecretaria Municipal de Planejamento, Receita e Administração\nAuditoria-Geral de Fazenda' },
+      { titulo: 'Fomento ao Desenvolvimento Integrado e Sustentável', itens: 'Secretaria Municipal de Infraestrutura e Serviços Públicos\nSecretaria Municipal de Desenvolvimento Econômico e Sustentável' },
+      { titulo: 'Desenvolvimento e Promoção Social', itens: 'Secretaria Municipal de Educação\nSecretaria Municipal de Saúde\nSecretaria Municipal de Assistência Social e Cidadania\nSecretaria Municipal de Segurança Pública e Defesa Social' },
+    ],
+    indireta: [
+      { titulo: 'Fundações', itens: 'Fundação da Cultura\nFundação de Desenvolvimento Urbano e Patrimônio Histórico\nFundação de Meio Ambiente do Pantanal\nFundação de Turismo do Pantanal\nFundação de Esportes de Corumbá' },
+      { titulo: 'Autarquias (Agências)', itens: 'Agência Municipal de Habitação e Regularização Fundiária de Corumbá\nAgência Municipal de Transporte e Trânsito\nAgência Municipal de Proteção e Defesa do Consumidor' },
+    ],
+    fonte: 'Fonte: Lei Complementar nº 287/2021, com as alterações posteriores; Diário Oficial do Município.',
+  };
+  const ehCorumba = (municipio, uf) => /^corumba\b/.test(String(municipio || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase())
+    && (!uf || uf === 'MS');
+
+  /** Organograma inicial (Seção I): só a moldura, que a UG preenche; na administração direta de Corumbá, já preenchido. */
+  function organogramaPadrao(tipo, municipio, uf) {
+    if (tipo === 'direta' && ehCorumba(municipio, uf)) return U.clone(ORGANOGRAMA_CORUMBA);
     const topo = {
       direta: 'Prefeito Municipal', camara: 'Presidente da Câmara Municipal', fundo: 'Gestor do Fundo',
       consorcio: 'Presidente do Consórcio', rpps: 'Diretor-Presidente',
@@ -235,7 +261,7 @@
         finalidades: tx.finalidades,
         delegacaoAplica: true,
         delegacao: tx.delegacao,
-        organograma: organogramaPadrao(o.tipo),
+        organograma: organogramaPadrao(o.tipo, o.municipio, o.uf),
       },
       s2: {
         intro: tx.intro2, loaNumero: '', loaData: '', baseDotacao: 'inicial',
@@ -332,6 +358,16 @@
     if (r.s2.contingenciamento === tx.antigos.contingenciamento) r.s2.contingenciamento = tx.contingenciamento;
     if (r.s6.declaracao === tx.antigos.osNao) r.s6.declaracao = tx.osNao;
     if (r.s7.declaracao === tx.antigos.mroscNao) r.s7.declaracao = tx.mroscNao;
+    // Organograma de Corumbá (2026-12-03): preenche o que ainda for só a moldura vazia. Fica ligado
+    // se a lista de unidades estiver vazia; havendo lista, a unidade decide quando ligar.
+    const c = r.config;
+    if (c.tipoEntidade === 'direta' && ehCorumba(c.municipio, c.uf)) {
+      const semAplica = (o) => JSON.stringify(Object.assign({}, o, { aplica: false }));
+      if (semAplica(r.s1.organograma) === semAplica(organogramaPadrao('direta'))) {
+        const ligado = r.s1.organograma.aplica || !String(r.s1.unidades || '').trim();
+        r.s1.organograma = Object.assign(organogramaPadrao('direta', c.municipio, c.uf), { aplica: ligado });
+      }
+    }
     r.schema = SCHEMA_VERSION;
     return r;
   }
