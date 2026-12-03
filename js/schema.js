@@ -94,8 +94,10 @@
       { titulo: 'Fundações', itens: 'Fundação da Cultura\nFundação de Desenvolvimento Urbano e Patrimônio Histórico\nFundação de Meio Ambiente do Pantanal\nFundação de Turismo do Pantanal\nFundação de Esportes de Corumbá' },
       { titulo: 'Autarquias (Agências)', itens: 'Agência Municipal de Habitação e Regularização Fundiária de Corumbá\nAgência Municipal de Transporte e Trânsito\nAgência Municipal de Proteção e Defesa do Consumidor' },
     ],
-    fonte: 'Fonte: Lei Complementar nº 287/2021, com as alterações posteriores; Diário Oficial do Município.',
+    fonte: 'Fonte: Lei Complementar nº 287/2021, alterada pela Lei Complementar nº 349/2024; Diário Oficial do Município.',
   };
+  /** Fonte usada antes da confirmação da LC nº 349/2024 (2026-12-03); migrate() troca se ainda não foi editada. */
+  const FONTE_CORUMBA_ANTIGA = 'Fonte: Lei Complementar nº 287/2021, com as alterações posteriores; Diário Oficial do Município.';
   const ehCorumba = (municipio, uf) => /^corumba\b/.test(String(municipio || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase())
     && (!uf || uf === 'MS');
 
@@ -376,6 +378,7 @@
         if (novo.aplica && vinculadaCorumba(tipo, c.municipio, c.uf) && r.s1.estrutura === tx.estrutura) r.s1.estrutura = tx.estruturaVinculada;
       }
     }
+    if (r.s1.organograma && r.s1.organograma.fonte === FONTE_CORUMBA_ANTIGA) r.s1.organograma.fonte = ORGANOGRAMA_CORUMBA.fonte;
     r.schema = SCHEMA_VERSION;
     return r;
   }
