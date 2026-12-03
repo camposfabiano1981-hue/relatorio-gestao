@@ -75,8 +75,9 @@
 
   /**
    * Estrutura do Poder Executivo de Corumbá/MS (dados públicos da legislação municipal). A pedido do usuário
-   * (2026-12-03), os relatórios da administração direta de Corumbá já começam com o organograma preenchido
-   * e ligado; o gerente de GAF ajusta o que for preciso.
+   * (2026-12-03), todos os relatórios de Corumbá já começam com o organograma preenchido; o gerente de GAF
+   * ajusta o que for preciso. Fica ligado na administração direta e nas unidades vinculadas ao Executivo
+   * (TIPOS_EXECUTIVO); na Câmara e no consórcio, que não integram o Executivo, começa desligado.
    */
   const ORGANOGRAMA_CORUMBA = {
     aplica: true,
@@ -98,9 +99,13 @@
   const ehCorumba = (municipio, uf) => /^corumba\b/.test(String(municipio || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase())
     && (!uf || uf === 'MS');
 
-  /** Organograma inicial (Seção I): só a moldura, que a UG preenche; na administração direta de Corumbá, já preenchido. */
+  const TIPOS_EXECUTIVO = ['direta', 'autarquia', 'fundacao', 'fundo', 'rpps', 'empresa'];
+  /** Unidade de Corumbá vinculada ao Executivo, mas fora da administração direta: o texto da estrutura situa a unidade no organograma. */
+  const vinculadaCorumba = (tipo, municipio, uf) => tipo !== 'direta' && TIPOS_EXECUTIVO.includes(tipo) && ehCorumba(municipio, uf);
+
+  /** Organograma inicial (Seção I): só a moldura, que a UG preenche; em Corumbá, já preenchido. */
   function organogramaPadrao(tipo, municipio, uf) {
-    if (tipo === 'direta' && ehCorumba(municipio, uf)) return U.clone(ORGANOGRAMA_CORUMBA);
+    if (ehCorumba(municipio, uf)) return Object.assign(U.clone(ORGANOGRAMA_CORUMBA), { aplica: TIPOS_EXECUTIVO.includes(tipo) });
     const topo = {
       direta: 'Prefeito Municipal', camara: 'Presidente da Câmara Municipal', fundo: 'Gestor do Fundo',
       consorcio: 'Presidente do Consórcio', rpps: 'Diretor-Presidente',
@@ -157,6 +162,7 @@
         + (consolidado ? 'Prestação de Contas Consolidada' : 'Prestação de Contas')
         + ' referente ao exercício financeiro de {exercicio} são verdadeiros, íntegros e fidedignos, estando de acordo com os registros contábeis e administrativos, bem como com as normas estabelecidas pelo {tribunal}, em especial a {resolucao}.',
       intro1, estrutura, finalidades, delegacao,
+      estruturaVinculada: `A posição ${daUnidade} na estrutura administrativa do Poder Executivo do Município de {municipio} está representada no organograma a seguir, conforme a legislação específica em vigor.`,
       intro2: `Apresenta-se${consolidado ? ', de forma consolidada,' : ''} a relação dos programas constantes da Lei Orçamentária Anual (LOA) {loa}, com o comparativo entre as metas físicas e financeiras previstas e as efetivamente realizadas, bem como as justificativas para as ações não executadas ou parcialmente executadas, em cumprimento ao art. 74 da Constituição Federal e às normas do {tribunal}.`,
       analise: 'De forma geral, observa-se [[avaliar o desempenho da execução das metas físicas e financeiras]].\nO desempenho global evidencia [[compatibilidade/incompatibilidade]] entre o planejamento orçamentário e a capacidade de execução, demonstrando a condução da política fiscal e administrativa ao longo do exercício.',
       justificativasIntro: 'Para os programas que apresentaram execução financeira inferior a 100%, destacam-se as seguintes justificativas:',
@@ -256,7 +262,7 @@
       s1: {
         intro: tx.intro1,
         responsaveis: responsaveisPadrao(o.tipo, ano),
-        estrutura: tx.estrutura,
+        estrutura: vinculadaCorumba(o.tipo, o.municipio, o.uf) ? tx.estruturaVinculada : tx.estrutura,
         unidades: '',
         finalidades: tx.finalidades,
         delegacaoAplica: true,
@@ -358,14 +364,16 @@
     if (r.s2.contingenciamento === tx.antigos.contingenciamento) r.s2.contingenciamento = tx.contingenciamento;
     if (r.s6.declaracao === tx.antigos.osNao) r.s6.declaracao = tx.osNao;
     if (r.s7.declaracao === tx.antigos.mroscNao) r.s7.declaracao = tx.mroscNao;
-    // Organograma de Corumbá (2026-12-03): preenche o que ainda for só a moldura vazia. Fica ligado
-    // se a lista de unidades estiver vazia; havendo lista, a unidade decide quando ligar.
-    const c = r.config;
-    if (c.tipoEntidade === 'direta' && ehCorumba(c.municipio, c.uf)) {
+    // Organograma de Corumbá (2026-12-03): preenche o que ainda for só a moldura vazia. Liga como num
+    // relatório novo, desde que a lista de unidades esteja vazia; havendo lista, a unidade decide quando ligar.
+    const c = r.config, tipo = c.tipoEntidade;
+    if (ehCorumba(c.municipio, c.uf)) {
       const semAplica = (o) => JSON.stringify(Object.assign({}, o, { aplica: false }));
-      if (semAplica(r.s1.organograma) === semAplica(organogramaPadrao('direta'))) {
-        const ligado = r.s1.organograma.aplica || !String(r.s1.unidades || '').trim();
-        r.s1.organograma = Object.assign(organogramaPadrao('direta', c.municipio, c.uf), { aplica: ligado });
+      if (semAplica(r.s1.organograma) === semAplica(organogramaPadrao(tipo))) {
+        const novo = organogramaPadrao(tipo, c.municipio, c.uf);
+        novo.aplica = r.s1.organograma.aplica || (novo.aplica && !String(r.s1.unidades || '').trim());
+        r.s1.organograma = novo;
+        if (novo.aplica && vinculadaCorumba(tipo, c.municipio, c.uf) && r.s1.estrutura === tx.estrutura) r.s1.estrutura = tx.estruturaVinculada;
       }
     }
     r.schema = SCHEMA_VERSION;
@@ -408,5 +416,7 @@
   RG.schema = {
     SCHEMA_VERSION, TIPOS, NATUREZAS, ESTADOS, SITUACOES, MODALIDADES, MARCADORES,
     textosPadrao, newReport, migrate, duplicateForNextYear,
+    /** Chave do texto-padrão da estrutura organizacional para o botão "Restaurar texto-padrão". */
+    chaveEstrutura: (r) => (r.s1.organograma && r.s1.organograma.aplica && vinculadaCorumba(r.config.tipoEntidade, r.config.municipio, r.config.uf) ? 'estruturaVinculada' : 'estrutura'),
   };
 })(window.RG = window.RG || {});

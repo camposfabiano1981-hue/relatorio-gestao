@@ -461,7 +461,7 @@
           newRow: () => ({ cargo: '', nome: '', registro: '', portaria: '', inicio: `${r.config.exercicio}-01-01`, fim: `${r.config.exercicio}-12-31` }),
         })),
       card('Estrutura Organizacional', null,
-        textArea('Texto', 's1.estrutura', { defaultKey: 'estrutura' }),
+        textArea('Texto', 's1.estrutura', { defaultKey: S.chaveEstrutura(r) }),
         toggle('Incluir organograma no documento (substitui a lista de unidades)', 's1.organograma.aplica'),
         ug.organograma && ug.organograma.aplica
           ? editorOrganograma()
