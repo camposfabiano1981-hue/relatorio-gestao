@@ -110,6 +110,29 @@
       ta, tools);
   }
 
+  /** Texto livre de várias linhas, sem as dicas de formatação (usado nas fichas). */
+  function campoLivre(label, path, opts) {
+    const o = opts || {};
+    const ta = h('textarea', {
+      rows: o.rows || 2, value: val(path) || '', placeholder: o.placeholder,
+      oninput: (e) => { setVal(path, e.target.value); autoGrow(e.target); },
+    });
+    requestAnimationFrame(() => autoGrow(ta));
+    return h('label', { class: 'field' + (o.wide ? ' wide' : '') + (o.full ? ' full' : '') },
+      h('span', { class: 'lbl' }, label), ta, o.help ? h('span', { class: 'help' }, o.help) : null);
+  }
+
+  /** Valor em reais (aceita "1.234,56"); grava número, como as tabelas. */
+  function campoValor(label, path) {
+    const v = val(path);
+    return h('label', { class: 'field' }, h('span', { class: 'lbl' }, label),
+      h('input', {
+        type: 'text', class: 'num', inputmode: 'decimal', value: typeof v === 'number' ? U.money(v) : v == null ? '' : v,
+        oninput: (e) => { const n = U.parseNum(e.target.value); setVal(path, e.target.value.trim() === '' ? '' : isFinite(n) ? n : e.target.value); },
+        onblur: (e) => { const x = val(path); if (typeof x === 'number') e.target.value = U.money(x); },
+      }));
+  }
+
   function toggle(label, path, opts) {
     const o = opts || {};
     return h('label', { class: 'toggle' },
@@ -304,7 +327,7 @@
     { id: 's4', nav: 'IV – Transferências' },
     { id: 's5', nav: 'V – Licitações e contratos' },
     { id: 's6', nav: 'VI – Contrato de gestão (OS)' },
-    { id: 's7', nav: 'VII – Parcerias MROSC' },
+    { id: 's7', nav: 'VII – Termos de parceria' },
     { id: 's8', nav: 'VIII – Considerações finais' },
     { id: 'preview', nav: 'Pré-visualização' },
     { id: 'checks', nav: 'Verificações' },
@@ -387,7 +410,7 @@
     const ta = textArea('Texto da declaração', 'declaracao.texto', { defaultKey: 'declaracao', rows: 6 });
     ta.addEventListener('input', drawPrev);
     return [
-      card('Gestor signatário', 'Responsável pela declaração e pela assinatura do relatório.',
+      card('Gestor signatário', 'Responsável pela declaração e pela assinatura do relatório: o dirigente máximo da unidade, que deve assinar o relatório de gestão digitalmente (art. 10, § 1º, da Resolução TCE-MS nº 273/2025, com a redação da Res. 283/2026).',
         grid(
           field('Nome completo', 'declaracao.nome', { wide: true, required: true, onchange: drawPrev }),
           field('Cargo', 'declaracao.cargo', { wide: true, required: true, placeholder: 'Ex.: Prefeito Municipal', onchange: drawPrev }),
@@ -605,7 +628,7 @@
     const ugs = String(r.s1.unidades || '').split(/\r?\n/).map((l) => l.replace(/^[-•*]\s*/, '').trim()).filter(Boolean);
     if (r.identificacao.denominacao) ugs.unshift(r.identificacao.denominacao);
     return [
-      card('Convênios, Termos de Fomento, Termos de Colaboração, Acordos de Cooperação e Congêneres', 'Quadros sem linhas são apresentados no documento com a declaração de que não houve instrumentos daquela natureza.',
+      card('Convênios, Termos de Parceria e Instrumentos Congêneres', 'Quadros sem linhas são apresentados no documento com a declaração de que não houve instrumentos daquela natureza.',
         textArea('Texto introdutório', 's4.intro', { defaultKey: 'intro4' })),
       B.QUADROS.map((q, i) => card(`Quadro ${String.fromCharCode(65 + i)} – ${q.titulo}`, null,
         tableEditor({
@@ -663,54 +686,83 @@
 
   V.s6 = () => {
     const s6 = ctx.report.s6;
-    return [card('Acompanhamento de Contrato de Gestão com Organização Social', 'Lei Federal nº 9.637/1998 e legislação municipal específica.',
+    const novo = () => ({ os: '', contrato: '', vigencia: '', objeto: '', valor: '', conselho: '', prestacaoContas: '', servidores: '', bens: '', avaliacao: '' });
+    const fichas = s6.contratos.map((c, i) => {
+      const p = `s6.contratos.${i}.`;
+      const mover = (d) => () => {
+        const j = i + d;
+        if (j < 0 || j >= s6.contratos.length) return;
+        [s6.contratos[i], s6.contratos[j]] = [s6.contratos[j], s6.contratos[i]];
+        ctx.changed(); ctx.rerender();
+      };
+      return h('div', { class: 'comp ficha' },
+        h('div', { class: 'comp-head' }, h('strong', {}, `Contrato de gestão ${i + 1}`),
+          h('span', { class: 'ficha-acoes' },
+            h('button', { type: 'button', class: 'icon', title: 'Mover para cima', onclick: mover(-1), disabled: i === 0 || null }, '↑'),
+            h('button', { type: 'button', class: 'icon', title: 'Mover para baixo', onclick: mover(1), disabled: i === s6.contratos.length - 1 || null }, '↓'),
+            h('button', {
+              type: 'button', class: 'icon danger', title: 'Remover contrato',
+              onclick: () => { if (!confirm('Remover este contrato de gestão?')) return; s6.contratos.splice(i, 1); ctx.changed(); ctx.rerender(); },
+            }, '✕'))),
+        grid(
+          campoLivre('Organização Social', p + 'os', { wide: true, rows: 1 }),
+          field('Contrato nº', p + 'contrato'),
+          field('Vigência', p + 'vigencia', { placeholder: 'Ex.: 01/03/2024 a 28/02/2027' }),
+          campoLivre('Objeto', p + 'objeto', { full: true }),
+          campoLivre('Conselho de Administração: composição e atuação no exercício', p + 'conselho', { full: true, rows: 3 }),
+          campoValor('Recursos repassados no exercício (R$)', p + 'valor'),
+          campoLivre('Prestação de contas: situação, análise e aprovação', p + 'prestacaoContas', { wide: true }),
+          campoLivre('Avaliação dos resultados', p + 'avaliacao', { full: true, rows: 3 }),
+          campoLivre('Servidores da unidade cedidos à entidade', p + 'servidores', { wide: true, placeholder: 'Quantidade, cargos e período, ou “Não houve”' }),
+          campoLivre('Bens da unidade cedidos à entidade', p + 'bens', { wide: true, placeholder: 'Descrição e termo de permissão de uso, ou “Não houve”' })));
+    });
+    return [card('Acompanhamento de Contrato de Gestão com Organização Social',
+      'Lei Federal nº 9.637/1998 e legislação municipal. O Anexo II, item VI, da Resolução TCE-MS nº 273/2025 exige: dados do contrato e da entidade, com a composição e a atuação do Conselho de Administração; recursos repassados; prestação de contas e avaliação dos resultados; servidores e bens da unidade cedidos à entidade.',
       toggle('Houve contrato de gestão com Organização Social no exercício', 's6.aplica'),
       s6.aplica
         ? [textArea('Texto', 's6.texto', { defaultKey: 'os' }),
-          tableEditor({
-            rows: s6.contratos,
-            columns: [
-              { key: 'os', label: 'Organização Social', type: 'area' }, { key: 'contrato', label: 'Contrato nº', width: '11%' },
-              { key: 'objeto', label: 'Objeto', type: 'area' }, { key: 'valor', label: 'Valor Repassado (R$)', type: 'money', width: '15%' },
-              { key: 'avaliacao', label: 'Avaliação dos Resultados', type: 'area' },
-            ],
-            newRow: () => ({ os: '', contrato: '', objeto: '', valor: '', avaliacao: '' }),
-            totals: moneyTotals(['valor']),
-          })]
+          fichas.length ? fichas : h('p', { class: 'help' }, 'Nenhum contrato informado.'),
+          h('div', { class: 'table-actions' },
+            h('button', { type: 'button', class: 'btn small', onclick: () => { s6.contratos.push(novo()); ctx.changed(); ctx.rerender(); } }, '+ Adicionar contrato de gestão'),
+            s6.contratos.length ? h('span', { class: 'help' }, `Total repassado: R$ ${U.money(U.sum(s6.contratos, 'valor'))}`) : null)]
         : textArea('Declaração de não aplicabilidade', 's6.declaracao', { defaultKey: 'osNao' }))];
   };
 
   V.s7 = () => {
     const r = ctx.report, s7 = r.s7;
     const importar = () => {
-      const map = { fomento: 'Termo de Fomento', colaboracao: 'Termo de Colaboração' };
+      const map = { fomento: 'Termo de Fomento', colaboracao: 'Termo de Colaboração', termosParceria: 'Termo de Parceria (OSCIP)' };
       let n = 0;
-      Object.keys(map).forEach((k) => r.s4[k].forEach((x) => {
-        s7.parcerias.push({ osc: x.entidade, instrumento: map[k], numero: '', objeto: '', valor: x.valor, situacao: x.situacao });
+      Object.keys(map).forEach((k) => (r.s4[k] || []).forEach((x) => {
+        s7.parcerias.push({ osc: x.entidade, instrumento: map[k], numero: '', vigencia: '', objeto: '', valorTermo: '', valor: x.valor, situacao: '' });
         n++;
       }));
       ctx.changed(); ctx.rerender();
-      RG.toast(n ? `${n} parceria(s) importada(s) da Seção IV.` : 'Não há Termos de Fomento/Colaboração na Seção IV.');
+      RG.toast(n ? `${n} termo(s) importado(s) da Seção IV. Complete vigência, objeto, valor do termo e avaliação.` : 'Não há Termos de Fomento, Colaboração ou Parceria na Seção IV.');
     };
-    const qtdIV = r.s4.fomento.length + r.s4.colaboracao.length;
+    const qtdIV = r.s4.fomento.length + r.s4.colaboracao.length + (r.s4.termosParceria || []).length;
     return [
       card('Base Normativa', null, textArea('', 's7.base', { defaultKey: 'mroscBase' })),
-      card('Parcerias com Organizações da Sociedade Civil', null,
-        toggle('Houve parcerias com OSC (MROSC) no exercício', 's7.aplica'),
-        !s7.aplica && qtdIV ? h('div', { class: 'notice warn' }, `Atenção: a Seção IV possui ${qtdIV} Termo(s) de Fomento/Colaboração. Se houve parcerias com OSC, marque a opção acima para evitar contradição no relatório.`) : null,
+      card('Termos de Parceria', 'Anexo II, item VII, da Resolução TCE-MS nº 273/2025: termos vigentes e entidades parceiras; objeto, vigência e valor; valores repassados; avaliação dos resultados.',
+        toggle('Houve termos de parceria (MROSC ou OSCIP) vigentes no exercício', 's7.aplica'),
+        !s7.aplica && qtdIV ? h('div', { class: 'notice warn' }, `Atenção: a Seção IV possui ${qtdIV} Termo(s) de Fomento, Colaboração ou Parceria. Se houve parcerias, marque a opção acima para evitar contradição no relatório.`) : null,
         s7.aplica
           ? [textArea('Texto', 's7.texto', { defaultKey: 'mrosc' }),
-            h('div', { class: 'table-actions' }, h('button', { type: 'button', class: 'btn small', onclick: importar }, 'Importar Termos de Fomento/Colaboração da Seção IV')),
+            h('div', { class: 'table-actions' }, h('button', { type: 'button', class: 'btn small', onclick: importar }, 'Importar da Seção IV (fomento, colaboração e parceria)')),
             tableEditor({
               rows: s7.parcerias,
               columns: [
-                { key: 'osc', label: 'Organização da Sociedade Civil', type: 'area' },
-                { key: 'instrumento', label: 'Instrumento', list: ['Termo de Fomento', 'Termo de Colaboração', 'Acordo de Cooperação', 'Termo de Parceria (OSCIP)'], width: '15%' },
-                { key: 'numero', label: 'Nº / Ano', width: '9%' }, { key: 'objeto', label: 'Objeto', type: 'area' },
-                { key: 'valor', label: 'Valor Repassado (R$)', type: 'money', width: '14%' }, { key: 'situacao', label: 'Situação / Avaliação', type: 'area' },
+                { key: 'osc', label: 'Entidade parceira', type: 'area', width: '12%' },
+                { key: 'instrumento', label: 'Instrumento', list: ['Termo de Fomento', 'Termo de Colaboração', 'Acordo de Cooperação', 'Termo de Parceria (OSCIP)'], width: '13%' },
+                { key: 'numero', label: 'Nº / Ano', width: '8%' },
+                { key: 'vigencia', label: 'Vigência', type: 'area', width: '10%' },
+                { key: 'objeto', label: 'Objeto', type: 'area' },
+                { key: 'valorTermo', label: 'Valor do termo (R$)', type: 'money', width: '10%' },
+                { key: 'valor', label: 'Repassado no exercício (R$)', type: 'money', width: '10%' },
+                { key: 'situacao', label: 'Avaliação dos resultados', type: 'area', width: '13%' },
               ],
-              newRow: () => ({ osc: '', instrumento: 'Termo de Fomento', numero: '', objeto: '', valor: '', situacao: '' }),
-              totals: moneyTotals(['valor']),
+              newRow: () => ({ osc: '', instrumento: 'Termo de Fomento', numero: '', vigencia: '', objeto: '', valorTermo: '', valor: '', situacao: '' }),
+              totals: moneyTotals(['valorTermo', 'valor']),
             })]
           : textArea('Declaração de não aplicabilidade', 's7.declaracao', { defaultKey: 'mroscNao' })),
     ];
@@ -746,10 +798,12 @@
   V.checks = () => {
     const issues = B.validate(ctx.report);
     const nome = Object.fromEntries(SECTIONS.map((s) => [s.id, s.nav]));
-    if (!issues.length) return [card('Verificações', null, h('p', { class: 'ok-msg' }, '✓ Nenhuma pendência encontrada. O relatório está pronto para ser gerado.'))];
+    const assinatura = /273\/2025/.test(ctx.report.config.resolucao || '') ? h('div', { class: 'notice info' }, h('strong', {}, 'Assinatura: '),
+      'o relatório de gestão deve ser assinado digitalmente pelo dirigente máximo da unidade (art. 10, § 1º, da Resolução TCE-MS nº 273/2025, com a redação da Res. 283/2026). Gere o PDF e assine com o certificado digital, por exemplo no Assinador SERPRO.') : null;
+    if (!issues.length) return [assinatura, card('Verificações', null, h('p', { class: 'ok-msg' }, '✓ Nenhuma pendência encontrada. O relatório está pronto para ser gerado.'))];
     const order = { erro: 0, alerta: 1, info: 2 };
     issues.sort((a, b) => order[a.nivel] - order[b.nivel]);
-    return [card('Verificações de consistência', 'Pendências e inconsistências detectadas automaticamente. Clique para ir à seção.',
+    return [assinatura, card('Verificações de consistência', 'Pendências e inconsistências detectadas automaticamente. Clique para ir à seção.',
       h('ul', { class: 'issues' }, issues.map((it) => h('li', { class: 'issue ' + it.nivel },
         h('span', { class: 'tag' }, { erro: 'Erro', alerta: 'Alerta', info: 'Info' }[it.nivel]),
         h('a', { href: `#/r/${ctx.report.id}/${it.secao}` }, nome[it.secao] || it.secao),

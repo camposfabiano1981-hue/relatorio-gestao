@@ -288,7 +288,7 @@
 
   function assinarUsuarios(cb, falha) {
     return db.collection('usuarios').onSnapshot(
-      (s) => cb(s.docs.map((d) => Object.assign(docDados(d), { uid: d.id })).sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'))),
+      (s) => cb(s.docs.map((d) => Object.assign(docDados(d), { uid: d.id })).sort((a, b) => String(a.nome || '').localeCompare(String(b.nome || ''), 'pt-BR'))),
       (e) => falha && falha(mensagem(e)));
   }
 
@@ -343,7 +343,7 @@
   function assinarUGs(cb, falha) {
     const q = usuario.perfil === 'master' ? db.collection('ugs') : db.collection('ugs').where('gerentes', 'array-contains', usuario.uid);
     return q.onSnapshot(
-      (s) => cb(s.docs.map(docDados).sort((a, b) => (a.sigla || a.nome).localeCompare(b.sigla || b.nome, 'pt-BR'))),
+      (s) => cb(s.docs.map(docDados).sort((a, b) => String(a.sigla || a.nome || '').localeCompare(String(b.sigla || b.nome || ''), 'pt-BR'))),
       (e) => falha && falha(mensagem(e)));
   }
 

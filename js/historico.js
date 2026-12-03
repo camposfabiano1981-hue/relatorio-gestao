@@ -275,7 +275,7 @@
 
     function opcoes() {
       const tipoAtual = filtro.tipo, usuarioAtual = filtro.usuario;
-      const tipos = [...new Set(itens.map((x) => x.tipo))].sort((a, b) => (TIPOS_LOG[a] || a).localeCompare(TIPOS_LOG[b] || b, 'pt-BR'));
+      const tipos = [...new Set(itens.map((x) => x.tipo))].sort((a, b) => String(TIPOS_LOG[a] || a || '').localeCompare(String(TIPOS_LOG[b] || b || ''), 'pt-BR'));
       selTipo.innerHTML = '';
       selTipo.append(h('option', { value: '' }, 'Todos os eventos'), ...tipos.map((t) => h('option', { value: t, selected: t === tipoAtual || null }, TIPOS_LOG[t] || t)));
       const usuarios = new Map(itens.map((x) => [x.uid, x.nome]));

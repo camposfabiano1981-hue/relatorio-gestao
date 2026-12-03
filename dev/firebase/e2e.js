@@ -97,7 +97,7 @@ async function novaPagina(browser, nome) {
   // ESCALA=2 gera capturas em alta resolução, sem os avisos (para apresentação)
   const ctx = await browser.newContext({ viewport: { width: 1360, height: 900 }, deviceScaleFactor: +(process.env.ESCALA || 1) });
   const page = await ctx.newPage();
-  page.on('pageerror', (e) => erros.push(`[${nome}] pageerror: ${e.message}`));
+  page.on('pageerror', (e) => erros.push(`[${nome}] pageerror: ${e.stack || e.message}`));
   page.on('console', (m) => {
     // recusas esperadas das regras aparecem como avisos do SDK; erros de verdade são registrados
     if (m.type() === 'error' && !/PERMISSION_DENIED|permission-denied|Missing or insufficient permissions|status of 4\d\d/.test(m.text())) erros.push(`[${nome}] ${m.text()}`);

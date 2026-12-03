@@ -128,7 +128,7 @@
       previdenciaNao: 'Não houve pagamento de benefícios previdenciários ' + (art === 'o' ? 'pelo' : 'pela') + ' {denominacao} no exercício de {exercicio}.',
       diretoria: 'Apresenta-se a seguir a discriminação da remuneração paga aos membros de diretoria e conselhos no exercício de {exercicio}:',
       diretoriaNao: (art === 'o' ? 'O' : 'A') + ' {denominacao} não possui diretorias e conselhos remunerados, razão pela qual não se aplica a divulgação dessas informações.',
-      intro4: `Relacionam-se a seguir os instrumentos de transferência de recursos vigentes ou com execução no exercício de {exercicio}${consolidado ? ', de forma consolidada,' : ''} nos quais ${art} {denominacao} figura como convenente, concedente ou partícipe, incluídos os instrumentos regulados pela Lei nº 13.019/2014 (MROSC – Marco Regulatório das Organizações da Sociedade Civil), pelo Decreto Federal nº 8.726/2016 e pela Lei Federal nº 11.107/2005 (consórcios públicos), quando aplicável.`,
+      intro4: `Relacionam-se a seguir os instrumentos de transferência de recursos vigentes ou com execução no exercício de {exercicio}${consolidado ? ', de forma consolidada,' : ''} nos quais ${art} {denominacao} figura como convenente, concedente ou partícipe, incluídos os instrumentos regulados pela Lei nº 13.019/2014 (MROSC – Marco Regulatório das Organizações da Sociedade Civil), pelo Decreto Federal nº 8.726/2016, pela Lei nº 9.790/1999 (termos de parceria com OSCIP) e pela Lei Federal nº 11.107/2005 (consórcios públicos), quando aplicável.`,
       intro5: `O demonstrativo a seguir apresenta o total${consolidado ? ' consolidado' : ''} das despesas empenhadas no exercício de {exercicio}, classificadas por modalidade licitatória, em conformidade com a Lei nº 14.133/2021 (Lei de Licitações e Contratos Administrativos). As informações foram extraídas do sistema de contabilidade pública.`,
       fonte5: 'Fonte: [[sistema contábil]]',
       imprensa: 'As publicações dos contratos, extratos e atos oficiais são realizadas nos veículos a seguir, conforme exigência da Lei nº 14.133/2021:',
@@ -237,7 +237,7 @@
         diretoriaNao: tx.diretoriaNao,
         diretoria: [],
       },
-      s4: { intro: tx.intro4, convenios: [], fomento: [], colaboracao: [], cooperacao: [] },
+      s4: { intro: tx.intro4, convenios: [], fomento: [], colaboracao: [], cooperacao: [], termosParceria: [] },
       s5: {
         intro: tx.intro5,
         modalidades: MODALIDADES.map((m) => ({ modalidade: m, qtd: '', valor: '' })),
@@ -268,11 +268,12 @@
       }
     })(r, base);
     if (!Array.isArray(r.s3.folha) || r.s3.folha.length !== 12) r.s3.folha = folhaPadrao();
-    // Registro profissional e portaria de nomeação dos responsáveis (incluídos em 2026-11).
-    (r.s1.responsaveis || []).forEach((p) => {
-      if (p.registro === undefined) p.registro = '';
-      if (p.portaria === undefined) p.portaria = '';
-    });
+    // Campos incluídos depois da criação do modelo: completa as linhas dos relatórios antigos.
+    const completar = (linhas, campos) => (linhas || []).forEach((l) => campos.forEach((k) => { if (l[k] === undefined) l[k] = ''; }));
+    completar(r.s1.responsaveis, ['registro', 'portaria']); // 2026-11
+    // Anexo II da Res. TCE-MS 273/2025, itens VI e VII (2026-12)
+    completar(r.s6.contratos, ['vigencia', 'conselho', 'prestacaoContas', 'servidores', 'bens']);
+    completar(r.s7.parcerias, ['vigencia', 'valorTermo']);
     r.schema = SCHEMA_VERSION;
     return r;
   }
@@ -302,10 +303,10 @@
     r.s3.terceirizados.forEach((t) => { t.valor = ''; });
     r.s3.beneficios.forEach((b) => { b.segurados = ''; b.valor = ''; });
     r.s3.diretoria.forEach((d) => { d.valor = ''; });
-    ['convenios', 'fomento', 'colaboracao', 'cooperacao'].forEach((k) => { r.s4[k] = []; });
+    ['convenios', 'fomento', 'colaboracao', 'cooperacao', 'termosParceria'].forEach((k) => { r.s4[k] = []; });
     r.s5.modalidades.forEach((m) => { m.qtd = ''; m.valor = ''; });
     r.s5.recomendacoes = [];
-    r.s6.contratos.forEach((c) => { c.valor = ''; c.avaliacao = ''; });
+    r.s6.contratos.forEach((c) => { c.valor = ''; c.avaliacao = ''; c.prestacaoContas = ''; });
     r.s7.parcerias = [];
     return r;
   }

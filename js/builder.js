@@ -14,6 +14,7 @@
     { key: 'fomento', titulo: 'Termos de Fomento (Lei nº 13.019/2014 – MROSC)' },
     { key: 'colaboracao', titulo: 'Termos de Colaboração (Lei nº 13.019/2014 – MROSC)' },
     { key: 'cooperacao', titulo: 'Acordos de Cooperação e Instrumentos Congêneres' },
+    { key: 'termosParceria', titulo: 'Termos de Parceria (Lei nº 9.790/1999 – OSCIP)' },
   ];
 
   function loaTexto(s2) {
@@ -267,7 +268,7 @@
     sec = 's4';
     const s4 = r.s4;
     add(secao('INFORMAÇÕES SOBRE TRANSFERÊNCIAS DE RECURSOS'));
-    add(h2('Convênios, Termos de Fomento, Termos de Colaboração, Acordos de Cooperação e Instrumentos Congêneres'), P(s4.intro));
+    add(h2('Discriminação de Convênios, Termos de Parceria e Instrumentos Congêneres'), P(s4.intro));
     QUADROS.forEach((q, i) => {
       add(h3(`Quadro ${String.fromCharCode(65 + i)} – ${q.titulo}`));
       const rows = s4[q.key] || [];
@@ -310,10 +311,27 @@
     add(secao('ACOMPANHAMENTO DE CONTRATO DE GESTÃO COM ORGANIZAÇÃO SOCIAL'));
     if (s6.aplica) {
       add(P(s6.texto));
-      add(table([{ header: 'Organização Social', w: 22 }, { header: 'Contrato nº', w: 12, align: 'center' }, { header: 'Objeto', w: 24 },
-        { header: 'Valor Repassado (R$)', w: 17, align: 'right' }, { header: 'Avaliação dos Resultados', w: 25 }],
-      s6.contratos.map((x) => [cell(x.os), C(x.contrato), cell(x.objeto), R(x.valor), cell(x.avaliacao)]),
-      totalRow(3, 'TOTAL', [R(U.sum(s6.contratos, 'valor')), cell('')])));
+      if (s6.contratos.length) {
+        add(table([{ header: 'Organização Social', w: 36 }, { header: 'Contrato nº', w: 16, align: 'center' },
+          { header: 'Vigência', w: 24, align: 'center' }, { header: 'Recursos Repassados (R$)', w: 24, align: 'right' }],
+        s6.contratos.map((x) => [cell(x.os), C(x.contrato), C(x.vigencia), R(x.valor)]),
+        totalRow(3, 'TOTAL', [R(U.sum(s6.contratos, 'valor'))])));
+        s6.contratos.forEach((x, i) => {
+          add(h3(`Contrato de Gestão${x.contrato ? ` nº ${x.contrato}` : ''} – ${x.os || `Organização Social ${i + 1}`}`));
+          add(table([{ header: 'Item', w: 32 }, { header: 'Informação', w: 68 }], [
+            ['Objeto', x.objeto],
+            ['Vigência', x.vigencia],
+            ['Conselho de Administração (composição e atuação)', x.conselho],
+            ['Recursos públicos repassados no exercício', U.isBlank(x.valor) ? '' : `R$ ${U.money(U.num(x.valor))}`],
+            ['Prestação de contas', x.prestacaoContas],
+            ['Avaliação dos resultados', x.avaliacao],
+            ['Servidores da unidade cedidos à entidade', x.servidores],
+            ['Bens da unidade cedidos à entidade', x.bens],
+          ].map(([k, v]) => [cell(k, { bold: true }), cell(v || '—')])));
+        });
+      } else {
+        add(p('Não foram informados contratos de gestão.'));
+      }
     } else {
       add(P(s6.declaracao));
     }
@@ -321,14 +339,16 @@
     // VII – MROSC
     sec = 's7';
     const s7 = r.s7;
-    add(secao('AVALIAÇÃO DE PARCERIAS COM ORGANIZAÇÕES DA SOCIEDADE CIVIL – MROSC'));
+    add(secao('AVALIAÇÃO DE TERMOS DE PARCERIA'));
     add(h3('Base Normativa'), P(s7.base));
     if (s7.aplica) {
-      add(h3('Parcerias Vigentes no Exercício'), P(s7.texto));
-      add(table([{ header: 'Organização da Sociedade Civil', w: 22 }, { header: 'Instrumento', w: 13 }, { header: 'Nº / Ano', w: 9, align: 'center' },
-        { header: 'Objeto', w: 20 }, { header: 'Valor Repassado (R$)', w: 15, align: 'right' }, { header: 'Situação / Avaliação', w: 21 }],
-      s7.parcerias.map((x) => [cell(x.osc), cell(x.instrumento), C(x.numero), cell(x.objeto), R(x.valor), cell(x.situacao)]),
-      totalRow(4, 'TOTAL', [R(U.sum(s7.parcerias, 'valor')), cell('')])));
+      add(h3('Termos de Parceria Vigentes no Exercício'), P(s7.texto));
+      add(table([{ header: 'Entidade Parceira', w: 14 }, { header: 'Instrumento / Nº', w: 12 }, { header: 'Vigência', w: 15, align: 'center' },
+        { header: 'Objeto', w: 14 }, { header: 'Valor do Termo (R$)', w: 11, align: 'right' }, { header: 'Repassado no Exercício (R$)', w: 11, align: 'right' },
+        { header: 'Avaliação dos Resultados', w: 23 }],
+      s7.parcerias.map((x) => [cell(x.osc), cell([x.instrumento, x.numero ? `nº ${x.numero}` : ''].filter(Boolean).join(' ')), C(x.vigencia),
+        cell(x.objeto), R(x.valorTermo), R(x.valor), cell(x.situacao)]),
+      totalRow(4, 'TOTAL', [R(U.sum(s7.parcerias, 'valorTermo')), R(U.sum(s7.parcerias, 'valor')), cell('')])));
     } else {
       add(h3('Declaração'), P(s7.declaracao));
     }
@@ -458,10 +478,28 @@
 
     // VI / VII
     if (r.s6.aplica && !r.s6.contratos.length) add('alerta', 's6', 'Contrato de gestão com OS marcado como aplicável, mas nenhum contrato foi informado.');
-    if (r.s7.aplica && !r.s7.parcerias.length) add('alerta', 's7', 'Parcerias MROSC marcadas como aplicáveis, mas nenhuma parceria foi informada.');
-    const mroscIV = s4.fomento.length + s4.colaboracao.length;
+    if (r.s6.aplica) {
+      // Anexo II, VI, da Res. TCE-MS 273/2025: conselho, recursos, prestação de contas, resultados e recursos cedidos
+      const itensVI = [['vigencia', 'vigência'], ['conselho', 'composição e atuação do Conselho de Administração'],
+        ['valor', 'recursos repassados'], ['prestacaoContas', 'prestação de contas'], ['avaliacao', 'avaliação dos resultados'],
+        ['servidores', 'servidores cedidos (ou “Não houve”)'], ['bens', 'bens cedidos (ou “Não houve”)']];
+      r.s6.contratos.forEach((x, i) => {
+        const falta = itensVI.filter(([k]) => U.isBlank(x[k]) || !String(x[k]).trim()).map(([, t]) => t);
+        if (falta.length) add('alerta', 's6', `Contrato de gestão ${x.os || i + 1}: não informado(s) ${falta.join(', ')} (Anexo II, VI).`);
+      });
+    }
+    if (r.s7.aplica && !r.s7.parcerias.length) add('alerta', 's7', 'Termos de parceria marcados como aplicáveis, mas nenhum termo foi informado.');
+    if (r.s7.aplica) {
+      // Anexo II, VII: objeto, vigência, valor do termo, valores repassados e avaliação dos resultados
+      [['vigencia', 'vigência'], ['valorTermo', 'valor do termo'], ['valor', 'valor repassado no exercício'], ['situacao', 'avaliação dos resultados']]
+        .forEach(([k, t]) => {
+          const n = r.s7.parcerias.filter((x) => U.isBlank(x[k]) || !String(x[k]).trim()).length;
+          if (n) add('alerta', 's7', `${n} termo(s) de parceria sem ${t} (Anexo II, VII).`);
+        });
+    }
+    const mroscIV = s4.fomento.length + s4.colaboracao.length + (s4.termosParceria || []).length;
     if (!r.s7.aplica && mroscIV) {
-      add('alerta', 's7', `Há ${mroscIV} Termo(s) de Fomento/Colaboração na Seção IV, mas a Seção VII declara que não houve parcerias com OSC. Revise para evitar contradição.`);
+      add('alerta', 's7', `Há ${mroscIV} Termo(s) de Fomento, Colaboração ou Parceria na Seção IV, mas a Seção VII declara que não houve termos de parceria. Revise para evitar contradição.`);
     }
 
     // Textos: orientações [[...]] e marcadores {x} não resolvidos no documento final

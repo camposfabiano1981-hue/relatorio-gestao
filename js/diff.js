@@ -141,7 +141,7 @@
     config: 'Capa e configurações', identificacao: 'I – Informações gerais', declaracao: 'Declaração de veracidade',
     s1: 'I – Informações gerais', s2: 'II – Gestão orçamentária', s3: 'III – Pessoas e terceirização',
     s4: 'IV – Transferências', s5: 'V – Licitações e contratos', s6: 'VI – Contrato de gestão (OS)',
-    s7: 'VII – Parcerias MROSC', s8: 'VIII – Considerações finais',
+    s7: 'VII – Termos de parceria', s8: 'VIII – Considerações finais',
   };
   const SECAO_DO_RAMO = { config: 'capa', identificacao: 's1', declaracao: 'declaracao' };
 
@@ -177,14 +177,15 @@
     's3.diretoriaNao': 'Diretoria e conselhos (não aplicabilidade)', 's3.diretoria': 'Remuneração de diretoria e conselhos',
     's4.intro': 'Texto introdutório', 's4.convenios': 'Quadro A – Convênios', 's4.fomento': 'Quadro B – Termos de Fomento',
     's4.colaboracao': 'Quadro C – Termos de Colaboração', 's4.cooperacao': 'Quadro D – Acordos de Cooperação',
+    's4.termosParceria': 'Quadro E – Termos de Parceria (OSCIP)',
     's5.intro': 'Texto introdutório', 's5.modalidades': 'Despesas por modalidade de licitação', 's5.fonte': 'Fonte',
     's5.imprensaTexto': 'Imprensa oficial (texto)', 's5.imprensa': 'Órgão de imprensa oficial',
     's5.controleTexto': 'Recomendações do controle interno (texto)', 's5.controleQuadro': 'Incluir quadro de recomendações',
     's5.recomendacoes': 'Quadro de recomendações e providências',
     's6.aplica': 'Houve contrato de gestão com OS', 's6.texto': 'Texto', 's6.declaracao': 'Declaração de não aplicabilidade',
     's6.contratos': 'Contratos de gestão',
-    's7.aplica': 'Houve parcerias com OSC', 's7.base': 'Base normativa', 's7.texto': 'Texto',
-    's7.declaracao': 'Declaração de não aplicabilidade', 's7.parcerias': 'Parcerias com OSC',
+    's7.aplica': 'Houve termos de parceria', 's7.base': 'Base normativa', 's7.texto': 'Texto',
+    's7.declaracao': 'Declaração de não aplicabilidade', 's7.parcerias': 'Termos de parceria',
     's8.texto': 'Considerações finais', 's8.complementares': 'Seções complementares', 's8.assinaturas': 'Assinaturas',
   };
 
@@ -200,6 +201,8 @@
     recomendacao: 'Recomendação', providencia: 'Providência', os: 'Organização Social', contrato: 'Contrato nº',
     objeto: 'Objeto', avaliacao: 'Avaliação', osc: 'OSC', instrumento: 'Instrumento', numero: 'Nº / ano',
     titulo: 'Título', texto: 'Texto', campo: 'Campo', info: 'Informação', mes: 'Mês',
+    vigencia: 'Vigência', conselho: 'Conselho de Administração', prestacaoContas: 'Prestação de contas',
+    servidores: 'Servidores cedidos', bens: 'Bens cedidos', valorTermo: 'Valor do termo',
   };
 
   /** Seção do editor a que pertence o caminho (capa, declaracao, s1…s8). */

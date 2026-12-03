@@ -204,6 +204,8 @@ input.invalid { border-color: var(--err); background: var(--err-bg); }
 .comp { border: 1px solid var(--line-soft); border-radius: 6px; padding: 10px 12px; margin-bottom: 10px; }
 .comp-head { display: flex; gap: 8px; align-items: center; }
 .comp-head input { font-weight: 600; }
+.ficha-acoes { margin-left: auto; display: inline-flex; gap: 2px; }
+.comp.ficha .comp-head { margin-bottom: 4px; }
 
 .pager { display: flex; justify-content: space-between; gap: 12px; margin-top: 24px; }
 

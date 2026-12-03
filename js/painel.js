@@ -56,7 +56,7 @@
   }
 
   const rotuloUG = (u) => (u.sigla ? `${u.sigla} – ${u.nome}` : u.nome);
-  const tituloRel = (m) => (m.ugSigla ? `${m.ugSigla} – ${m.ugNome}` : m.ugNome);
+  const tituloRel = (m) => (m.ugSigla ? `${m.ugSigla} – ${m.ugNome || ''}` : String(m.ugNome || m.ugId || m.id || ''));
   const nomesGerentes = (m) => (m.gerentesNomes || []).map((g) => g.nome).join(', ');
 
   function pendencias(m) {
