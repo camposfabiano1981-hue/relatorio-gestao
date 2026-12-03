@@ -73,6 +73,25 @@
 
   const isDireta = (tipo) => tipo === 'direta';
 
+  /** Organograma inicial (Seção I): só a moldura; as unidades são preenchidas pela UG. */
+  function organogramaPadrao(tipo) {
+    const topo = {
+      direta: 'Prefeito Municipal', camara: 'Presidente da Câmara Municipal', fundo: 'Gestor do Fundo',
+      consorcio: 'Presidente do Consórcio', rpps: 'Diretor-Presidente',
+    }[tipo] || 'Diretor-Presidente';
+    const lateral = { direta: 'Vice-Prefeito(a)', camara: 'Mesa Diretora', consorcio: 'Assembleia Geral' }[tipo] || '';
+    const grupos = tipo === 'direta'
+      ? ['Planejamento, Coordenação, Controle e Gestão', 'Fomento ao Desenvolvimento Integrado e Sustentável', 'Desenvolvimento e Promoção Social'].map((titulo) => ({ titulo, itens: '' }))
+      : [{ titulo: '', itens: '' }];
+    return {
+      aplica: false,
+      titulo: tipo === 'direta' ? 'Organograma da Estrutura Administrativa do Poder Executivo' : 'Organograma da Estrutura Organizacional',
+      topo, lateral, assessoria: '', grupos,
+      indireta: tipo === 'direta' ? [{ titulo: 'Fundações', itens: '' }, { titulo: 'Autarquias', itens: '' }] : [],
+      fonte: 'Fonte: [[lei de organização administrativa e alterações]].',
+    };
+  }
+
   function textosPadrao(tipo, consolidado) {
     const direta = isDireta(tipo);
     const artigo = tipo === 'fundo' || tipo === 'consorcio' ? 'O' : 'A';
@@ -216,6 +235,7 @@
         finalidades: tx.finalidades,
         delegacaoAplica: true,
         delegacao: tx.delegacao,
+        organograma: organogramaPadrao(o.tipo),
       },
       s2: {
         intro: tx.intro2, loaNumero: '', loaData: '', baseDotacao: 'inicial',

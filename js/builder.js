@@ -167,8 +167,13 @@
       .concat(comReg ? [C(x.registro)] : [], comPort ? [cell(x.portaria)] : [], [C(periodo(x))]))));
 
     add(h3('Estrutura Organizacional'), P(s1.estrutura));
-    const unidades = String(s1.unidades || '').split(/\r?\n/).map((l) => l.replace(/^[-•*]\s*/, '').trim()).filter(Boolean);
-    if (unidades.length) add({ t: 'ul', items: unidades.map((u) => U.runs(u)) });
+    const org = modeloOrganograma(r, T);
+    if (org) {
+      add({ t: 'organograma', titulo: T(s1.organograma.titulo), modelo: org }, source(s1.organograma.fonte));
+    } else {
+      const unidades = String(s1.unidades || '').split(/\r?\n/).map((l) => l.replace(/^[-•*]\s*/, '').trim()).filter(Boolean);
+      if (unidades.length) add({ t: 'ul', items: unidades.map((u) => U.runs(u)) });
+    }
     add(h3('Finalidades e Competências'), P(s1.finalidades));
     if (s1.delegacaoAplica) add(h3('Delegação de Competência'), P(s1.delegacao));
 
@@ -375,6 +380,21 @@
     };
   }
 
+  /** Modelo do organograma da Seção I (null quando desligado ou vazio). `fill` resolve os marcadores. */
+  function modeloOrganograma(r, fill) {
+    const o = r.s1 && r.s1.organograma;
+    if (!o || !o.aplica || !RG.organograma) return null;
+    const vars = fill ? null : variables(r);
+    const f = fill || ((x) => U.fill(x, vars));
+    const L = (txt) => RG.organograma.linhas(txt).map(f);
+    const m = {
+      topo: f(o.topo || ''), lateral: L(o.lateral), assessoria: L(o.assessoria),
+      grupos: (o.grupos || []).map((g) => ({ titulo: f(g.titulo || ''), itens: L(g.itens) })),
+      indireta: (o.indireta || []).map((g) => ({ titulo: f(g.titulo || ''), itens: L(g.itens) })),
+    };
+    return RG.organograma.temConteudo(m) ? m : null;
+  }
+
   // ---------- Verificações de consistência ----------
 
   function blockText(b) {
@@ -386,6 +406,11 @@
       case 'table': return b.rows.map((row) => row.cells.map((x) => (x ? x.text : '')).join(' ')).join('\n');
       case 'signs': return [b.local].concat(b.items.map((a) => `${a.nome} ${a.cargo}`)).join('\n');
       case 'cover': return [b.subtitulo, b.localData].join(' ');
+      case 'organograma': {
+        const m = b.modelo;
+        return [b.titulo, m.topo].concat(m.lateral, m.assessoria, ...m.grupos.map((g) => [g.titulo].concat(g.itens)),
+          ...m.indireta.map((g) => [g.titulo].concat(g.itens))).join('\n');
+      }
       default: return '';
     }
   }
@@ -417,6 +442,9 @@
     if (id.cep && !/^\d{2}\.?\d{3}-?\d{3}$/.test(id.cep.trim())) add('alerta', 's1', `CEP "${id.cep}" fora do formato 00.000-000.`);
     if (id.email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(id.email.trim())) add('alerta', 's1', `E-mail "${id.email}" inválido.`);
     if (!id.baseLegal) add('alerta', 's1', 'Base legal de criação não informada.');
+    if (r.s1.organograma && r.s1.organograma.aplica && !modeloOrganograma(r)) {
+      add('alerta', 's1', 'Organograma ligado, mas sem a autoridade do topo ou sem unidades. Enquanto isso, o documento mostra a lista de unidades.');
+    }
     const semNome = r.s1.responsaveis.filter((x) => !x.nome).length;
     if (!r.s1.responsaveis.length) add('alerta', 's1', 'Nenhum responsável informado.');
     else if (semNome) add('alerta', 's1', `${semNome} responsável(is) sem nome preenchido.`);
@@ -535,5 +563,5 @@
     return out;
   }
 
-  RG.builder = { build, validate, variables, execRatio, rpCalculado, folhaLiquida, competencia, QUADROS };
+  RG.builder = { build, validate, variables, execRatio, rpCalculado, folhaLiquida, competencia, modeloOrganograma, QUADROS };
 })(window.RG = window.RG || {});

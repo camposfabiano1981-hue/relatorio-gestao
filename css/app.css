@@ -206,6 +206,11 @@ input.invalid { border-color: var(--err); background: var(--err-bg); }
 .comp-head input { font-weight: 600; }
 .ficha-acoes { margin-left: auto; display: inline-flex; gap: 2px; }
 .comp.ficha .comp-head { margin-bottom: 4px; }
+.org-prev { border: 1px solid var(--line-soft); border-radius: 6px; background: #fff; padding: 10px; overflow-x: auto; }
+.org-prev svg { display: block; width: 100%; min-width: 560px; height: auto; }
+.d-org { margin: 10px 0 4px; text-align: center; }
+.d-org figcaption { font-weight: 700; font-size: .95em; margin-bottom: 6px; }
+.d-org svg { width: 100%; height: auto; }
 
 .pager { display: flex; justify-content: space-between; gap: 12px; margin-top: 24px; }
 

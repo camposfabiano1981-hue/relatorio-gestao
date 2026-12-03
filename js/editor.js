@@ -462,7 +462,10 @@
         })),
       card('Estrutura Organizacional', null,
         textArea('Texto', 's1.estrutura', { defaultKey: 'estrutura' }),
-        textArea('Órgãos, unidades e entidades (um por linha)', 's1.unidades', { rows: 6 })),
+        toggle('Incluir organograma no documento (substitui a lista de unidades)', 's1.organograma.aplica'),
+        ug.organograma && ug.organograma.aplica
+          ? editorOrganograma()
+          : textArea('Órgãos, unidades e entidades (um por linha)', 's1.unidades', { rows: 6 })),
       card('Finalidades e Competências', null, textArea('', 's1.finalidades', { defaultKey: 'finalidades' })),
       card('Delegação de Competência', null,
         toggle('Há delegação de competência a ser descrita', 's1.delegacaoAplica'),
@@ -635,7 +638,7 @@
 
   V.s4 = () => {
     const r = ctx.report;
-    const ugs = String(r.s1.unidades || '').split(/\r?\n/).map((l) => l.replace(/^[-•*]\s*/, '').trim()).filter(Boolean);
+    const ugs = unidadesSecao1(r);
     if (r.identificacao.denominacao) ugs.unshift(r.identificacao.denominacao);
     return [
       card('Convênios, Termos de Parceria e Instrumentos Congêneres', 'Quadros sem linhas vão para o documento com o texto de não ocorrência, que pode ser editado no próprio quadro.',
@@ -697,6 +700,76 @@
         }) : null),
     ];
   };
+
+  /** Organograma da Seção I: campos em texto (uma unidade por linha) e prévia ao vivo. */
+  function editorOrganograma() {
+    const o = ctx.report.s1.organograma;
+    const prev = h('div', { class: 'org-prev', 'aria-label': 'Prévia do organograma' });
+    const desenhar = () => {
+      const m = B.modeloOrganograma(ctx.report);
+      prev.innerHTML = m
+        ? RG.organograma.svg(m).svg // texto escapado pelo gerador
+        : '<p class="help">Preencha a autoridade do topo e ao menos uma unidade para ver a prévia.</p>';
+    };
+    let espera = null;
+    const agendar = () => { clearTimeout(espera); espera = setTimeout(desenhar, 250); };
+    const fichas = (lista, base, nome, rotuloTitulo, rotuloItens, ajudaItens) => lista.map((g, i) => {
+      const p = `${base}.${i}.`;
+      const mover = (d) => () => {
+        const j = i + d;
+        if (j < 0 || j >= lista.length) return;
+        [lista[i], lista[j]] = [lista[j], lista[i]];
+        ctx.changed(); ctx.rerender();
+      };
+      return h('div', { class: 'comp ficha' },
+        h('div', { class: 'comp-head' }, h('strong', {}, `${nome} ${i + 1}`),
+          h('span', { class: 'ficha-acoes' },
+            h('button', { type: 'button', class: 'icon', title: 'Mover para a esquerda / para cima', onclick: mover(-1), disabled: i === 0 || null }, '↑'),
+            h('button', { type: 'button', class: 'icon', title: 'Mover para a direita / para baixo', onclick: mover(1), disabled: i === lista.length - 1 || null }, '↓'),
+            h('button', {
+              type: 'button', class: 'icon danger', title: 'Remover',
+              onclick: () => { if (!confirm(`Remover ${nome.toLowerCase()} ${i + 1}?`)) return; lista.splice(i, 1); ctx.changed(); ctx.rerender(); },
+            }, '✕'))),
+        grid(
+          field(rotuloTitulo, p + 'titulo', { full: true }),
+          campoLivre(rotuloItens, p + 'itens', { full: true, rows: 3, help: ajudaItens })));
+    });
+    const area = h('div', { class: 'org-editor', oninput: agendar },
+      h('p', { class: 'help' }, 'Escreva uma unidade por linha. O desenho é montado automaticamente e sai igual na prévia, no PDF e no Word. Os marcadores, como {denominacao}, também valem aqui. Se o texto acima falar em “seguintes unidades”, ajuste-o, por exemplo: “… representada no organograma a seguir”.'),
+      grid(
+        field('Título do organograma', 's1.organograma.titulo', { full: true }),
+        field('Autoridade máxima (topo)', 's1.organograma.topo', { wide: true, placeholder: 'Ex.: Prefeito Municipal, Diretor-Presidente' }),
+        campoLivre('Ao lado do topo (um por linha)', 's1.organograma.lateral', { rows: 1, placeholder: 'Ex.: Vice-Prefeito(a), Conselho Deliberativo' }),
+        campoLivre('Assessoramento e controle, ligados ao topo (um por linha)', 's1.organograma.assessoria', {
+          full: true, rows: 3, placeholder: 'Ex.: Gabinete, Procuradoria-Geral, Controladoria-Geral',
+        })),
+      h('h4', { class: 'sub' }, 'Colunas de órgãos subordinados'),
+      h('p', { class: 'help' }, 'Cada coluna pode ter um título (por exemplo, a área de atuação) ou ficar sem título. Use até 5 colunas para manter a leitura.'),
+      fichas(o.grupos, 's1.organograma.grupos', 'Coluna', 'Título da coluna (opcional)', 'Órgãos da coluna (um por linha)'),
+      h('div', { class: 'table-actions' },
+        o.grupos.length < 5 ? h('button', { type: 'button', class: 'btn small', onclick: () => { o.grupos.push({ titulo: '', itens: '' }); ctx.changed(); ctx.rerender(); } }, '+ Adicionar coluna') : null),
+      h('h4', { class: 'sub' }, 'Administração indireta (entidades vinculadas, em linha tracejada)'),
+      o.indireta.length ? fichas(o.indireta, 's1.organograma.indireta', 'Grupo', 'Título do grupo (ex.: Fundações, Autarquias)', 'Entidades do grupo (uma por linha)') : h('p', { class: 'help' }, 'Nenhum grupo. Use para fundações, autarquias, empresas ou fundos vinculados.'),
+      h('div', { class: 'table-actions' },
+        o.indireta.length < 4 ? h('button', { type: 'button', class: 'btn small', onclick: () => { o.indireta.push({ titulo: '', itens: '' }); ctx.changed(); ctx.rerender(); } }, '+ Adicionar grupo') : null),
+      grid(field('Fonte (abaixo do organograma)', 's1.organograma.fonte', { full: true, placeholder: 'Fonte: Lei … e alterações posteriores.' })),
+      h('h4', { class: 'sub' }, 'Prévia'),
+      prev);
+    desenhar();
+    return area;
+  }
+
+  /** Unidades informadas na Seção I (lista simples ou organograma), para sugerir na Seção IV. */
+  function unidadesSecao1(r) {
+    const L = (t) => String(t || '').split(/\r?\n/).map((l) => l.replace(/^[-•*]\s*/, '').trim()).filter(Boolean);
+    const o = r.s1.organograma;
+    const lista = L(r.s1.unidades);
+    if (o && o.aplica) {
+      lista.push(...L(o.assessoria));
+      (o.grupos || []).concat(o.indireta || []).forEach((g) => lista.push(...L(g.itens)));
+    }
+    return [...new Set(lista)];
+  }
 
   V.s6 = () => {
     const s6 = ctx.report.s6;

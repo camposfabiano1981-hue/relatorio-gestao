@@ -160,6 +160,11 @@
     'declaracao.data': 'Data da declaração', 'declaracao.texto': 'Texto da declaração',
     's1.intro': 'Apresentação da unidade', 's1.responsaveis': 'Responsáveis pela unidade gestora',
     's1.estrutura': 'Estrutura organizacional (texto)', 's1.unidades': 'Órgãos, unidades e entidades',
+    's1.organograma': 'Organograma', 's1.organograma.aplica': 'Incluir organograma no documento',
+    's1.organograma.titulo': 'Título', 's1.organograma.topo': 'Autoridade máxima (topo)',
+    's1.organograma.lateral': 'Ao lado do topo', 's1.organograma.assessoria': 'Assessoramento e controle',
+    's1.organograma.grupos': 'Colunas de órgãos', 's1.organograma.indireta': 'Administração indireta',
+    's1.organograma.fonte': 'Fonte',
     's1.finalidades': 'Finalidades e competências', 's1.delegacaoAplica': 'Há delegação de competência',
     's1.delegacao': 'Delegação de competência (texto)',
     's2.intro': 'Texto introdutório', 's2.loaNumero': 'Número da LOA', 's2.loaData': 'Data da LOA',
@@ -210,7 +215,7 @@
     objeto: 'Objeto', avaliacao: 'Avaliação', osc: 'OSC', instrumento: 'Instrumento', numero: 'Nº / ano',
     titulo: 'Título', texto: 'Texto', campo: 'Campo', info: 'Informação', mes: 'Mês',
     vigencia: 'Vigência', conselho: 'Conselho de Administração', prestacaoContas: 'Prestação de contas',
-    servidores: 'Servidores cedidos', bens: 'Bens cedidos', valorTermo: 'Valor do termo',
+    servidores: 'Servidores cedidos', bens: 'Bens cedidos', valorTermo: 'Valor do termo', itens: 'Unidades',
   };
 
   /** Seção do editor a que pertence o caminho (capa, declaracao, s1…s8). */
@@ -225,7 +230,8 @@
     for (let i = 1; i < chaves.length; i++) {
       const k = chaves[i];
       if (/^\d+$/.test(k)) {
-        partes.push(caminho === 's8.complementares' ? `seção ${+k + 1}` : caminho === 's3.folha' ? U.MESES[+k] || `linha ${+k + 1}` : `linha ${+k + 1}`);
+        partes.push(caminho === 's8.complementares' ? `seção ${+k + 1}` : caminho === 's3.folha' ? U.MESES[+k] || `linha ${+k + 1}`
+          : caminho === 's1.organograma.grupos' ? `coluna ${+k + 1}` : caminho === 's1.organograma.indireta' ? `grupo ${+k + 1}` : `linha ${+k + 1}`);
         emLinha = true;
         continue;
       }

@@ -23,6 +23,7 @@ Funciona de dois modos:
 - **Orientações `[[...]]`:** trechos que precisam ser preenchidos pela unidade. Ficam destacados em amarelo no documento até serem substituídos.
 - **Verificações de consistência:** CNPJ inválido, programas executados abaixo de 100% sem justificativa, saldo de Restos a Pagar que não fecha, contradição entre os Termos de Fomento, Colaboração e Parceria (Seção IV) e a Seção VII, itens exigidos pelo Anexo II que faltam nos contratos de gestão (Seção VI) e nos termos de parceria (Seção VII), período dos responsáveis fora do exercício, entre outras. Lembra também que o relatório deve ser assinado digitalmente pelo dirigente máximo (art. 10, § 1º).
 - **Textos de não ocorrência:** onde não houve nada a relatar (contingenciamento, Restos a Pagar, quadro próprio de pessoal, terceirização, benefícios previdenciários, diretoria e conselhos, cada quadro vazio da Seção IV, recomendações do controle interno, contrato de gestão e termos de parceria), basta marcar "não houve": entra um texto-padrão pronto, que pode ser editado ou restaurado. As Verificações listam essas declarações para conferência antes da aprovação.
+- **Organograma (Seção I › Estrutura Organizacional):** ligue "Incluir organograma" e escreva as unidades, uma por linha: autoridade do topo, quem fica ao lado (vice, conselho), assessoramento e controle, colunas de órgãos subordinados (com ou sem título) e administração indireta (fundações, autarquias, em linha tracejada). O desenho é montado sozinho, aparece numa prévia ao vivo e sai igual na pré-visualização, no PDF (vetorial) e no Word (SVG, com imagem PNG de reserva para versões antigas). Substitui a lista de unidades no documento e passa para o exercício seguinte. O site não traz a estrutura de nenhum município: cada UG preenche a sua.
 - **Criar o exercício seguinte:** copia cadastros e textos, zera os valores e leva o saldo final de Restos a Pagar para o saldo inicial do novo exercício.
 - **Brasão na capa**, seções complementares opcionais com numeração romana automática e várias assinaturas.
 
@@ -69,6 +70,7 @@ js/config.js            configuração: vazio = modo local; dados do Firebase = 
 js/util.js              formatação pt-BR, datas, CNPJ, marcadores
 js/schema.js            modelo de dados, tipos de entidade e textos-padrão
 js/storage.js           salvamento local, importação e exportação
+js/organograma.js       desenho do organograma (SVG) e imagem PNG para o Word
 js/builder.js           montagem do documento e verificações de consistência
 js/render-html.js       pré-visualização
 js/render-docx.js       geração do DOCX

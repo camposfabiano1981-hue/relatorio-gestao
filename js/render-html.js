@@ -66,6 +66,10 @@
         case 'source': parts.push(`<p class="d-src">${runsHTML(b.runs)}</p>`); break;
         case 'ul': parts.push('<ul class="d-ul">' + b.items.map((it) => `<li>${runsHTML(it)}</li>`).join('') + '</ul>'); break;
         case 'table': parts.push(tableHTML(b)); break;
+        case 'organograma':
+          // O SVG é montado por RG.organograma com todo o texto escapado.
+          parts.push(`<figure class="d-org"><figcaption>${esc(b.titulo)}</figcaption>${RG.organograma.svg(b.modelo).svg}</figure>`);
+          break;
         case 'spacer': parts.push(`<div style="height:${b.h}px"></div>`); break;
         case 'signs':
           if (b.local) parts.push(`<p class="d-p" style="text-align:right;margin-bottom:90px">${esc(b.local)}</p>`);

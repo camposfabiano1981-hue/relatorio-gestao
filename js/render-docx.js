@@ -17,9 +17,15 @@
     return bytes;
   }
 
-  function render(doc) {
+  async function render(doc) {
     const D = window.docx;
     if (!D) throw new Error('Biblioteca DOCX não carregada.');
+    // Organogramas: SVG (vetorial) com PNG de reserva para versões do Word que não exibem SVG.
+    const orgs = new Map();
+    for (const b of doc.blocks.filter((x) => x.t === 'organograma')) {
+      const o = RG.organograma.svg(b.modelo, { fonte: 'Calibri, Arial, sans-serif' });
+      orgs.set(b, Object.assign(o, { png: await RG.organograma.png(o.svg, o.w, o.h, 2) }));
+    }
     const {
       Document, Paragraph, TextRun, Table, TableRow, TableCell, WidthType, ShadingType, AlignmentType,
       HeadingLevel, BorderStyle, Header, Footer, PageNumber, LevelFormat, ImageRun, VerticalAlign,
@@ -196,6 +202,21 @@
           children.push(new Paragraph({ spacing: { before: 0, after: 120 }, children: [] }));
           break;
         case 'spacer': children.push(new Paragraph({ spacing: { before: Math.round(b.h * 20), after: 0 }, children: [] })); break;
+        case 'organograma': {
+          const o = orgs.get(b);
+          const k = Math.min(CONTENT_W / 15 / o.w, 860 / o.h); // twips → pixels (1 px = 15 twips); altura máxima de uma página
+          children.push(new Paragraph({ alignment: AlignmentType.CENTER, keepNext: true, spacing: { before: 120, after: 80 }, children: [new TextRun({ text: b.titulo, bold: true, size: 20 })] }));
+          children.push(new Paragraph({
+            // Espaçamento de linha explícito: herdando o padrão do documento, o LibreOffice corta a imagem.
+            alignment: AlignmentType.CENTER, spacing: { after: 60, line: 240, lineRule: 'auto' },
+            children: [new ImageRun({
+              type: 'svg', data: new TextEncoder().encode(o.svg),
+              transformation: { width: Math.round(o.w * k), height: Math.round(o.h * k) },
+              fallback: { type: 'png', data: o.png },
+            })],
+          }));
+          break;
+        }
         case 'signs': children.push(...signsEls(b.items, b.local)); break;
         default: break;
       }

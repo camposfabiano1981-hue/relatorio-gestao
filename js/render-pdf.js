@@ -117,6 +117,17 @@
         case 'source': emit({ text: inline(b.runs), italics: true, fontSize: 8.5, color: '#595959', margin: [0, -6, 0, 10] }, true); break;
         case 'ul': emit({ ul: b.items.map((it) => ({ text: inline(it), alignment: 'justify', margin: [0, 0, 0, 3] })), margin: [12, 0, 0, 6] }, b.items.length <= 6); break;
         case 'table': emit(tableNode(b), b.rows.length <= 15); break;
+        case 'organograma': {
+          const o = RG.organograma.svg(b.modelo);
+          emit({
+            stack: [
+              { text: b.titulo, bold: true, alignment: 'center', fontSize: 10, margin: [0, 4, 0, 6] },
+              { svg: o.svg, fit: [595.28 - 2 * MARGIN_X, 620], alignment: 'center' },
+            ],
+            unbreakable: true, margin: [0, 0, 0, 8],
+          }, false);
+          break;
+        }
         case 'spacer': emit({ text: '', margin: [0, b.h, 0, 0] }, false); break;
         case 'signs': {
           const sign = (a, line) => ({
