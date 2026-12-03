@@ -22,6 +22,7 @@ Funciona de dois modos:
 - **Marcadores** nos textos, como `{denominacao}`, `{exercicio}`, `{gestor}` e `{loa}`, são substituídos automaticamente.
 - **Orientações `[[...]]`:** trechos que precisam ser preenchidos pela unidade. Ficam destacados em amarelo no documento até serem substituídos.
 - **Verificações de consistência:** CNPJ inválido, programas executados abaixo de 100% sem justificativa, saldo de Restos a Pagar que não fecha, contradição entre os Termos de Fomento, Colaboração e Parceria (Seção IV) e a Seção VII, itens exigidos pelo Anexo II que faltam nos contratos de gestão (Seção VI) e nos termos de parceria (Seção VII), período dos responsáveis fora do exercício, entre outras. Lembra também que o relatório deve ser assinado digitalmente pelo dirigente máximo (art. 10, § 1º).
+- **Textos de não ocorrência:** onde não houve nada a relatar (contingenciamento, Restos a Pagar, quadro próprio de pessoal, terceirização, benefícios previdenciários, diretoria e conselhos, cada quadro vazio da Seção IV, recomendações do controle interno, contrato de gestão e termos de parceria), basta marcar "não houve": entra um texto-padrão pronto, que pode ser editado ou restaurado. As Verificações listam essas declarações para conferência antes da aprovação.
 - **Criar o exercício seguinte:** copia cadastros e textos, zera os valores e leva o saldo final de Restos a Pagar para o saldo inicial do novo exercício.
 - **Brasão na capa**, seções complementares opcionais com numeração romana automática e várias assinaturas.
 

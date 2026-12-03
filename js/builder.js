@@ -10,11 +10,11 @@
   const U = RG.util;
 
   const QUADROS = [
-    { key: 'convenios', titulo: 'Convênios' },
-    { key: 'fomento', titulo: 'Termos de Fomento (Lei nº 13.019/2014 – MROSC)' },
-    { key: 'colaboracao', titulo: 'Termos de Colaboração (Lei nº 13.019/2014 – MROSC)' },
-    { key: 'cooperacao', titulo: 'Acordos de Cooperação e Instrumentos Congêneres' },
-    { key: 'termosParceria', titulo: 'Termos de Parceria (Lei nº 9.790/1999 – OSCIP)' },
+    { key: 'convenios', titulo: 'Convênios', textoNao: 'convNao' },
+    { key: 'fomento', titulo: 'Termos de Fomento (Lei nº 13.019/2014 – MROSC)', textoNao: 'fomentoNao' },
+    { key: 'colaboracao', titulo: 'Termos de Colaboração (Lei nº 13.019/2014 – MROSC)', textoNao: 'colaboracaoNao' },
+    { key: 'cooperacao', titulo: 'Acordos de Cooperação e Instrumentos Congêneres', textoNao: 'cooperacaoNao' },
+    { key: 'termosParceria', titulo: 'Termos de Parceria (Lei nº 9.790/1999 – OSCIP)', textoNao: 'parceriaNao' },
   ];
 
   function loaTexto(s2) {
@@ -201,12 +201,12 @@
           .concat(U.runs(T(m.justificativa || '[[informar justificativa]]')))),
       });
     } else {
-      add(p('Todos os programas atingiram execução financeira integral, não havendo ações parcialmente executadas a justificar.'));
+      add(P(s2.justificativasNao));
     }
-    add(h3('Contingenciamento de Recursos'), P(s2.contingenciamento));
-    add(h3('Restos a Pagar'), P(s2.rpTexto));
+    add(h3('Contingenciamento de Recursos'), P(s2.contingenciamentoAplica ? s2.contingenciamento : s2.contingenciamentoNao));
     const rpTot = (k) => U.sum(s2.rp, k);
-    add(table([
+    if (!s2.rpAplica) add(h3('Restos a Pagar'), P(s2.rpNao));
+    else add(h3('Restos a Pagar'), P(s2.rpTexto), table([
       { header: 'Categoria', w: 28 }, { header: 'Saldo Inicial (R$)', w: 18, align: 'right' },
       { header: `Inscritos em ${ano} (R$)`, w: 18, align: 'right' }, { header: `Baixas em ${ano} (R$)`, w: 18, align: 'right' },
       { header: 'Saldo Final (R$)', w: 18, align: 'right' },
@@ -217,18 +217,16 @@
     sec = 's3';
     const s3 = r.s3;
     add(secao('INFORMAÇÕES SOBRE A GESTÃO DE PESSOAS E TERCEIRIZAÇÃO'));
-    add(h2('Quadro de Pessoal e Valores da Folha de Pagamento'), P(s3.pessoalTexto));
-    add(table([{ header: 'Categoria', w: 40 }, { header: 'Vínculo', w: 40 }, { header: 'Qtd. Ocupantes', w: 20, align: 'center' }],
-      mergeColumn(s3.pessoal.map((x) => [cell(x.categoria), cell(x.vinculo), N(x.qtd)]), 0),
-      totalRow(2, 'TOTAL', [N(U.sum(s3.pessoal, 'qtd'))])));
-    add(h3(T(s3.folhaTitulo)));
+    add(h2('Quadro de Pessoal e Valores da Folha de Pagamento'));
     const fTot = (fn) => s3.folha.reduce((a, f) => a + fn(f), 0);
-    add(table([
+    if (!s3.pessoalAplica) add(P(s3.pessoalNao));
+    else add(P(s3.pessoalTexto), table([{ header: 'Categoria', w: 40 }, { header: 'Vínculo', w: 40 }, { header: 'Qtd. Ocupantes', w: 20, align: 'center' }],
+      mergeColumn(s3.pessoal.map((x) => [cell(x.categoria), cell(x.vinculo), N(x.qtd)]), 0),
+      totalRow(2, 'TOTAL', [N(U.sum(s3.pessoal, 'qtd'))])), h3(T(s3.folhaTitulo)), table([
       { header: 'Competência', w: 19, align: 'center' }, { header: 'Despesa Bruta com Pessoal (R$)', w: 27, align: 'right' },
       { header: 'Despesas Não Computadas (R$)', w: 27, align: 'right' }, { header: 'Despesa Líquida com Pessoal (R$)', w: 27, align: 'right' },
     ], s3.folha.map((f) => [C(competencia(f.mes, ano)), R(f.bruta), R(f.naoComputadas), R(folhaLiquida(f))]),
-    totalRow(1, 'TOTAL', [R(fTot((f) => U.num(f.bruta))), R(fTot((f) => U.num(f.naoComputadas))), R(fTot(folhaLiquida))])));
-    add(source(s3.folhaFonte));
+    totalRow(1, 'TOTAL', [R(fTot((f) => U.num(f.bruta))), R(fTot((f) => U.num(f.naoComputadas))), R(fTot(folhaLiquida))])), source(s3.folhaFonte));
 
     add(h2('Demonstrativo de Pessoal Terceirizado'));
     const tercCols = [{ header: 'Categoria / Atividade Terceirizada', w: 34 }, { header: 'Qtd. Postos', w: 12, align: 'center' },
@@ -273,7 +271,7 @@
       add(h3(`Quadro ${String.fromCharCode(65 + i)} – ${q.titulo}`));
       const rows = s4[q.key] || [];
       if (!rows.length) {
-        add(p('Não houve instrumentos desta natureza vigentes ou com execução no exercício.'));
+        add(P((s4.nao && s4.nao[q.key]) || 'Não houve instrumentos desta natureza vigentes ou com execução no exercício.'));
         return;
       }
       add(table([{ header: 'Qtde', w: 7, align: 'center' }, { header: 'Unidade Gestora', w: 24 },
@@ -299,8 +297,8 @@
       add(table([{ header: 'Veículo de Publicação', w: 40 }, { header: 'Atos Publicados', w: 60 }],
         s5.imprensa.map((x) => [cell(x.veiculo), cell(x.atos)])));
     }
-    add(h2('Recomendações do Controle Interno e Providências Adotadas'), P(s5.controleTexto));
-    if (s5.controleQuadro && s5.recomendacoes.length) {
+    add(h2('Recomendações do Controle Interno e Providências Adotadas'), P(s5.controleAplica ? s5.controleTexto : s5.controleNao));
+    if (s5.controleAplica && s5.controleQuadro && s5.recomendacoes.length) {
       add(table([{ header: 'Recomendação', w: 40 }, { header: 'Providência Adotada', w: 40 }, { header: 'Situação', w: 20, align: 'center' }],
         s5.recomendacoes.map((x) => [cell(x.recomendacao), cell(x.providencia), C(x.situacao)])));
     }
@@ -436,9 +434,11 @@
     const semJust = s2.metas.filter((m) => isFinite(execRatio(m)) && execRatio(m) < 0.99995 && !String(m.justificativa || '').trim());
     if (semJust.length) add('alerta', 's2', `Programas com execução inferior a 100% sem justificativa: ${semJust.map((m) => m.programa || '(sem nome)').join('; ')}.`);
     s2.metas.filter((m) => execRatio(m) > 1.00005).forEach((m) => add('info', 's2', `"${m.programa}" executou acima da dotação informada (${U.pct(execRatio(m))}). Verifique se a base deveria ser a dotação atualizada.`));
-    s2.rp.filter((row) => U.isBlank(row.saldoFinal) && ['saldoInicial', 'inscritos', 'baixas'].some((k) => !U.isBlank(row[k])))
+    const rpComValor = s2.rp.some((row) => ['saldoInicial', 'inscritos', 'baixas', 'saldoFinal'].some((k) => U.num(row[k])));
+    if (!s2.rpAplica && rpComValor) add('alerta', 's2', 'Restos a Pagar: o relatório declara que não houve, mas o demonstrativo tem valores. Revise a opção ou os valores.');
+    if (s2.rpAplica) s2.rp.filter((row) => U.isBlank(row.saldoFinal) && ['saldoInicial', 'inscritos', 'baixas'].some((k) => !U.isBlank(row[k])))
       .forEach((row) => add('alerta', 's2', `${row.categoria}: saldo final não informado.`));
-    const rpDiffs = s2.rp
+    const rpDiffs = !s2.rpAplica ? [] : s2.rp
       .filter((row) => !U.isBlank(row.saldoFinal))
       .map((row) => ({ row, diff: U.num(row.saldoFinal) - rpCalculado(row) }))
       .filter((x) => Math.abs(x.diff) >= 0.01);
@@ -451,14 +451,17 @@
         add('alerta', 's2', `${row.categoria}: saldo final informado (R$ ${U.money(U.num(row.saldoFinal))}) difere de Saldo Inicial + Inscritos − Baixas (R$ ${U.money(rpCalculado(row))}). Diferença: R$ ${U.money(diff)}.`);
       });
     }
-    if (s2.rp.every((row) => ['saldoInicial', 'inscritos', 'baixas', 'saldoFinal'].every((k) => U.isBlank(row[k])))) {
+    if (s2.rpAplica && s2.rp.every((row) => ['saldoInicial', 'inscritos', 'baixas', 'saldoFinal'].every((k) => U.isBlank(row[k])))) {
       add('alerta', 's2', 'Demonstrativo de Restos a Pagar não preenchido.');
     }
 
     // III
     const s3 = r.s3;
-    if (!U.sum(s3.pessoal, 'qtd')) add('alerta', 's3', 'Quadro de pessoal sem quantitativos.');
-    if (!s3.folha.some((f) => U.num(f.bruta))) add('alerta', 's3', 'Despesas mensais com pessoal não preenchidas.');
+    if (s3.pessoalAplica && !U.sum(s3.pessoal, 'qtd')) add('alerta', 's3', 'Quadro de pessoal sem quantitativos.');
+    if (s3.pessoalAplica && !s3.folha.some((f) => U.num(f.bruta))) add('alerta', 's3', 'Despesas mensais com pessoal não preenchidas.');
+    if (!s3.pessoalAplica && (U.sum(s3.pessoal, 'qtd') || s3.folha.some((f) => U.num(f.bruta)))) {
+      add('alerta', 's3', 'Quadro de pessoal: o relatório declara que a unidade não tem quadro próprio, mas há quantitativos ou despesas com pessoal preenchidos. Revise a opção ou os valores.');
+    }
     s3.folha.forEach((f) => {
       if (U.num(f.naoComputadas) > U.num(f.bruta)) add('erro', 's3', `${competencia(f.mes, ano)}: despesas não computadas superiores à despesa bruta.`);
     });
@@ -501,6 +504,21 @@
     if (!r.s7.aplica && mroscIV) {
       add('alerta', 's7', `Há ${mroscIV} Termo(s) de Fomento, Colaboração ou Parceria na Seção IV, mas a Seção VII declara que não houve termos de parceria. Revise para evitar contradição.`);
     }
+
+    // Declarações de não ocorrência: o contador confere antes de aprovar
+    const naoHouve = { s2: [], s3: [], s4: [], s5: [], s6: [], s7: [] };
+    if (!s2.contingenciamentoAplica) naoHouve.s2.push('limitação de empenho ou contingenciamento');
+    if (!s2.rpAplica) naoHouve.s2.push('Restos a Pagar');
+    if (!s3.pessoalAplica) naoHouve.s3.push('quadro próprio de pessoal');
+    if (!s3.terceirizacaoAplica) naoHouve.s3.push('terceirização em substituição de servidores');
+    if (!s3.previdenciaAplica) naoHouve.s3.push('benefícios previdenciários');
+    if (!s3.diretoriaAplica) naoHouve.s3.push('diretoria ou conselhos remunerados');
+    QUADROS.forEach((q, i) => { if (!(s4[q.key] || []).length) naoHouve.s4.push(`Quadro ${String.fromCharCode(65 + i)}`); });
+    if (!r.s5.controleAplica) naoHouve.s5.push('recomendações do controle interno');
+    if (!r.s6.aplica) naoHouve.s6.push('contrato de gestão com Organização Social');
+    if (!r.s7.aplica) naoHouve.s7.push('termos de parceria');
+    Object.keys(naoHouve).filter((k) => naoHouve[k].length)
+      .forEach((k) => add('info', k, `Declara que não houve: ${naoHouve[k].join('; ')}. Confirme antes de aprovar.`));
 
     // Textos: orientações [[...]] e marcadores {x} não resolvidos no documento final
     const vars = variables(r);

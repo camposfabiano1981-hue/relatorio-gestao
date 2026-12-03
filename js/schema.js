@@ -115,10 +115,14 @@
       intro2: `Apresenta-se${consolidado ? ', de forma consolidada,' : ''} a relação dos programas constantes da Lei Orçamentária Anual (LOA) {loa}, com o comparativo entre as metas físicas e financeiras previstas e as efetivamente realizadas, bem como as justificativas para as ações não executadas ou parcialmente executadas, em cumprimento ao art. 74 da Constituição Federal e às normas do {tribunal}.`,
       analise: 'De forma geral, observa-se [[avaliar o desempenho da execução das metas físicas e financeiras]].\nO desempenho global evidencia [[compatibilidade/incompatibilidade]] entre o planejamento orçamentário e a capacidade de execução, demonstrando a condução da política fiscal e administrativa ao longo do exercício.',
       justificativasIntro: 'Para os programas que apresentaram execução financeira inferior a 100%, destacam-se as seguintes justificativas:',
-      contingenciamento: '[[Informe se houve limitação de empenho e movimentação financeira (art. 9º da LRF) ou medidas de contenção de despesas, indicando o ato normativo e seus efeitos. Caso não tenha havido, declare expressamente.]]',
+      justificativasNao: 'Todos os programas e ações constantes da LOA {loa} atingiram execução financeira integral no exercício de {exercicio}, não havendo ações não realizadas ou parcialmente executadas a justificar.',
+      contingenciamento: 'No exercício de {exercicio}, foi promovida limitação de empenho e movimentação financeira, nos termos do art. 9º da Lei Complementar nº 101/2000, por meio de [[ato normativo]], em razão de [[motivo]], com os seguintes efeitos: [[efeitos sobre a execução]].',
+      contingenciamentoNao: 'No exercício de {exercicio}, não houve limitação de empenho e movimentação financeira de que trata o art. 9º da Lei Complementar nº 101/2000 (Lei de Responsabilidade Fiscal), nem contingenciamento de dotações no âmbito ' + daUnidade + '.',
       rp: `Apresenta-se a seguir o demonstrativo${consolidado ? ' consolidado' : ''} dos Restos a Pagar no exercício de {exercicio}, em conformidade com o art. 36 da Lei nº 4.320/1964, o Manual de Contabilidade Aplicada ao Setor Público (MCASP, 11ª edição) e as orientações da Secretaria do Tesouro Nacional (STN).\n`
         + 'Os Restos a Pagar referem-se a despesas regularmente empenhadas, com respaldo orçamentário e financeiro, cuja execução física ou financeira não se concluiu até 31 de dezembro. A inscrição observou os critérios legais, não caracterizando assunção de obrigações sem disponibilidade de recursos.',
+      rpNao: 'Não houve saldo de Restos a Pagar de exercícios anteriores nem inscrição de Restos a Pagar ao final do exercício de {exercicio} no âmbito ' + daUnidade + '.',
       pessoal: 'O quadro de pessoal ' + daUnidade + ', no exercício de {exercicio}, é composto pelas seguintes categorias funcionais, conforme registros do setor de Recursos Humanos:',
+      pessoalNao: artigo + ' {denominacao} não possui quadro próprio de pessoal. As atividades são desempenhadas por servidores lotados em [[órgão de origem]], cujas despesas são executadas no orçamento daquele órgão, razão pela qual não há despesas com pessoal e encargos sociais registradas nesta unidade no exercício de {exercicio}.',
       folhaTitulo: `Despesas com Pessoal e Encargos Sociais${consolidado ? ' – Consolidado' : ''} – Exercício {exercicio}`,
       folhaFonte: 'Fonte: Anexo I – Despesas com Pessoal e Encargos Sociais',
       terceirizacao: 'Nos termos do art. 18, §1º, da Lei de Responsabilidade Fiscal, os valores dos contratos de terceirização de mão de obra que se referem à substituição de servidores e empregados públicos são contabilizados como “Outras Despesas de Pessoal Decorrentes de Contratos de Terceirização” (natureza 3.3.90.34). Apresentam-se a seguir os contratos dessa natureza vigentes no exercício:',
@@ -129,15 +133,27 @@
       diretoria: 'Apresenta-se a seguir a discriminação da remuneração paga aos membros de diretoria e conselhos no exercício de {exercicio}:',
       diretoriaNao: (art === 'o' ? 'O' : 'A') + ' {denominacao} não possui diretorias e conselhos remunerados, razão pela qual não se aplica a divulgação dessas informações.',
       intro4: `Relacionam-se a seguir os instrumentos de transferência de recursos vigentes ou com execução no exercício de {exercicio}${consolidado ? ', de forma consolidada,' : ''} nos quais ${art} {denominacao} figura como convenente, concedente ou partícipe, incluídos os instrumentos regulados pela Lei nº 13.019/2014 (MROSC – Marco Regulatório das Organizações da Sociedade Civil), pelo Decreto Federal nº 8.726/2016, pela Lei nº 9.790/1999 (termos de parceria com OSCIP) e pela Lei Federal nº 11.107/2005 (consórcios públicos), quando aplicável.`,
+      convNao: 'Não houve convênios vigentes ou com execução no exercício de {exercicio} em que ' + art + ' {denominacao} figurasse como concedente ou convenente.',
+      fomentoNao: 'Não houve Termos de Fomento, regidos pela Lei nº 13.019/2014, vigentes ou com execução no exercício de {exercicio}.',
+      colaboracaoNao: 'Não houve Termos de Colaboração, regidos pela Lei nº 13.019/2014, vigentes ou com execução no exercício de {exercicio}.',
+      cooperacaoNao: 'Não houve Acordos de Cooperação ou instrumentos congêneres vigentes no exercício de {exercicio}.',
+      parceriaNao: 'Não houve Termos de Parceria com Organizações da Sociedade Civil de Interesse Público (OSCIP), regidos pela Lei nº 9.790/1999, vigentes ou com execução no exercício de {exercicio}.',
       intro5: `O demonstrativo a seguir apresenta o total${consolidado ? ' consolidado' : ''} das despesas empenhadas no exercício de {exercicio}, classificadas por modalidade licitatória, em conformidade com a Lei nº 14.133/2021 (Lei de Licitações e Contratos Administrativos). As informações foram extraídas do sistema de contabilidade pública.`,
       fonte5: 'Fonte: [[sistema contábil]]',
       imprensa: 'As publicações dos contratos, extratos e atos oficiais são realizadas nos veículos a seguir, conforme exigência da Lei nº 14.133/2021:',
       controle: '[[Relacione as recomendações emitidas pela unidade de controle interno no exercício e as providências adotadas pela gestão.]]',
+      controleNao: 'No exercício de {exercicio}, a unidade de controle interno não emitiu recomendações dirigidas ' + (art === 'o' ? 'ao' : 'à') + ' {denominacao} que demandassem providências da gestão, razão pela qual não há providências a relatar.',
       os: 'Apresenta-se a seguir o acompanhamento dos Contratos de Gestão celebrados com Organizações Sociais (OS), nos termos da Lei Federal nº 9.637/1998 e da legislação municipal específica, com a avaliação dos resultados alcançados no exercício de {exercicio}:',
-      osNao: 'Declara-se que, no âmbito ' + daUnidade + ', não se aplica a matéria, uma vez que não houve celebração de Contrato de Gestão com Organização Social (OS), nos termos da Lei Federal nº 9.637/1998 ou de legislação municipal específica, no exercício de {exercicio}.',
+      osNao: 'Declara-se que, no âmbito ' + daUnidade + ', não se aplica a matéria, uma vez que não houve Contrato de Gestão com Organização Social (OS) vigente no exercício de {exercicio}, nos termos da Lei Federal nº 9.637/1998 ou de legislação municipal específica.',
       mroscBase: 'Esta seção observa a Lei nº 13.019/2014 (Marco Regulatório das Organizações da Sociedade Civil – MROSC), com as alterações promovidas pela Lei nº 13.204/2015, e o Decreto Federal nº 8.726/2016. Os instrumentos aplicáveis são: Termo de Fomento (iniciativa da OSC), Termo de Colaboração (iniciativa do Poder Público) e Acordo de Cooperação (sem repasse de recursos). O Termo de Parceria com OSCIP (Lei nº 9.790/1999) somente é admitido para instrumentos celebrados anteriormente à vigência do MROSC e ainda em vigor.',
       mrosc: 'Apresenta-se a seguir a avaliação das parcerias celebradas com Organizações da Sociedade Civil vigentes no exercício de {exercicio}, contemplando o cumprimento do objeto, a regularidade das prestações de contas e o monitoramento realizado pela comissão designada:',
-      mroscNao: 'Declara-se que ' + art + ' {denominacao} não celebrou parcerias com Organizações da Sociedade Civil (OSC), nos termos da Lei Federal nº 13.019/2014 (MROSC), durante o exercício de {exercicio}.',
+      mroscNao: 'Declara-se que ' + art + ' {denominacao} não manteve termos de parceria vigentes no exercício de {exercicio}, seja com Organizações da Sociedade Civil (OSC), nos termos da Lei Federal nº 13.019/2014 (MROSC), seja com Organizações da Sociedade Civil de Interesse Público (OSCIP), nos termos da Lei Federal nº 9.790/1999.',
+      // Textos-padrão anteriores: migrate() só os substitui se o relatório ainda os mantiver sem edição.
+      antigos: {
+        contingenciamento: '[[Informe se houve limitação de empenho e movimentação financeira (art. 9º da LRF) ou medidas de contenção de despesas, indicando o ato normativo e seus efeitos. Caso não tenha havido, declare expressamente.]]',
+        osNao: 'Declara-se que, no âmbito ' + daUnidade + ', não se aplica a matéria, uma vez que não houve celebração de Contrato de Gestão com Organização Social (OS), nos termos da Lei Federal nº 9.637/1998 ou de legislação municipal específica, no exercício de {exercicio}.',
+        mroscNao: 'Declara-se que ' + art + ' {denominacao} não celebrou parcerias com Organizações da Sociedade Civil (OSC), nos termos da Lei Federal nº 13.019/2014 (MROSC), durante o exercício de {exercicio}.',
+      },
       finais: `À vista das informações apresentadas, verifica-se que a gestão${consolidado ? ' consolidada' : ''}, no período analisado, foi conduzida em observância aos princípios da legalidade, da eficiência e da transparência, buscando o cumprimento das metas e dos objetivos estabelecidos.\n`
         + 'Os resultados alcançados demonstram o empenho na execução das ações planejadas, embora tenham sido identificados desafios operacionais e limitações que demandam o constante aperfeiçoamento dos processos administrativos e de controle.\n'
         + 'Ressalta-se que as atividades desenvolvidas mantiveram conformidade com a legislação vigente, tendo sido adotadas medidas corretivas e preventivas sempre que necessárias, com vistas ao aprimoramento da gestão e à melhoria contínua dos serviços prestados.\n'
@@ -206,12 +222,19 @@
         metas: [],
         analise: tx.analise,
         justificativasIntro: tx.justificativasIntro,
+        justificativasNao: tx.justificativasNao,
+        contingenciamentoAplica: false,
         contingenciamento: tx.contingenciamento,
+        contingenciamentoNao: tx.contingenciamentoNao,
+        rpAplica: true,
         rpTexto: tx.rp,
+        rpNao: tx.rpNao,
         rp: rpPadrao(),
       },
       s3: {
+        pessoalAplica: true,
         pessoalTexto: tx.pessoal,
+        pessoalNao: tx.pessoalNao,
         pessoal: [
           { categoria: 'Efetivos', vinculo: 'Estatutários', qtd: '' },
           { categoria: 'Comissionados', vinculo: 'Comissionados', qtd: '' },
@@ -237,7 +260,11 @@
         diretoriaNao: tx.diretoriaNao,
         diretoria: [],
       },
-      s4: { intro: tx.intro4, convenios: [], fomento: [], colaboracao: [], cooperacao: [], termosParceria: [] },
+      s4: {
+        intro: tx.intro4, convenios: [], fomento: [], colaboracao: [], cooperacao: [], termosParceria: [],
+        // Texto do quadro sem instrumentos
+        nao: { convenios: tx.convNao, fomento: tx.fomentoNao, colaboracao: tx.colaboracaoNao, cooperacao: tx.cooperacaoNao, termosParceria: tx.parceriaNao },
+      },
       s5: {
         intro: tx.intro5,
         modalidades: MODALIDADES.map((m) => ({ modalidade: m, qtd: '', valor: '' })),
@@ -248,7 +275,9 @@
           { veiculo: 'Diário Oficial do Município', atos: 'Atos de dispensa, inexigibilidade, extratos contratuais e aditivos' },
           { veiculo: 'Portal da Transparência', atos: 'Disponibilização dos processos licitatórios para acesso ao público' },
         ],
+        controleAplica: false,
         controleTexto: tx.controle,
+        controleNao: tx.controleNao,
         controleQuadro: false,
         recomendacoes: [],
       },
@@ -261,6 +290,10 @@
   /** Completa chaves ausentes (relatórios importados de versões anteriores ou incompletos). */
   function migrate(r) {
     const base = newReport({ tipo: (r.config && r.config.tipoEntidade) || 'direta', consolidado: r.config && r.config.consolidado });
+    // Opções de "não houve" criadas depois (2026-12): nos relatórios já existentes começam em "houve",
+    // para não mudar o que já foi preenchido. Nos novos, começam em "não houve", com o texto pronto.
+    if (r.s2 && r.s2.contingenciamentoAplica === undefined) r.s2.contingenciamentoAplica = true;
+    if (r.s5 && r.s5.controleAplica === undefined) r.s5.controleAplica = true;
     (function merge(dst, src) {
       for (const k of Object.keys(src)) {
         if (dst[k] === undefined || dst[k] === null && src[k] !== null) dst[k] = U.clone(src[k]);
@@ -274,6 +307,11 @@
     // Anexo II da Res. TCE-MS 273/2025, itens VI e VII (2026-12)
     completar(r.s6.contratos, ['vigencia', 'conselho', 'prestacaoContas', 'servidores', 'bens']);
     completar(r.s7.parcerias, ['vigencia', 'valorTermo']);
+    // Textos-padrão reescritos (2026-12): troca só os que continuam iguais ao padrão anterior.
+    const tx = textosPadrao(r.config.tipoEntidade, r.config.consolidado);
+    if (r.s2.contingenciamento === tx.antigos.contingenciamento) r.s2.contingenciamento = tx.contingenciamento;
+    if (r.s6.declaracao === tx.antigos.osNao) r.s6.declaracao = tx.osNao;
+    if (r.s7.declaracao === tx.antigos.mroscNao) r.s7.declaracao = tx.mroscNao;
     r.schema = SCHEMA_VERSION;
     return r;
   }

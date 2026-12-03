@@ -477,9 +477,12 @@
       justBox.innerHTML = '';
       const parciais = s2.metas.filter((m) => isFinite(B.execRatio(m)) && B.execRatio(m) < 0.99995);
       if (!parciais.length) {
-        justBox.append(h('p', { class: 'help' }, 'Nenhum programa com execução inferior a 100%. As justificativas aparecem aqui automaticamente quando houver.'));
+        justBox.append(
+          h('p', { class: 'help' }, 'Nenhum programa com execução inferior a 100%. Vai para o documento o texto abaixo; se houver programas abaixo de 100%, os campos de justificativa aparecem aqui automaticamente.'),
+          textArea('Texto quando todos os programas atingem 100%', 's2.justificativasNao', { defaultKey: 'justificativasNao', rows: 2 }));
         return;
       }
+      justBox.append(textArea('Texto introdutório', 's2.justificativasIntro', { defaultKey: 'justificativasIntro', rows: 2 }));
       parciais.forEach((m) => {
         const ta = h('textarea', {
           rows: 2, value: m.justificativa || '',
@@ -519,11 +522,15 @@
           onCommit: drawJust,
         })),
       card('Análise das Metas Executadas', null, textArea('', 's2.analise', { defaultKey: 'analise' })),
-      card('Justificativas para Ações Não Realizadas ou Parcialmente Executadas', null,
-        textArea('Texto introdutório', 's2.justificativasIntro', { defaultKey: 'justificativasIntro', rows: 2 }), justBox),
-      card('Contingenciamento de Recursos', null, textArea('', 's2.contingenciamento', { defaultKey: 'contingenciamento' })),
-      card('Restos a Pagar', 'Informe os valores do exercício. A coluna “Conferência” mostra Saldo Inicial + Inscritos − Baixas para comparação com o saldo final informado.',
-        textArea('Texto', 's2.rpTexto', { defaultKey: 'rp' }),
+      card('Justificativas para Ações Não Realizadas ou Parcialmente Executadas', null, justBox),
+      card('Contingenciamento de Recursos', 'Limitação de empenho e movimentação financeira (art. 9º da LRF).',
+        toggle('Houve limitação de empenho ou contingenciamento no exercício', 's2.contingenciamentoAplica'),
+        s2.contingenciamentoAplica
+          ? textArea('Texto', 's2.contingenciamento', { defaultKey: 'contingenciamento' })
+          : textArea('Texto de não ocorrência', 's2.contingenciamentoNao', { defaultKey: 'contingenciamentoNao', rows: 3 })),
+      card('Restos a Pagar', s2.rpAplica ? 'Informe os valores do exercício. A coluna “Conferência” mostra Saldo Inicial + Inscritos − Baixas para comparação com o saldo final informado.' : null,
+        toggle('Houve Restos a Pagar no exercício (saldo de exercícios anteriores ou inscrição)', 's2.rpAplica'),
+        s2.rpAplica ? [textArea('Texto', 's2.rpTexto', { defaultKey: 'rp' }),
         tableEditor({
           rows: s2.rp, fixed: true,
           columns: [
@@ -541,15 +548,17 @@
             },
           ],
           totals: moneyTotals(['saldoInicial', 'inscritos', 'baixas', 'saldoFinal']),
-        })),
+        })]
+          : textArea('Texto de não ocorrência', 's2.rpNao', { defaultKey: 'rpNao', rows: 2 })),
     ];
   };
 
   V.s3 = () => {
     const r = ctx.report, s3 = r.s3, ano = r.config.exercicio;
     return [
-      card('Quadro de Pessoal', 'Linhas consecutivas com a mesma categoria são agrupadas automaticamente no documento.',
-        textArea('Texto', 's3.pessoalTexto', { defaultKey: 'pessoal', rows: 2 }),
+      card('Quadro de Pessoal', s3.pessoalAplica ? 'Linhas consecutivas com a mesma categoria são agrupadas automaticamente no documento.' : null,
+        toggle('A unidade possui quadro próprio de pessoal', 's3.pessoalAplica'),
+        s3.pessoalAplica ? [textArea('Texto', 's3.pessoalTexto', { defaultKey: 'pessoal', rows: 2 }),
         tableEditor({
           rows: s3.pessoal,
           columns: [
@@ -559,8 +568,9 @@
           ],
           newRow: () => ({ categoria: '', vinculo: '', qtd: '' }),
           totals: (rows) => ({ qtd: U.int(U.sum(rows, 'qtd')) }),
-        })),
-      card('Despesas com Pessoal e Encargos Sociais', 'A despesa líquida é calculada automaticamente (bruta − não computadas).',
+        })]
+          : textArea('Texto de não ocorrência', 's3.pessoalNao', { defaultKey: 'pessoalNao', rows: 3, help: 'O quadro de pessoal e as despesas com pessoal não entram no documento.' })),
+      !s3.pessoalAplica ? null : card('Despesas com Pessoal e Encargos Sociais', 'A despesa líquida é calculada automaticamente (bruta − não computadas).',
         grid(field('Título do quadro', 's3.folhaTitulo', { full: true })),
         tableEditor({
           rows: s3.folha, fixed: true,
@@ -628,7 +638,7 @@
     const ugs = String(r.s1.unidades || '').split(/\r?\n/).map((l) => l.replace(/^[-•*]\s*/, '').trim()).filter(Boolean);
     if (r.identificacao.denominacao) ugs.unshift(r.identificacao.denominacao);
     return [
-      card('Convênios, Termos de Parceria e Instrumentos Congêneres', 'Quadros sem linhas são apresentados no documento com a declaração de que não houve instrumentos daquela natureza.',
+      card('Convênios, Termos de Parceria e Instrumentos Congêneres', 'Quadros sem linhas vão para o documento com o texto de não ocorrência, que pode ser editado no próprio quadro.',
         textArea('Texto introdutório', 's4.intro', { defaultKey: 'intro4' })),
       B.QUADROS.map((q, i) => card(`Quadro ${String.fromCharCode(65 + i)} – ${q.titulo}`, null,
         tableEditor({
@@ -643,7 +653,9 @@
           newRow: () => ({ qtde: '01', ug: r.identificacao.denominacao || '', entidade: '', valor: '', situacao: 'Em execução' }),
           totals: moneyTotals(['valor']),
           empty: 'Nenhum instrumento informado.',
-        }))),
+        }),
+        r.s4[q.key].length ? null
+          : textArea('Texto de não ocorrência (vai para o documento enquanto o quadro estiver vazio)', `s4.nao.${q.key}`, { defaultKey: q.textoNao, rows: 2 }))),
     ];
   };
 
@@ -671,9 +683,11 @@
           newRow: () => ({ veiculo: '', atos: '' }),
         })),
       card('Recomendações do Controle Interno e Providências Adotadas', null,
-        textArea('Texto', 's5.controleTexto', { defaultKey: 'controle' }),
-        toggle('Incluir quadro de recomendações e providências', 's5.controleQuadro'),
-        s5.controleQuadro ? tableEditor({
+        toggle('Houve recomendações do controle interno no exercício', 's5.controleAplica'),
+        !s5.controleAplica ? textArea('Texto de não ocorrência', 's5.controleNao', { defaultKey: 'controleNao', rows: 2 }) : null,
+        s5.controleAplica ? textArea('Texto', 's5.controleTexto', { defaultKey: 'controle' }) : null,
+        s5.controleAplica ? toggle('Incluir quadro de recomendações e providências', 's5.controleQuadro') : null,
+        s5.controleAplica && s5.controleQuadro ? tableEditor({
           rows: s5.recomendacoes,
           columns: [
             { key: 'recomendacao', label: 'Recomendação', type: 'area' }, { key: 'providencia', label: 'Providência Adotada', type: 'area' },
