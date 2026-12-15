@@ -362,7 +362,13 @@
     if (!u) { RG.acesso.renderLogin($app); return; }
     if (u.trocarSenha) { RG.acesso.renderTrocaObrigatoria($app, () => route()); return; }
     if (m) { await abrirEditorOnline(m[1], m[2] || 'capa', seq); return; }
-    const pagina = location.hash.replace(/^#\/?/, '').split(/[/?]/)[0];
+    const partes = location.hash.replace(/^#\/?/, '').split(/[/?]/);
+    const pagina = partes[0];
+    if (pagina === 'fluxos') {
+      window.scrollTo(0, 0);
+      limparPagina = (partes[1] ? RG.fluxosTelas.renderProcesso($app, partes[1]) : RG.fluxosTelas.renderCaixas($app)) || null;
+      return;
+    }
     const paginas = { '': RG.painel.renderRelatorios, acompanhamento: RG.painel.renderAcompanhamento };
     if (N.ehMaster()) Object.assign(paginas, { ugs: RG.admin.renderUGs, usuarios: RG.admin.renderUsuarios, logs: RG.historico.renderLogs });
     const render = paginas[pagina];

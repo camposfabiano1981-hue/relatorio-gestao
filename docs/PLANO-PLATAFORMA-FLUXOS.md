@@ -1,6 +1,17 @@
 # Plano – Plataforma de fluxos de processos da administração pública
 
-Proposta discutida em 27/11/2026, para desenvolver numa próxima sessão. Os dados de Corumbá e as decisões em aberto estão no fim do documento.
+Proposta discutida em 27/11/2026. **Em 15/12/2026 a Etapa 1 foi iniciada** pelo primeiro fluxo, o envio mensal das retenções para a apuração da EFD-Reinf (veja "Situação atual" logo abaixo). As decisões em aberto e o que falta estão no fim do documento.
+
+## Situação atual (15/12/2026)
+
+Implementado no modo online, dentro da plataforma do Relatório de Gestão (mesmo login, usuários e UGs), com testes de regras e de ponta a ponta no emulador:
+
+- **Motor de tramitação:** processos com estados controlados pelas regras do banco, trâmites imutáveis, caixas de entrada pessoais (Caixa de Entrada, Itens Enviados, Rascunhos, Arquivados), marcador de não lido, prazos, caixa do Setor Contabilidade e acompanhamento por competência.
+- **Selo por hash:** SHA-256 encadeado em cada trâmite, ato assinado com a senha, conferência da cadeia e do arquivo no navegador, PDF com o registro de tramitação.
+- **Anexos no Firestore:** até 3 MB por arquivo, em partes, sem custo.
+- **Primeiro modelo:** `retencoes_reinf` (CI do gerente de GAF com resumo por tributo e o relatório do SCPI em anexo, conferência e transmissão pelo contador, com registro do recibo).
+
+Ainda não existem: os modelos de licitação, contratação direta e despesa; o setor como destino genérico (por ora o destinatário é o contador da UG); a verificação pública por código ou QR; a propagação de troca de contador para processos em andamento; a assinatura ICP-Brasil. Detalhes técnicos em `CLAUDE.md` (seção "Módulo Fluxos").
 
 ## Objetivo
 
@@ -69,12 +80,20 @@ Criar, a partir da plataforma do Relatório de Gestão, um sistema de **fluxos d
 - **Assinatura com token A3, sem custo:** assinar fora (Assinador SERPRO), anexar o PDF assinado e registrar o hash no histórico. O Web PKI (Lacuna) não cobra por assinatura, mas exige licença por domínio para uso fora de localhost (preço sob consulta); montar o PDF assinado (PAdES) costuma exigir componente de servidor (Rest PKI ou PKI SDK).
 - **Posicionamento:** usar como ferramenta **interna** (contabilidade, GAFs e setores), e não como protocolo oficial ao cidadão. O FlowDocs é o sistema contratado pela prefeitura para isso, e um processo eletrônico oficial costuma exigir regulamentação municipal (Lei 14.129/2021 e Lei 14.063/2020).
 
-## Decisões em aberto (perguntar ao usuário antes de começar)
+## Decisões
 
-1. **Onde fica:** ampliar a plataforma atual, com o mesmo login, usuários e UGs (recomendado), ou criar um sistema separado? Se ampliar, aproveitar para trocar o endereço e o nome, por exemplo para um subdomínio da prefeitura, que é gratuito e depende só de a TI criar o registro de DNS.
-2. **PDFs:** começar sem custo, no Firestore (até ~1 GB), ou já usar o plano Blaze?
-3. **Regulamentação local:** Corumbá tem decreto municipal regulamentando a Lei 14.133 (agente de contratação, comissões, alçadas de autorização)? Pedir o texto para os modelos seguirem o rito do município.
+**Tomadas em 15/12/2026 (não reabrir):**
+
+1. **Onde fica:** ampliar a plataforma atual, com o mesmo login, usuários e UGs, como o módulo "Fluxos".
+2. **PDFs:** no Firestore, sem custo (limite de 3 MB por arquivo e 1 GB no total do plano Spark). Migrar para o Blaze em São Paulo só se o volume crescer.
+3. **Primeiro fluxo:** o gerente de GAF elabora a CI e a envia, com o relatório extraído do SCPI, ao contador responsável pela UG. Conteúdo: resumo por tributo mais anexo. Assinatura por hash.
+
+**Em aberto:**
+
+4. **Regulamentação da assinatura por hash:** o selo só tem valor de assinatura eletrônica se o município o admitir por decreto ou portaria (Lei 14.063/2020, art. 5º). Corumbá tem ato assim? Se não, vale propor a minuta.
+5. **Regulamentação da Lei 14.133:** Corumbá tem decreto municipal (agente de contratação, comissões, alçadas de autorização)? Pedir o texto para os modelos de licitação seguirem o rito do município.
+6. **Prazos da EFD-Reinf:** confirmar com a equipe a regra do dia útil (anterior ou posterior ao dia 15) e a versão vigente do leiaute; hoje os prazos padrão são dia 10 (GAF) e dia 15 (EFD-Reinf) do mês seguinte, ajustáveis por processo.
 
 ## Como retomar numa nova sessão
 
-Peça ao Claude: "Leia `docs/PLANO-PLATAFORMA-FLUXOS.md` e o `CLAUDE.md` e vamos começar a Etapa 1". Em seguida, responda às três decisões em aberto.
+Peça ao Claude: "Leia `docs/PLANO-PLATAFORMA-FLUXOS.md` e o `CLAUDE.md` e vamos continuar os Fluxos", dizendo qual será o próximo modelo (por exemplo, despesa ou licitação). Antes de usar, republique `firestore.rules` no console do Firebase.

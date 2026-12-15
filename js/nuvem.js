@@ -1049,5 +1049,7 @@
     assinarRelatorios, existeRelatorio, lerConteudo, criarRelatorio, arquivar, definirPrazo, abrirRelatorio,
     confirmarSenha, excluirRelatorio,
     calcularProgresso, atrasado, mensagem,
+    // Acesso ao banco para os módulos que gravam seus próprios documentos (js/fluxos.js).
+    interno: () => ({ db, usuario, ST, FV, erro, docDados, normalizar, novoLog, logDoc, mensagem }),
   };
 })(window.RG = window.RG || {});

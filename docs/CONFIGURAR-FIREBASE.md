@@ -25,6 +25,7 @@ Situações do relatório: **Não iniciado → Em preenchimento → Enviado ao c
 **Proteções feitas no servidor**, por meio das regras do arquivo `firestore.rules`:
 
 - cada gerente só acessa as UGs a que foi vinculado;
+- nos **Fluxos**, o processo só é visto pelo gerente da UG e pelos contadores; o andamento (enviar, devolver, aceitar, concluir) segue uma sequência fixa e cada trâmite fica gravado com o selo por hash, sem possibilidade de alteração;
 - toda alteração gera um registro no histórico, com o autor e a hora do servidor;
 - o histórico, as versões e o log não podem ser apagados nem alterados. A única exceção é a **exclusão definitiva** de um relatório inteiro, feita só pelo contador com a própria senha: o sistema baixa antes uma cópia (.json) e registra a exclusão no log, que nunca é apagado.
 
@@ -96,7 +97,7 @@ O próprio sistema já pede o e-mail de "Esqueci minha senha" em português. Par
 2. Apague todo o texto e cole o conteúdo completo do arquivo [`firestore.rules`](../firestore.rules) deste repositório.
 3. Clique em **Publicar**.
 
-> Sempre que o arquivo `firestore.rules` mudar numa atualização do sistema, repita este passo.
+> Sempre que o arquivo `firestore.rules` mudar numa atualização do sistema, repita este passo. Isso vale, por exemplo, para a chegada do módulo **Fluxos** (dezembro de 2026): sem as regras novas, as caixas de entrada respondem "Operação não permitida".
 
 ## Passo 6 – Indicar o e-mail do primeiro contador
 

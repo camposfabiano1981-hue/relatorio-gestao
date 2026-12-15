@@ -318,6 +318,256 @@ service cloud.firestore {
       }
     }
 
+    // ---------- Fluxos de trabalho (tramitação de processos) ----------
+    // fluxos/{id}                      controle: situação, caixas de entrada, participantes e último selo
+    // fluxos/{id}/tramites/t-N         trâmite N (imutável) com o selo SHA-256 encadeado ao anterior
+    // fluxos/{id}/arquivos/{id}        anexo (metadados); os bytes ficam em arquivos/{id}/partes/pN
+    // fluxos/{id}/vistas/{uid}         última visualização de cada participante
+    //
+    // O servidor garante a máquina de situações (quem pode fazer o quê e para onde o processo vai),
+    // a numeração contínua dos trâmites, o autor e a hora do servidor de cada trâmite e o encadeamento
+    // dos selos (cada trâmite carrega o selo do anterior). O cálculo do hash é conferido no navegador
+    // (js/selo.js), a qualquer momento, por quem abre o processo.
+
+    match /fluxos/{fId} {
+
+      function caminhoF() {
+        return /databases/$(database)/documents/fluxos/$(fId);
+      }
+
+      function caminhoT(seq) {
+        return /databases/$(database)/documents/fluxos/$(fId)/tramites/$('t-' + string(seq));
+      }
+
+      function gerenteF(meta) {
+        return ativo() && request.auth.uid in meta.gerentes;
+      }
+
+      // Contador (master) ou gerente de GAF da UG do processo.
+      function atorF(meta) {
+        return master() || gerenteF(meta);
+      }
+
+      function participanteF() {
+        return atorF(get(caminhoF()).data);
+      }
+
+      function nomeDoAutor() {
+        return perfilDe(request.auth.uid).nome;
+      }
+
+      // O gerente só anexa enquanto elabora (rascunho ou devolvido); o contador, enquanto confere.
+      function podeAnexar() {
+        let m = get(caminhoF()).data;
+        return (m.status in ['rascunho', 'devolvido'] && atorF(m)) || (m.status in ['enviado', 'aceito'] && master());
+      }
+
+      function ugDoFluxo() {
+        return get(/databases/$(database)/documents/ugs/$(novo().ugId)).data;
+      }
+
+      allow read: if master() || gerenteF(resource.data);
+
+      // Um processo por modelo, UG e competência: o id é "<modelo>_<ugId>_<AAAA-MM>".
+      allow create: if novo().modelo in ['retencoes_reinf']
+        && fId == novo().modelo + '_' + novo().ugId + '_' + novo().competencia
+        && novo().competencia.matches('[0-9]{4}-(0[1-9]|1[0-2])')
+        && (master() || (ativo() && request.auth.uid in ugDoFluxo().gerentes))
+        && novo().gerentes == ugDoFluxo().gerentes
+        && novo().contadorUid == ugDoFluxo().get('contadorUid', '')
+        && novo().seq == 0
+        && novo().status == 'rascunho'
+        && novo().emCaixaDe == []
+        && novo().naoLidoPor == []
+        && novo().arquivadoPor == []
+        && novo().participou == [request.auth.uid]
+        && textoAte(novo().titulo, 200)
+        && textoAte(novo().dadosJSON, 60000)
+        && novo().criadoPor == request.auth.uid && novo().criadoEm == request.time
+        && novo().atualizadoPor == request.auth.uid && novo().atualizadoEm == request.time
+        && existsAfter(caminhoT(0))
+        && getAfter(caminhoT(0)).data.tipo == 'abertura'
+        && novo().ultimoHash == getAfter(caminhoT(0)).data.hash;
+
+      // Descartar o rascunho de um processo que nunca foi enviado.
+      allow delete: if atorF(resource.data) && resource.data.seq == 0 && resource.data.status == 'rascunho';
+
+      // O diff do documento inteiro é caro (as regras têm limite de 1000 expressões por avaliação):
+      // é calculado uma única vez e repassado, e o número do trâmite escolhe o caminho.
+      function atualizacao() {
+        let mudou = alterados();
+        return novo().seq == resource.data.seq
+          ? (modoConteudo(mudou) || modoPessoal(mudou))
+          : modoTramite(mudou);
+      }
+
+      allow update: if atualizacao();
+
+      // (a) Edição do conteúdo, sem trâmite: só enquanto o processo está com o gerente.
+      function modoConteudo(mudou) {
+        return mudou.hasOnly(['dadosJSON', 'titulo', 'atualizadoEm', 'atualizadoPor', 'atualizadoPorNome'])
+          && atorF(resource.data)
+          && resource.data.status in ['rascunho', 'devolvido']
+          && textoAte(novo().dadosJSON, 60000)
+          && textoAte(novo().titulo, 200)
+          && novo().atualizadoPor == request.auth.uid && novo().atualizadoEm == request.time
+          && novo().atualizadoPorNome == nomeDoAutor();
+      }
+
+      // (b) Estado pessoal: marcar como lido (só retira o próprio uid) e arquivar para si.
+      function modoPessoal(mudou) {
+        let eu = [request.auth.uid].toSet();
+        return atorF(resource.data) && (
+          (mudou.hasOnly(['naoLidoPor'])
+            && novo().naoLidoPor.toSet() == resource.data.naoLidoPor.toSet().difference(eu))
+          || (mudou.hasOnly(['arquivadoPor'])
+            && (novo().arquivadoPor.toSet() == resource.data.arquivadoPor.toSet().union(eu)
+              || novo().arquivadoPor.toSet() == resource.data.arquivadoPor.toSet().difference(eu))));
+      }
+
+      // (c) Trâmite: a numeração é contínua e o trâmite N é gravado junto com a mudança do controle.
+      function modoTramite(mudou) {
+        let t = getAfter(caminhoT(novo().seq)).data;
+        let antes = resource.data;
+        return novo().seq == antes.seq + 1
+          && existsAfter(caminhoT(novo().seq))
+          && novo().ultimoHash == t.hash
+          && mudou.hasOnly(['seq', 'status', 'ultimoHash', 'emCaixaDe', 'naoLidoPor', 'participou',
+            'atualizadoEm', 'atualizadoPor', 'atualizadoPorNome', 'enviadoEm', 'transmissao', 'prazoGAF', 'prazoReinf'])
+          && novo().atualizadoPor == request.auth.uid && novo().atualizadoEm == request.time
+          && novo().atualizadoPorNome == nomeDoAutor()
+          && novo().participou.hasAll([request.auth.uid])
+          && regraDoTramite(t, antes);
+      }
+
+      function regraDoTramite(t, antes) {
+        return (
+          // gerente envia ao contador da UG (a primeira vez ou depois de devolvido)
+          (t.tipo == 'envio' && atorF(antes) && antes.status in ['rascunho', 'devolvido']
+            && novo().status == 'enviado'
+            && antes.contadorUid != ''
+            && novo().emCaixaDe == [antes.contadorUid]
+            && novo().naoLidoPor == [antes.contadorUid]
+            && novo().enviadoEm == request.time
+            && t.dadosJSON == antes.dadosJSON
+            && t.para == [{ 'uid': antes.contadorUid, 'nome': antes.contadorNome }])
+          // gerente cancela o envio, antes de o contador abrir o processo
+          || (t.tipo == 'cancelamento' && atorF(antes) && antes.status == 'enviado'
+            && antes.contadorUid in antes.naoLidoPor
+            && novo().status == 'rascunho'
+            && novo().emCaixaDe == []
+            && novo().naoLidoPor == [])
+          // contador devolve ao GAF com o motivo
+          || (t.tipo == 'devolucao' && master() && antes.status in ['enviado', 'aceito']
+            && novo().status == 'devolvido'
+            && novo().emCaixaDe == antes.gerentes
+            && novo().naoLidoPor == antes.gerentes
+            && t.texto.size() >= 5)
+          // contador conclui a conferência
+          || (t.tipo == 'aceite' && master() && antes.status == 'enviado'
+            && novo().status == 'aceito'
+            && novo().emCaixaDe == antes.emCaixaDe
+            && novo().naoLidoPor == antes.gerentes)
+          // contador registra a transmissão à EFD-Reinf e conclui o processo
+          || (t.tipo == 'transmissao' && master() && antes.status == 'aceito'
+            && novo().status == 'transmitido'
+            && novo().emCaixaDe == []
+            && novo().naoLidoPor == antes.gerentes
+            && novo().transmissao is map
+            && textoAte(novo().transmissao.recibo, 120))
+          // informação adicional, sem mudar a situação
+          || (t.tipo == 'despacho' && atorF(antes) && antes.status != 'rascunho'
+            && novo().status == antes.status
+            && novo().emCaixaDe == antes.emCaixaDe
+            && novo().naoLidoPor.hasOnly(antes.gerentes.concat([antes.contadorUid]))
+            && t.texto.size() >= 1)
+          // contador ajusta os prazos
+          || (t.tipo == 'prazo' && master()
+            && novo().status == antes.status
+            && novo().emCaixaDe == antes.emCaixaDe
+            && novo().naoLidoPor == antes.naoLidoPor)
+        );
+      }
+
+      match /tramites/{tId} {
+        allow read: if participanteF();
+
+        allow create: if novo().seq is int
+          && tId == 't-' + string(novo().seq)
+          && novo().fluxoId == fId
+          && carimbado(novo())
+          && novo().nome == nomeDoAutor()
+          && novo().tipo in ['abertura', 'envio', 'cancelamento', 'devolucao', 'aceite', 'transmissao', 'despacho', 'prazo']
+          && (novo().seq == 0 ? novo().tipo == 'abertura' : novo().tipo != 'abertura')
+          && novo().hash is string && novo().hash.matches('[0-9a-f]{64}')
+          && novo().hashAnterior == (novo().seq == 0 ? '' : get(caminhoF()).data.ultimoHash)
+          && getAfter(caminhoF()).data.seq == novo().seq
+          && getAfter(caminhoF()).data.ultimoHash == novo().hash
+          && atorF(getAfter(caminhoF()).data)
+          && novo().instante is timestamp
+          && novo().instante > request.time - duration.value(10, 'm')
+          && novo().instante < request.time + duration.value(10, 'm')
+          && novo().confirmacao in ['senha', 'sessao']
+          && textoAte(novo().texto, 4000)
+          && (!('dadosJSON' in novo()) || textoAte(novo().dadosJSON, 60000))
+          && (!('extraJSON' in novo()) || textoAte(novo().extraJSON, 2000))
+          && novo().anexos is list && novo().anexos.size() <= 10
+          && novo().para is list && novo().para.size() <= 30;
+
+        allow update: if false;
+        allow delete: if get(caminhoF()).data.seq == 0 && get(caminhoF()).data.status == 'rascunho' && participanteF();
+      }
+
+      match /arquivos/{aId} {
+        function caminhoA() {
+          return /databases/$(database)/documents/fluxos/$(fId)/arquivos/$(aId);
+        }
+
+        allow read: if participanteF();
+
+        allow create: if carimbado(novo())
+          && novo().nome == nomeDoAutor()
+          && podeAnexar()
+          && novo().tramite == null
+          && textoAte(novo().arquivo, 200)
+          && novo().tamanho is int && novo().tamanho > 0 && novo().tamanho <= 3000000
+          && novo().partes is int && novo().partes >= 1 && novo().partes <= 5
+          && novo().sha256 is string && novo().sha256.matches('[0-9a-f]{64}');
+
+        // Ao ser selado por um trâmite, o anexo passa a ser definitivo (não pode mais ser removido).
+        allow update: if participanteF()
+          && alterados().hasOnly(['tramite'])
+          && resource.data.tramite == null
+          && novo().tramite == getAfter(caminhoF()).data.seq
+          && getAfter(caminhoF()).data.seq == get(caminhoF()).data.seq + 1;
+
+        allow delete: if resource.data.tramite == null && (resource.data.uid == request.auth.uid || master())
+          && (podeAnexar() || (get(caminhoF()).data.seq == 0 && get(caminhoF()).data.status == 'rascunho'));
+
+        match /partes/{pId} {
+          allow read: if participanteF();
+
+          allow create: if pId.matches('p[0-4]')
+            && existsAfter(caminhoA())
+            && getAfter(caminhoA()).data.uid == request.auth.uid
+            && int(pId[1:2]) < getAfter(caminhoA()).data.partes
+            && novo().dados is bytes
+            && novo().dados.size() <= 800000;
+
+          allow update: if false;
+          allow delete: if get(caminhoA()).data.tramite == null && (get(caminhoA()).data.uid == request.auth.uid || master())
+            && (podeAnexar() || (get(caminhoF()).data.seq == 0 && get(caminhoF()).data.status == 'rascunho'));
+        }
+      }
+
+      match /vistas/{uid} {
+        allow read: if participanteF();
+        allow create, update: if request.auth.uid == uid && participanteF()
+          && novo().uid == uid && novo().nome == nomeDoAutor() && novo().em == request.time;
+        allow delete: if get(caminhoF()).data.seq == 0 && get(caminhoF()).data.status == 'rascunho' && participanteF();
+      }
+    }
+
     // ---------- Log de auditoria ----------
 
     match /logs/{logId} {
@@ -331,7 +581,8 @@ service cloud.firestore {
         && novo().perfil == autor().perfil
         && novo().nome == autor().nome
         && (autor().perfil == 'master' || novo().tipo in ['login', 'logout', 'senha_alterada', 'relatorio_enviado',
-          'relatorio_envio_cancelado', 'relatorio_restaurado', 'relatorio_importado', 'relatorio_exportado']);
+          'relatorio_envio_cancelado', 'relatorio_restaurado', 'relatorio_importado', 'relatorio_exportado',
+          'fluxo_criado', 'fluxo_enviado', 'fluxo_envio_cancelado', 'fluxo_despacho', 'fluxo_descartado']);
       allow update, delete: if false;
     }
   }

@@ -511,3 +511,53 @@ fieldset.somente-leitura .paste-zone, fieldset.somente-leitura .table-actions, f
   .editor { display: block; }
   .paper { box-shadow: none; border: 0; padding: 0; }
 }
+
+/* ---------- Fluxos (tramitação de processos) ---------- */
+.filtros[hidden] { display: none; }
+.pastas { display: flex; flex-wrap: wrap; gap: 4px; border-bottom: 1px solid var(--line); margin-bottom: 4px; }
+.pasta { display: inline-flex; align-items: center; gap: 8px; padding: 9px 14px; border: 0; border-bottom: 3px solid transparent; background: transparent; font: inherit; font-weight: 600; font-size: 14px; color: var(--muted); cursor: pointer; }
+.pasta:hover { color: var(--navy); background: var(--line-soft); }
+.pasta.ativa { color: var(--navy); border-bottom-color: var(--navy-2); }
+.pasta-n { font-size: 12px; font-weight: 600; color: var(--muted); background: var(--line-soft); border-radius: 10px; padding: 0 7px; }
+.lista-fluxos tr.linha-fluxo { cursor: pointer; }
+.lista-fluxos tr.linha-fluxo:hover td { background: #f7f9fc; }
+.lista-fluxos tr.nao-lido td { font-weight: 700; background: #fbfcff; }
+.lista-fluxos .act { text-align: right; white-space: nowrap; }
+.ponto { display: inline-block; width: 8px; height: 8px; margin-right: 8px; border-radius: 50%; background: var(--navy-2); vertical-align: 1px; }
+.selo.fx-rascunho { background: #eceef3; color: #4b5565; }
+.selo.fx-enviado { background: #efe7fb; color: #5b3d9a; }
+.selo.fx-devolvido { background: #fff0dd; color: #8f4700; }
+.selo.fx-aceito { background: #e3ebfb; color: #234a91; }
+.selo.fx-transmitido { background: #e3f4ea; color: var(--ok); }
+.selo-hash { font: 12px/1.4 ui-monospace, "Cascadia Mono", Consolas, monospace; background: var(--line-soft); border-radius: 4px; padding: 1px 6px; color: var(--navy); word-break: break-all; }
+.proc-grid { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+@media (max-width: 1000px) { .proc-grid { grid-template-columns: minmax(0, 1fr); } }
+.cab-selos { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+.acoes-fluxo { margin: 4px 0 14px; align-items: center; }
+.lista-simples { margin: 4px 0 8px; padding-left: 20px; font-size: 13.5px; }
+.lista-anexos { list-style: none; margin: 0 0 10px; padding: 0; }
+.lista-anexos li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 8px 0; border-top: 1px solid var(--line-soft); }
+.lista-anexos li:first-child { border-top: 0; }
+.anexo-nome { flex: 1 1 220px; min-width: 0; word-break: break-word; }
+.linha-tempo { list-style: none; margin: 0; padding: 0; border-left: 2px solid var(--line); }
+.tramite { position: relative; margin: 0 0 12px 14px; padding: 2px 0 2px 12px; }
+.tramite::before { content: ""; position: absolute; left: -22px; top: 6px; width: 10px; height: 10px; border-radius: 50%; background: var(--navy-2); border: 2px solid #fff; }
+.tramite.tp-devolucao::before { background: #d98a1c; }
+.tramite.tp-aceite::before, .tramite.tp-transmissao::before { background: var(--ok); }
+.tramite-cab { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; }
+.tramite-texto { margin: 4px 0; padding: 6px 10px; background: var(--line-soft); border-radius: 6px; white-space: pre-wrap; font-size: 13.5px; }
+.doc-ci p { margin: 0 0 8px; }
+.resumo-tab td, .resumo-tab th { vertical-align: middle; }
+.resumo-tab td:first-child { width: 36%; }
+.resumo-tab select { width: 100%; }
+.verificacao { margin: 10px 0 4px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); background: #fbfcfd; }
+.verificacao summary { cursor: pointer; font-weight: 700; margin: 6px 0; }
+.tab-painel td.num, .tab-painel th.num { text-align: right; font-variant-numeric: tabular-nums; }
+.tab-painel tfoot td { background: var(--navy-soft); font-weight: 700; }
+
+/* Fluxos: tabela do resumo por tributo (cabe no cartão da CI; rola na horizontal só em telas estreitas) */
+.resumo-tab { table-layout: fixed; min-width: 690px; }
+.resumo-tab th:nth-child(1), .resumo-tab td:nth-child(1) { width: 26%; }
+.resumo-tab th:nth-child(2), .resumo-tab td:nth-child(2) { width: 21%; }
+.resumo-tab td select { width: 100%; font-size: 13px; padding: 6px 2px; }
+.resumo-tab td:nth-child(n+3) input { text-align: right; width: 100%; padding: 6px 4px; }

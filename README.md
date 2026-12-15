@@ -40,6 +40,16 @@ Funciona de dois modos:
 - **Trabalho simultâneo:** mostra quem mais está com o relatório aberto. Alterações simultâneas em campos diferentes são combinadas, sem perda.
 - **Proteção contra perda de dados:** salvamento automático no servidor, com uma cópia no navegador enquanto não houver conexão.
 
+### Fluxos: tramitação com caixas de entrada e selo por hash (modo online)
+
+Módulo para processos que passam de um setor a outro. O primeiro modelo é o **relatório mensal de retenções para a EFD-Reinf**: o gerente de GAF elabora a comunicação interna (CI), preenche o resumo por tributo (INSS R-2010 e R-2055, IRRF R-4010 e R-4020, PIS/COFINS/CSLL R-4020), anexa o relatório extraído do SCPI e encaminha ao contador responsável pela UG.
+
+- **Caixas de entrada:** Caixa de Entrada, Itens Enviados, Rascunhos e Arquivados, com marcador de não lido e prazo vencido; o contador também vê todos os processos (Setor Contabilidade) e o acompanhamento por competência, exportável em planilha (CSV). O gerente só vê os processos da sua UG.
+- **Tramitação:** Rascunho → Aguardando conferência → Devolvido ao GAF (com motivo) → Conferido e aceito → Concluído (com o recibo da EFD-Reinf). O gerente pode cancelar o envio enquanto o contador não o abriu.
+- **Selo por hash:** cada ato é assinado com a senha do usuário e recebe um selo SHA-256 que inclui o conteúdo da CI, os hashes dos anexos, o autor, a hora e o selo anterior. O botão **Conferir selos** refaz a cadeia no navegador e aponta qualquer alteração. O selo garante integridade e rastreabilidade, mas **não é assinatura digital ICP-Brasil**. Para ter valor como assinatura eletrônica, o município deve admiti-la por decreto ou portaria (Lei nº 14.063/2020, art. 5º).
+- **Anexos** de até 3 MB por arquivo ficam no próprio Firestore (sem custo adicional), com o hash calculado no navegador. É possível conferir se um arquivo do computador é idêntico ao anexado.
+- **PDF do processo:** CI, resumo, anexos com hash e registro de tramitação com os selos.
+
 ## Onde ficam os dados
 
 **Modo local:** no navegador do computador (localStorage). Nada é enviado a servidores. Por isso:
@@ -83,6 +93,11 @@ js/acesso.js            tela de entrada, configuração inicial, troca de senha 
 js/painel.js            páginas Relatórios e Acompanhamento
 js/admin.js             cadastro de UGs, usuários e configurações (master)
 js/historico.js         histórico do relatório e log de auditoria
+js/selo.js              selo por hash (SHA-256 encadeado) e preparo dos anexos
+js/fluxos-modelos.js    modelos de processo (retenções da EFD-Reinf): campos, totais e validação
+js/fluxos.js            tramitação: criar, salvar, encaminhar, aceitar, devolver, anexos e conferência dos selos
+js/fluxos-telas.js      caixas de entrada, acompanhamento e página do processo
+js/fluxos-pdf.js        PDF da CI com o registro de tramitação e os selos
 js/app.js               telas, rotas, ações e fluxo de envio/aprovação
 vendor/                 bibliotecas de terceiros, incluídas para funcionar sem CDN
 docs/                   guia de configuração do modo online
@@ -98,7 +113,8 @@ Em `dev/firebase/`, com Node.js, Java 11 ou superior e o Playwright com o Chromi
 
 - `npm install` instala as ferramentas (emuladores do Firebase);
 - `npm run test:regras` executa os testes das regras de segurança no emulador;
-- `npm run test:e2e` executa o roteiro completo no navegador: configuração inicial, cadastros, preenchimento, envio, devolução, edição simultânea, restauração, aprovação, painel e log.
+- `npm run test:e2e` executa o roteiro completo no navegador: configuração inicial, cadastros, preenchimento, envio, devolução, edição simultânea, restauração, aprovação, painel e log;
+- `npm run test:e2e-fluxos` executa o roteiro do módulo Fluxos: rascunho, envio assinado com senha, caixa do contador, conferência de anexo e selos, devolução, reenvio, aceite, transmissão, PDF, acompanhamento e detecção de adulteração.
 
 ## Bibliotecas incluídas
 

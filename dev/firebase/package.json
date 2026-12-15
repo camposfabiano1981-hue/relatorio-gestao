@@ -5,8 +5,9 @@
   "scripts": {
     "copiar-regras": "node -e \"require('fs').copyFileSync('../../firestore.rules', 'firestore.rules')\"",
     "emuladores": "npm run copiar-regras && firebase emulators:start --only auth,firestore --project demo-rg",
-    "test:regras": "npm run copiar-regras && firebase emulators:exec --only firestore --project demo-rg \"node --test --test-reporter=spec regras.test.js\"",
-    "test:e2e": "npm run copiar-regras && firebase emulators:exec --only auth,firestore --project demo-rg \"node e2e.js\""
+    "test:regras": "npm run copiar-regras && firebase emulators:exec --only firestore --project demo-rg \"node --test --test-concurrency=1 --test-reporter=spec regras.test.js regras-fluxos.test.js\"",
+    "test:e2e": "npm run copiar-regras && firebase emulators:exec --only auth,firestore --project demo-rg \"node e2e.js\"",
+    "test:e2e-fluxos": "npm run copiar-regras && firebase emulators:exec --only auth,firestore --project demo-rg \"node e2e-fluxos.js\""
   },
   "devDependencies": {
     "@firebase/rules-unit-testing": "^6.0.0",
