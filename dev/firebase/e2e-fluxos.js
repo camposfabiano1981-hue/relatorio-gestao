@@ -363,7 +363,7 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   await bruno.locator('.empty-state', { hasText: 'caixa de entrada está vazia' }).waitFor();
   await bruno.click('button:has-text("+ Novo processo")');
   d = dialogo(bruno);
-  afirmar((await d.locator('select[name=assunto] option').count()) === 4 && (await d.locator('select[name=assunto] option', { hasText: 'Processo geral (documentos e despachos)' }).count()) === 1 && (await d.locator('select[name=assunto] option', { hasText: 'Comunicações (CI, ofício e despacho)' }).count()) === 1, 'o gerente pode abrir os quatro assuntos ativos, inclusive o “Processo geral” e as “Comunicações”, que o sistema instala sozinho para o contador');
+  afirmar((await d.locator('select[name=assunto] option').count()) === 3 && (await d.locator('select[name=assunto] option', { hasText: 'Processo geral (documentos e despachos)' }).count()) === 1 && (await d.locator('select[name=assunto] option', { hasText: 'Comunicações' }).count()) === 0, 'o gerente pode abrir os três assuntos de processo, inclusive o “Processo geral” que o sistema instala sozinho; CI e ofício ficam no botão “Nova comunicação”');
   await d.locator('select[name=assunto]').selectOption({ label: 'Retenções do mês – EFD-Reinf' });
   afirmar(!(await d.locator('input[name=titulo]').isVisible()) && (await d.locator('input[name=competencia]').isVisible()), 'ao escolher as retenções, o diálogo esconde o campo “Título” e mostra a competência');
   afirmar((await d.locator('select[name=ug] option').count()) === 1, 'o gerente só pode abrir processo da sua própria UG');
@@ -783,27 +783,29 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   afirmar((await linhaFMS.locator('button', { hasText: 'Editar' }).count()) === 0 && (await linhaFMS.locator('button', { hasText: 'Ver' }).count()) === 1, 'o gerente de outra UG não edita o timbrado da UG alheia');
   await foto(bruno, '19-timbrados-lista');
 
-  // ofício do gerente de GAF, no timbrado da sua UG
+  // ofício do gerente de GAF, no timbrado da sua UG: “Nova comunicação”, sem abrir processo
   await bruno.goto(BASE + '#/fluxos');
-  await bruno.click('button:has-text("+ Novo processo")');
+  const numAntes = (await ler(`/fluxosNum/${ANO}`)).ultimo;
+  await bruno.click('button:has-text("+ Nova comunicação")');
   d = dialogo(bruno);
-  await d.locator('select[name=assunto]').selectOption({ label: 'Comunicações (CI, ofício e despacho)' });
-  afirmar(await d.locator('select[name=tipoCom]').isVisible() && !(await d.locator('input[name=titulo]').isVisible()), 'o assunto Comunicações pede o tipo e o assunto, não o título');
-  await d.locator('select[name=tipoCom]').selectOption('oficio');
-  await d.locator('input[name=assuntoCom]').fill('Solicitação de documentos');
+  await d.locator('p.help', { hasText: `CI nº 001/${ANO}/GAF-S` }).waitFor();
+  afirmar((await d.locator('select[name=tipo] option').count()) === 2 && (await d.locator('select[name=setor]').inputValue()) === 'gafsaude', 'a nova comunicação pede só o tipo (CI ou ofício), o setor e o assunto, e explica que o número segue a sequência do setor');
+  await d.locator('select[name=tipo]').selectOption('oficio');
+  await d.locator('input[name=assunto]').fill('Solicitação de documentos');
   await d.locator('button[type=submit]').click();
-  await bruno.locator('h1', { hasText: 'Ofício – Solicitação de documentos' }).waitFor();
-  const ID4 = `${ANO}-4`;
+  await bruno.locator('h1', { hasText: 'Solicitação de documentos' }).waitFor();
+  const ID4 = decodeURIComponent(bruno.url().split('#/fluxos/')[1]);
   f = await fluxo(ID4);
   let dc = JSON.parse(f.dadosJSON);
+  afirmar(/^c-[A-Za-z0-9]{20}$/.test(ID4) && f.numero === 0 && (await ler(`/fluxosNum/${ANO}`)).ultimo === numAntes, 'a comunicação não abre processo nem gasta número de processo');
   afirmar(f.layout === 'comunicacao' && f.status === 'rascunho' && dc.tipo === 'oficio' && dc.assNome === BRUNO.nome && dc.assCargo === 'Gerente de GAF' && dc.timbradoId === TFMS, 'a comunicação nasce com o assinante (nome e cargo no setor) e o timbrado da UG do gerente');
+  afirmar((await bruno.locator('.num-proc-cab').textContent()).includes('Ofício (rascunho') && (await campoDoc(bruno, 'Número').inputValue()).includes('Gerado no envio'), 'antes do envio a comunicação não tem número: ele é gerado no envio');
   await foto(bruno, '20-oficio-rascunho');
   await barra(bruno, 'Enviar').click();
   d = dialogo(bruno);
-  await d.locator('li', { hasText: 'Informe o número do ofício' }).waitFor();
-  afirmar((await d.locator('li', { hasText: 'destinatário do ofício' }).count()) === 1 && (await d.locator('li', { hasText: 'vocativo' }).count()) === 1 && (await d.locator('li', { hasText: 'texto está muito curto' }).count()) === 1, 'o envio é impedido enquanto faltam número, destinatário, vocativo e texto');
+  await d.locator('li', { hasText: 'destinatário do ofício' }).waitFor();
+  afirmar((await d.locator('li', { hasText: /número/i }).count()) === 0 && (await d.locator('li', { hasText: 'vocativo' }).count()) === 1 && (await d.locator('li', { hasText: 'texto está muito curto' }).count()) === 1, 'o envio é impedido enquanto faltam destinatário, vocativo e texto (o número não se digita)');
   await d.locator('button', { hasText: 'Fechar' }).click();
-  await campoDoc(bruno, 'Nº do ofício').fill('012/2026');
   await campoDoc(bruno, 'Tratamento').fill('A Sua Excelência o Senhor');
   await campoDoc(bruno, 'Nome do destinatário').fill('Beltrano da Silva');
   await campoDoc(bruno, /^\s*Cargo\s*$/, 0).fill('Secretário Municipal de Fazenda');
@@ -811,29 +813,14 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   await campoDoc(bruno, 'Vocativo').fill('Senhor Secretário,');
   await campoDoc(bruno, 'Texto (separe').fill('Por meio deste ofício, solicitamos o envio dos documentos fiscais da competência de novembro.\n\nAgradecemos a atenção dispensada ao pedido.');
   await salvo(bruno);
-  await bruno.locator('h1', { hasText: 'Ofício nº 012/2026 – Solicitação de documentos' }).waitFor();
-  f = await esperar(async () => { const x = await fluxo(ID4); return x.titulo === 'Ofício nº 012/2026 – Solicitação de documentos' && x; });
-  ok('o título do processo acompanha o tipo, o número e o assunto da comunicação');
+  f = await fluxo(ID4);
+  afirmar(f.titulo === 'Solicitação de documentos', 'o título da comunicação é o assunto (o tipo e o número ficam na coluna Nº)');
   const previa = bruno.locator('.previa-doc .papel');
   await previa.waitFor();
-  afirmar((await previa.locator('.papel-cab-t').textContent()) === 'SECRETARIA MUNICIPAL DE TESTE' && (await previa.locator('.papel-rod-nome', { hasText: 'GAF – Saúde' }).count()) === 1 && (await previa.locator('.pc-numero', { hasText: 'Ofício nº 012/2026' }).count()) === 1 && (await previa.locator('.pc-par').count()) === 2, 'a pré-visualização mostra o timbrado da UG, o número do ofício e os dois parágrafos');
+  await previa.locator('.pc-par').nth(1).waitFor();
+  afirmar((await previa.locator('.papel-cab-t').textContent()) === 'SECRETARIA MUNICIPAL DE TESTE' && (await previa.locator('.papel-rod-nome', { hasText: 'GAF – Saúde' }).count()) === 1 && (await previa.locator('.pc-numero', { hasText: `Ofício nº ___/${ANO}` }).count()) === 1 && (await previa.locator('.pc-par').count()) === 2, 'a pré-visualização mostra o timbrado da UG, o número ainda em branco e os dois parágrafos');
   await foto(bruno, '21-oficio-previa');
   await bruno.locator('.previa-doc').screenshot({ path: path.join(SAIDA, 'fluxos-21b-previa-papel.png') });
-
-  // PDF e Word do documento
-  const pdfOf = await baixar(bruno, () => bruno.locator('.doc-barra button', { hasText: 'Baixar PDF' }).click());
-  const txtOf = await pdfTexto(pdfOf.bytes, 'oficio-012.pdf');
-  afirmar(pdfOf.bytes.slice(0, 5).toString() === '%PDF-' && /ofício-012|oficio-012/i.test(pdfOf.nome), 'o PDF do ofício é baixado com o nome do documento');
-  if (txtOf) afirmar(txtOf.includes('SECRETARIA MUNICIPAL DE TESTE') && txtOf.includes('Ofício nº 012/2026') && txtOf.includes('Beltrano da Silva') && txtOf.includes('Senhor Secretário,') && txtOf.includes('Por meio deste ofício') && txtOf.includes('GAF – Saúde') && txtOf.includes('Página 1 de 1') && txtOf.includes('Rua Exemplo, 1'), 'o PDF traz o cabeçalho e o rodapé do timbrado, o destinatário, o vocativo e o texto');
-  const docxOf = await baixar(bruno, () => bruno.locator('.doc-barra button', { hasText: 'Baixar Word' }).click());
-  const pw = docxPartes(docxOf.bytes, 'oficio-012.docx');
-  afirmar(docxOf.nome.endsWith('.docx') && pw.cabecalho.includes('SECRETARIA MUNICIPAL DE TESTE') && pw.rodape.includes('GAF – Saúde') && pw.rodape.includes('PAGE') && pw.documento.includes('Beltrano da Silva') && pw.documento.includes('012/2026'), 'o Word traz o cabeçalho e o rodapé do timbrado (com a numeração de páginas) e o texto');
-  try {
-    const conv = path.join(SAIDA, 'conv-oficio'); fs.mkdirSync(conv, { recursive: true });
-    execFileSync('soffice', ['--headless', '--convert-to', 'pdf', '--outdir', conv, path.join(SAIDA, 'oficio-012.docx')], { stdio: 'ignore', timeout: 120000 });
-    const tw = execFileSync('pdftotext', ['-layout', path.join(conv, 'oficio-012.pdf'), '-'], { encoding: 'utf8' });
-    afirmar(tw.includes('SECRETARIA MUNICIPAL DE TESTE') && tw.includes('Beltrano da Silva') && tw.includes('Página 1 de 1'), 'o Word gerado abre no LibreOffice, com o timbrado e o texto no lugar');
-  } catch (e) { ok('(LibreOffice indisponível: conversão do Word dispensada)'); }
 
   // sem timbrado: o documento sai só com o texto
   await campoDoc(bruno, 'Timbrado deste documento').selectOption('');
@@ -843,44 +830,117 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   await campoDoc(bruno, 'Timbrado deste documento').selectOption(TFMS);
   await salvo(bruno);
 
-  // envio assinado ao contador
+  // envio assinado ao contador: o ofício recebe o número do setor
   await barra(bruno, 'Enviar').click();
   d = dialogo(bruno);
+  await d.locator('.notice', { hasText: `recebe o número 001/${ANO}/GAF-S` }).waitFor();
+  afirmar((await d.locator('select[name=setor] option', { hasText: '(nenhum)' }).count()) === 0, 'no envio da comunicação o setor é obrigatório e o diálogo mostra o número que ela vai receber');
   await d.locator('.sel-busca').first().fill('Ana');
   await d.locator('.sug-item', { hasText: 'Ana Contadora' }).first().click();
   await assinar(bruno, BRUNO.senha, 'Assinar e enviar');
-  await toast(bruno, 'Processo enviado');
+  await toast(bruno, 'Comunicação enviada');
   f = await aguardarSeq(ID4, 1);
-  afirmar(f.comUids.join() === ANA.uid && f.status === 'tramitando', 'a comunicação é enviada com o selo e chega ao contador');
+  let tc = await ler(`/fluxos/${ID4}/tramites/t-1`);
+  let cn = await ler(`/comNum/gafsaude_oficio_${ANO}`);
+  afirmar(f.comUids.join() === ANA.uid && f.status === 'tramitando' && f.docNumero === 1 && f.docAno === ANO && f.docSigla === 'GAF-S' && f.docSetor === 'gafsaude' && f.docTipo === 'oficio' && cn.ultimo === 1 && cn.fluxoId === ID4, 'no envio o ofício recebe o nº 001 do setor (contador por setor, tipo e ano) e chega ao contador');
+  afirmar(JSON.parse(tc.extraJSON).documento.numero === 1 && tc.deSetor === 'gafsaude', 'o número dado consta do trâmite selado');
+  await bruno.locator('.num-proc-cab', { hasText: `Ofício nº 001/${ANO}/GAF-S` }).waitFor();
   await bruno.locator('.previa-doc .pc-selo', { hasText: 'Documento selado eletronicamente' }).waitFor();
-  afirmar((await bruno.locator('.previa-doc .pc-selo').textContent()).includes('não é assinatura digital ICP-Brasil'), 'depois do envio o documento mostra o selo e o aviso de que não é assinatura ICP-Brasil');
+  afirmar((await bruno.locator('.previa-doc .pc-numero', { hasText: `Ofício nº 001/${ANO}/GAF-S` }).count()) === 1 && (await bruno.locator('.previa-doc .pc-selo').textContent()).includes('não é assinatura digital ICP-Brasil'), 'depois do envio o documento mostra o número, o selo e o aviso de que não é assinatura ICP-Brasil');
 
-  // o contador abre, vê o timbrado da UG do remetente e baixa o PDF completo (documento primeiro)
+  // PDF e Word do documento (já numerado)
+  const pdfOf = await baixar(bruno, () => bruno.locator('.doc-barra button', { hasText: 'Baixar PDF' }).click());
+  const txtOf = await pdfTexto(pdfOf.bytes, 'oficio-001.pdf');
+  afirmar(pdfOf.bytes.slice(0, 5).toString() === '%PDF-' && /oficio-001-\d{4}-gaf-s/i.test(pdfOf.nome), 'o PDF do ofício é baixado com o número do documento no nome');
+  if (txtOf) afirmar(txtOf.includes('SECRETARIA MUNICIPAL DE TESTE') && txtOf.includes(`Ofício nº 001/${ANO}/GAF-S`) && txtOf.includes('Beltrano da Silva') && txtOf.includes('Senhor Secretário,') && txtOf.includes('Por meio deste ofício') && txtOf.includes('GAF – Saúde') && txtOf.includes('Página 1 de 1') && txtOf.includes('Rua Exemplo, 1'), 'o PDF traz o cabeçalho e o rodapé do timbrado, o número, o destinatário, o vocativo e o texto');
+  const docxOf = await baixar(bruno, () => bruno.locator('.doc-barra button', { hasText: 'Baixar Word' }).click());
+  const pw = docxPartes(docxOf.bytes, 'oficio-001.docx');
+  afirmar(docxOf.nome.endsWith('.docx') && pw.cabecalho.includes('SECRETARIA MUNICIPAL DE TESTE') && pw.rodape.includes('GAF – Saúde') && pw.rodape.includes('PAGE') && pw.documento.includes('Beltrano da Silva') && pw.documento.includes(`001/${ANO}/GAF-S`), 'o Word traz o cabeçalho e o rodapé do timbrado (com a numeração de páginas), o número e o texto');
+  try {
+    const conv = path.join(SAIDA, 'conv-oficio'); fs.mkdirSync(conv, { recursive: true });
+    execFileSync('soffice', ['--headless', '--convert-to', 'pdf', '--outdir', conv, path.join(SAIDA, 'oficio-001.docx')], { stdio: 'ignore', timeout: 120000 });
+    const tw = execFileSync('pdftotext', ['-layout', path.join(conv, 'oficio-001.pdf'), '-'], { encoding: 'utf8' });
+    afirmar(tw.includes('SECRETARIA MUNICIPAL DE TESTE') && tw.includes('Beltrano da Silva') && tw.includes('Página 1 de 1'), 'o Word gerado abre no LibreOffice, com o timbrado e o texto no lugar');
+  } catch (e) { ok('(LibreOffice indisponível: conversão do Word dispensada)'); }
+
+  // a CI tem sequência própria no setor
+  await bruno.goto(BASE + '#/fluxos');
+  await bruno.click('button:has-text("+ Nova comunicação")');
+  d = dialogo(bruno);
+  await d.locator('input[name=assunto]').fill('Pedido de conferência');
+  await d.locator('button[type=submit]').click();
+  await bruno.locator('h1', { hasText: 'Pedido de conferência' }).waitFor();
+  const ID5 = decodeURIComponent(bruno.url().split('#/fluxos/')[1]);
+  afirmar((await campoDoc(bruno, 'De (quem emite)').inputValue()).includes('GAF – Saúde') && (await campoDoc(bruno, 'De (quem emite)').inputValue()).includes(BRUNO.nome) && (await campoDoc(bruno, 'Fecho').inputValue()) === 'Atenciosamente,'
+    && (await campoDoc(bruno, 'Tipo').locator('option').count()) === 2, 'a CI nasce com “De” (setor e nome) e o fecho padrão; o tipo só oferece CI e ofício');
+  await campoDoc(bruno, 'Para (destinatário)').fill('Setor de Contabilidade');
+  await campoDoc(bruno, 'Texto (separe').fill('Solicitamos a conferência dos lançamentos de retenção da competência anterior.');
+  await salvo(bruno);
+  await foto(bruno, '22-ci-rascunho');
+  await barra(bruno, 'Enviar').click();
+  d = dialogo(bruno);
+  await d.locator('.notice', { hasText: `recebe o número 001/${ANO}/GAF-S` }).waitFor();
+  await escolherDestino(bruno, 'Contab', 'Contabilidade');
+  await assinar(bruno, BRUNO.senha, 'Assinar e enviar');
+  await toast(bruno, 'Comunicação enviada');
+  f = await aguardarSeq(ID5, 1);
+  afirmar(f.docNumero === 1 && f.docTipo === 'ci' && (await ler(`/comNum/gafsaude_ci_${ANO}`)).ultimo === 1 && (await ler(`/comNum/gafsaude_oficio_${ANO}`)).ultimo === 1, 'a CI recebe o nº 001 da sequência de CI do setor (o ofício tem a sua)');
+
+  // o contador abre o ofício: lista com o número, timbrado da UG do remetente e despacho de volta ao remetente
+  await ana.goto(BASE + '#/fluxos');
+  await ana.locator('.caixa-aba', { hasText: 'Todos os processos' }).click();
+  await ana.locator('tr.linha-fluxo', { hasText: 'Solicitação de documentos' }).locator('.num-proc', { hasText: `Ofício 001/${ANO}/GAF-S` }).waitFor();
+  ok('na caixa de entrada a comunicação aparece pelo tipo e número (Ofício 001/AAAA/SIGLA)');
   await ana.goto(BASE + '#/fluxos/' + ID4);
   await ana.locator('.previa-doc .papel .papel-cab-t', { hasText: 'SECRETARIA MUNICIPAL DE TESTE' }).waitFor();
   afirmar((await ana.locator('.previa-doc .pc-par').count()) === 2 && (await ana.locator('.doc-barra button', { hasText: 'Baixar Word' }).count()) === 1, 'o destinatário vê o documento em papel timbrado e pode baixá-lo');
+  await menu(ana, 'Despacho', 'Despachar e devolver ao remetente…');
+  d = dialogo(ana);
+  afirmar((await d.locator('input[name=dAssunto]').inputValue()) === 'Solicitação de documentos' && (await d.locator('input[name=dAssNome]').inputValue()) === ANA.nome && !!(await d.locator('input[name=dAssCargo]').inputValue()), 'o despacho vem com o assunto do processo e a assinatura de quem despacha');
+  await d.locator('select[name=dTimbrado]').selectOption(TPADRAO);
+  await d.locator('textarea[name=texto]').fill('Ciente. Providencie-se a juntada dos documentos solicitados no prazo de cinco dias úteis.');
+  await d.locator('button', { hasText: 'Pré-visualizar o despacho' }).click();
+  await d.locator('.previa-doc .papel .pc-titulo', { hasText: 'DESPACHO' }).waitFor();
+  afirmar((await d.locator('.previa-doc .pc-campo', { hasText: `Referência: Ofício nº 001/${ANO}/GAF-S` }).count()) === 1 && (await d.locator('.previa-doc .papel-cab-t').count()) === 1, 'a prévia do despacho mostra o papel timbrado e a referência ao ofício');
+  await foto(ana, '23-despacho-dialogo');
+  await assinar(ana, ANA.senha, 'Assinar e responder');
+  await toast(ana, 'Resposta registrada');
+  f = await aguardarSeq(ID4, 2);
+  tc = await ler(`/fluxos/${ID4}/tramites/t-2`);
+  let xd = JSON.parse(tc.extraJSON);
+  afirmar(tc.tipo === 'resposta' && f.emCaixaDe.join() === BRUNO.uid && xd.despacho.timbradoId === TPADRAO && xd.despacho.assNome === ANA.nome && xd.despacho.processo === `Ofício nº 001/${ANO}/GAF-S` && tc.texto.startsWith('Ciente.'), 'o despacho fica no trâmite selado (texto e dados do documento) e devolve o processo ao remetente');
+  await ana.locator('.tramite-doc', { hasText: 'Despacho em papel timbrado' }).waitFor();
+  const pdfDesp = await baixar(ana, () => ana.locator('.tramite-doc button', { hasText: 'PDF' }).click());
+  const txtDesp = await pdfTexto(pdfDesp.bytes, 'despacho.pdf');
+  afirmar(/^despacho-oficio-001-\d{4}-gaf-s-tramite-2\.pdf$/.test(pdfDesp.nome), 'o despacho é baixado em PDF pela linha do trâmite');
+  if (txtDesp) afirmar(txtDesp.includes('DESPACHO') && /Ciente\. Providencie[-\u2011]se a juntada/.test(txtDesp) && txtDesp.includes('Documento selado eletronicamente') && txtDesp.includes('SECRETARIA MUNICIPAL DE TESTE'), 'o PDF do despacho sai em papel timbrado, com o texto (sem quebrar a palavra no hífen) e o selo do trâmite');
+  await ana.locator('.tramite-doc button', { hasText: 'Ver' }).click();
+  await dialogo(ana).locator('.papel .pc-titulo', { hasText: 'DESPACHO' }).waitFor();
+  await dialogo(ana).locator('button', { hasText: 'Fechar' }).click();
+
+  // PDF completo: documento primeiro, depois o registro e o despacho em papel timbrado
   const completoC = await baixar(ana, async () => { await ana.locator('.barra-processo .menu-susp > button', { hasText: 'Mais' }).click(); await ana.locator('.menu-susp-lista:not([hidden]) button', { hasText: 'Baixar PDF do processo' }).click(); });
   const txtC = await pdfTexto(completoC.bytes, 'comunicacao-processo-completo.pdf');
+  afirmar(/^oficio-001-\d{4}-gaf-s\.pdf$/.test(completoC.nome), 'o PDF completo da comunicação leva o número do documento no nome');
   if (txtC) {
-    const iDoc = txtC.indexOf('Por meio deste ofício'), iReg = txtC.indexOf('Registro de tramitação');
-    afirmar(iDoc >= 0 && iReg > iDoc && txtC.includes('Documento selado eletronicamente') && txtC.includes('SECRETARIA MUNICIPAL DE TESTE') && /Fls\. 1\/\d+/.test(txtC), 'o PDF completo abre com o ofício em papel timbrado e selo, seguido do registro de tramitação, com as folhas numeradas');
-    afirmar(/primeiras\s+folhas/.test(txtC), 'o resumo do processo remete ao documento nas primeiras folhas');
+    const iDoc = txtC.indexOf('Por meio deste ofício'), iReg = txtC.indexOf('Registro de tramitação'), iDesp = txtC.indexOf('Referência:');
+    afirmar(iDoc >= 0 && iReg > iDoc && iDesp > iReg && txtC.includes('Documento selado eletronicamente') && /Fls\. 1\/\d+/.test(txtC), 'o PDF completo abre com o ofício em papel timbrado e selo, seguido do registro de tramitação e do despacho, com as folhas numeradas');
+    afirmar(/primeiras\s+folhas/.test(txtC) && txtC.includes(`OFÍCIO Nº 001/${ANO}/GAF-S`), 'o resumo identifica a comunicação pelo número e remete ao documento nas primeiras folhas');
   } else ok('(pdftotext indisponível: conferência do PDF completo da comunicação dispensada)');
 
-  // despacho: campos próprios, assinatura preenchida e número opcional
-  await bruno.goto(BASE + '#/fluxos');
-  await bruno.click('button:has-text("+ Novo processo")');
-  d = dialogo(bruno);
-  await d.locator('select[name=assunto]').selectOption({ label: 'Comunicações (CI, ofício e despacho)' });
-  await d.locator('select[name=tipoCom]').selectOption('despacho');
-  await d.locator('input[name=assuntoCom]').fill('Autorização de pagamento');
-  await d.locator('button[type=submit]').click();
-  await bruno.locator('h1', { hasText: 'Despacho – Autorização de pagamento' }).waitFor();
-  afirmar((await campoDoc(bruno, 'Processo nº a que se refere').count()) === 1 && (await campoDoc(bruno, 'Interessado').count()) === 1 && (await bruno.locator('.proc-grid label.field', { hasText: 'Tratamento' }).count()) === 0 && (await campoDoc(bruno, 'Fecho').inputValue()) === '', 'o despacho tem processo e interessado, não tem destinatário nem fecho');
-  await campoDoc(bruno, 'Tipo').selectOption('ci');
-  await bruno.locator('.proc-grid label.field', { hasText: 'De (quem emite)' }).waitFor();
-  afirmar((await campoDoc(bruno, 'De (quem emite)').inputValue()).includes(BRUNO.nome) && (await campoDoc(bruno, 'Fecho').inputValue()) === 'Atenciosamente,', 'trocar para CI mostra De e Para (De já preenchido com o setor e o nome) e devolve o fecho padrão');
-  await foto(bruno, '22-ci-rascunho');
+  // despacho dentro de um processo comum, sem encaminhar (juntado ao processo)
+  await diego.goto(BASE + '#/fluxos/' + ID3);
+  await menu(diego, 'Despacho', 'Juntar despacho ao processo (sem encaminhar)…');
+  d = dialogo(diego);
+  await d.locator('textarea[name=texto]').fill('Recebido. Encaminhe-se cópia às escolas da rede municipal.');
+  await assinar(diego, DIEGO.senha, 'Assinar e registrar');
+  await toast(diego, 'Despacho juntado ao processo');
+  f = await aguardarSeq(ID3, 2);
+  tc = await ler(`/fluxos/${ID3}/tramites/t-2`);
+  xd = JSON.parse(tc.extraJSON);
+  afirmar(tc.tipo === 'informacao' && xd.despacho.refRotulo === 'Processo nº' && xd.despacho.processo === `3/${ANO}` && xd.despacho.assCargo === 'Gerente de GAF' && xd.despacho.timbradoId === TPADRAO, 'no processo comum o despacho se refere ao número do processo, com o cargo e o timbrado padrão sugeridos');
+  await diego.locator('.tramite-doc', { hasText: 'Despacho em papel timbrado' }).waitFor();
+  ok('o despacho juntado aparece na tramitação, com Ver, PDF e Word');
 
   // ===== 8. Adulteração no banco =====
   await ana.goto(BASE + '#/fluxos/' + ID);

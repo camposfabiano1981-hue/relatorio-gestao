@@ -394,6 +394,23 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    // comNum/{setor_tipo_ano}  último número de comunicação (CI ou ofício) do setor no ano. Só avança no mesmo lote
+    // do primeiro envio da comunicação que recebe o número (o controle dela passa de docNumero 0 para esse número).
+    match /comNum/{chave} {
+      function numerou() {
+        let antes = get(/databases/$(database)/documents/fluxos/$(novo().fluxoId)).data;
+        let depois = getAfter(/databases/$(database)/documents/fluxos/$(novo().fluxoId)).data;
+        return novo().keys().hasOnly(['ultimo', 'fluxoId']) && novo().fluxoId is string
+          && antes.get('docNumero', 0) == 0
+          && depois.docNumero == novo().ultimo && depois.docChave == chave;
+      }
+
+      allow read: if ativo();
+      allow create: if ativo() && novo().ultimo == 1 && numerou();
+      allow update: if ativo() && novo().ultimo == resource.data.ultimo + 1 && numerou();
+      allow delete: if false;
+    }
+
     // ---------- Fluxos de trabalho (tramitação de processos, no estilo do FlowDocs) ----------
     // fluxos/{id}                      controle do processo: situação, quem está com ele, quem tem acesso, último selo
     // fluxos/{id}/tramites/t-N         trâmite N (imutável) com o selo SHA-256 encadeado ao anterior
@@ -445,10 +462,15 @@ service cloud.firestore {
       allow read: if veF(resource.data);
 
       // O número do processo vem do contador do ano (fluxosNum), gravado na mesma operação; o id é "<ano>-<número>".
+      // A comunicação avulsa (CI ou ofício) não gasta número de processo: id "c-<aleatório>", número 0; o número
+      // do documento, por setor, é dado no primeiro envio (comNum).
       allow create: if ativo()
-        && novo().ano is int && novo().numero is int && novo().numero >= 1
-        && fId == string(novo().ano) + '-' + string(novo().numero)
-        && getAfter(/databases/$(database)/documents/fluxosNum/$(string(novo().ano))).data.ultimo == novo().numero
+        && novo().ano is int && novo().numero is int
+        && ((novo().numero >= 1
+              && fId == string(novo().ano) + '-' + string(novo().numero)
+              && getAfter(/databases/$(database)/documents/fluxosNum/$(string(novo().ano))).data.ultimo == novo().numero)
+            || (novo().numero == 0 && novo().layout == 'comunicacao' && fId.matches('c-[A-Za-z0-9]{20}')))
+        && novo().get('docNumero', 0) == 0
         && novo().layout in ['geral', 'retencoes_reinf', 'comunicacao']
         && novo().assuntoId is string
         && get(/databases/$(database)/documents/assuntos/$(novo().assuntoId)).data.ativo == true
@@ -580,12 +602,26 @@ service cloud.firestore {
       function tEnvio(t, a, mudou) {
         return a.status == 'rascunho' && a.criadoPor == request.auth.uid
           && mudou.hasOnly(chavesComuns().concat(['status', 'etapa', 'emCaixaDe', 'comUids', 'comSetores',
-            'copiaPara', 'acesso', 'prazo', 'enviadoEm']))
+            'copiaPara', 'acesso', 'prazo', 'enviadoEm', 'docNumero', 'docAno', 'docTipo', 'docSetor', 'docSigla', 'docChave']))
+          && (!mudou.hasAny(['docNumero', 'docAno', 'docTipo', 'docSetor', 'docSigla', 'docChave']) || numeraComunicacao(t, a))
           && novo().status == 'tramitando'
           && novo().enviadoEm == request.time
           && t.dadosJSON == a.dadosJSON
           && novo().acesso.hasAll(a.acesso)
           && destinosOk(t);
+      }
+
+      // Comunicação avulsa: no primeiro envio recebe o próximo número do setor em nome do qual é enviada
+      // (sequência por setor, tipo e ano, no contador comNum gravado no mesmo lote). O número não muda depois.
+      function numeraComunicacao(t, a) {
+        let n = novo();
+        let c = getAfter(/databases/$(database)/documents/comNum/$(n.docChave)).data;
+        return a.layout == 'comunicacao' && a.numero == 0 && a.get('docNumero', 0) == 0
+          && n.docTipo in ['ci', 'oficio'] && n.docAno is int && n.docSetor is string && n.docSetor.size() > 0
+          && n.docSetor == t.deSetor && setorDoUsuario(n.docSetor)
+          && n.docChave == n.docSetor + '_' + n.docTipo + '_' + string(n.docAno)
+          && n.docNumero is int && n.docNumero == c.ultimo && c.fluxoId == fId
+          && textoAte(n.docSigla, 30);
       }
 
       // Encaminhar e responder: quem está com o processo, para quem quiser (pessoas e setores).

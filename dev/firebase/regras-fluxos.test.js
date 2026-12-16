@@ -136,6 +136,7 @@ async function passo(d, autor, id, tipo, campos, o = {}) {
   }, campos));
   b.set(ref.collection('tramites').doc('t-' + seq), tramiteBase(id, seq, o.tipoTramite || tipo, autor, hash, o.hashAnterior != null ? o.hashAnterior : antes.ultimoHash, o.tramite));
   (o.anexos || []).forEach((a) => b.update(ref.collection('arquivos').doc(a), { tramite: seq }));
+  if (o.lote) o.lote(b, d);
   return b.commit();
 }
 
@@ -677,4 +678,102 @@ test('timbrados: imagem inválida ou grande demais, linhas demais e autoria fals
 
 test('log: o gerente registra o timbrado salvo', async () => {
   await assertSucceeds(db(GER).collection('logs').doc().set({ tipo: 'timbrado_salvo', texto: 'x', uid: GER.uid, nome: GER.nome, perfil: 'gerente', em: ST() }));
+});
+
+// ---------- Comunicação avulsa (CI e ofício) numerada por setor no envio ----------
+
+const ALFA = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+const idCom = () => 'c-' + Array.from({ length: 20 }, () => ALFA[Math.floor(Math.random() * ALFA.length)]).join('');
+
+/** Abre a comunicação avulsa: sem número de processo (id "c-…", número 0) e sem mexer no contador do ano. */
+const abrirCom = (d, autor, o = {}) => abrir(d, autor, Object.assign({ assunto: 'comunicacoes', numero: 0, id: idCom(), semNumero: true }, o));
+
+const lerCom = async (chave) => {
+  let n = 0;
+  await env.withSecurityRulesDisabled(async (ctx) => { const s = await ctx.firestore().doc(`comNum/${chave}`).get(); n = s.exists ? s.data().ultimo : 0; });
+  return n;
+};
+
+/** Primeiro envio com o número do setor: controle (docNumero…) + trâmite + contador comNum, no mesmo lote. */
+async function enviarNumerado(d, autor, id, setorId, para, o = {}) {
+  const f = await ler(id);
+  const ano = o.ano || 2026, tipo = o.tipo || 'ci';
+  const chave = o.chave || `${setorId}_${tipo}_${ano}`;
+  const atual = await lerCom(chave);
+  const numero = o.numero != null ? o.numero : atual + 1;
+  const doc = { docNumero: numero, docAno: ano, docTipo: tipo, docSetor: setorId, docSigla: 'SIGLA', docChave: chave };
+  const campos = Object.assign({ status: 'tramitando', enviadoEm: ST() }, destinos(autor, para), o.semDoc ? {} : doc, o.campos || {});
+  const contador = o.contador || { ultimo: numero, fluxoId: id };
+  return passo(d, autor, id, 'envio', campos, {
+    tramite: Object.assign({ dadosJSON: f.dadosJSON, dadosHash: H(), para: DEST(para), deSetor: setorId }, o.tramite || {}),
+    lote: o.semContador ? null : (b) => b.set(d.doc(`comNum/${o.contadorChave || chave}`), contador),
+  });
+}
+
+test('comunicação avulsa: abre sem número de processo e sem gastar a numeração do ano', async () => {
+  const id = await abrirCom(db(GER), GER);
+  assert.equal((await ler(id)).numero, 0);
+  assert.equal(await lerNum(2026), 0);
+  await assertFails(abrir(db(GER), GER, { assunto: 'geral', numero: 0, id: idCom(), semNumero: true })); // só comunicação
+  await assertFails(abrirCom(db(GER), GER, { id: 'c-curto' }));
+  await assertFails(abrirCom(db(GER), GER, { id: '2026-77' }));
+  await assertFails(abrirCom(db(GER), GER, { fluxo: { docNumero: 5 } })); // o número só vem no envio
+});
+
+test('comunicação avulsa: o primeiro envio dá o próximo número do setor, por tipo e ano', async () => {
+  const a = await abrirCom(db(GER), GER);
+  await assertSucceeds(enviarNumerado(db(GER), GER, a, 'gafa', ['master1']));
+  const fa = await ler(a);
+  assert.equal(fa.docNumero, 1);
+  assert.equal(fa.docChave, 'gafa_ci_2026');
+  assert.equal(await lerCom('gafa_ci_2026'), 1);
+  const b = await abrirCom(db(GER), GER);
+  await assertSucceeds(enviarNumerado(db(GER), GER, b, 'gafa', ['master1']));
+  assert.equal((await ler(b)).docNumero, 2);
+  const c = await abrirCom(db(GER), GER);
+  await assertSucceeds(enviarNumerado(db(GER), GER, c, 'gafa', ['master1'], { tipo: 'oficio' }));
+  assert.equal((await ler(c)).docNumero, 1); // o ofício tem sequência própria
+  const m = await abrirCom(db(MASTER), MASTER);
+  await assertSucceeds(enviarNumerado(db(MASTER), MASTER, m, 'cont', ['ger1']));
+  assert.equal((await ler(m)).docNumero, 1); // cada setor tem a sua
+  // sem número também pode ser enviada (o aplicativo sempre numera; as regras não obrigam)
+  const s = await abrirCom(db(GER), GER);
+  await assertSucceeds(enviarNumerado(db(GER), GER, s, 'gafa', ['master1'], { semDoc: true, semContador: true }));
+});
+
+test('comunicação avulsa: número pulado, setor alheio, setor diferente do trâmite e contador solto são recusados', async () => {
+  const id = await abrirCom(db(GER), GER);
+  await assertSucceeds(env.withSecurityRulesDisabled((ctx) => ctx.firestore().doc('comNum/gafa_ci_2026').set({ ultimo: 4, fluxoId: 'x' })));
+  await assertFails(enviarNumerado(db(GER), GER, id, 'gafa', ['master1'], { numero: 6 })); // pula o 5
+  await assertFails(enviarNumerado(db(GER), GER, id, 'cont', ['master1'])); // GER não é do setor Contabilidade
+  await assertFails(enviarNumerado(db(GER), GER, id, 'gafa', ['master1'], { tramite: { deSetor: '' } })); // em nome de nenhum setor
+  await assertFails(enviarNumerado(db(GER), GER, id, 'gafa', ['master1'], { semContador: true })); // número sem o contador
+  await assertFails(enviarNumerado(db(GER), GER, id, 'gafa', ['master1'], { contador: { ultimo: 5, fluxoId: 'outro' } }));
+  await assertFails(enviarNumerado(db(GER), GER, id, 'gafa', ['master1'], { chave: 'gafa_ci_2025' })); // chave não confere com o ano
+  await assertFails(enviarNumerado(db(GER), GER, id, 'gafa', ['master1'], { tipo: 'despacho' }));
+  await assertSucceeds(enviarNumerado(db(GER), GER, id, 'gafa', ['master1']));
+  assert.equal((await ler(id)).docNumero, 5);
+  // o contador não avança sozinho, nem apontando para uma comunicação já numerada
+  await assertFails(db(GER).doc('comNum/gafa_ci_2026').set({ ultimo: 6, fluxoId: id }));
+  await assertFails(db(MASTER).doc('comNum/cont_ci_2026').set({ ultimo: 1, fluxoId: id }));
+  await assertFails(db(MASTER).doc('comNum/gafa_ci_2026').delete());
+  // processo com número de processo não recebe número de comunicação
+  const p = await abrir(db(GER), GER, { assunto: 'comunicacoes' });
+  await assertFails(enviarNumerado(db(GER), GER, p, 'gafa', ['master1']));
+});
+
+test('comunicação avulsa: o número não muda depois (nem no reenvio após cancelar, nem ao encaminhar)', async () => {
+  const id = await abrirCom(db(GER), GER);
+  await assertSucceeds(enviarNumerado(db(GER), GER, id, 'gafa', ['master1']));
+  await assertFails(encaminhar(db(MASTER), MASTER, id, ['ger2'], { campos: { docSigla: 'OUTRA' } }));
+  await assertFails(encaminhar(db(MASTER), MASTER, id, ['ger2'], { campos: { docNumero: 9 } }));
+  // GER cancela o envio: volta a rascunho com o mesmo número
+  await assertSucceeds(passo(db(GER), GER, id, 'cancelamento', {
+    status: 'rascunho', emCaixaDe: ['ger1'], comUids: ['ger1'], comSetores: [], copiaPara: [], naoLidoPor: [], prazo: null, etapa: 0, acesso: ['ger1'],
+  }, { tramite: { extraJSON: '[1]' } }));
+  assert.equal((await ler(id)).docNumero, 1);
+  await assertFails(enviarNumerado(db(GER), GER, id, 'gafa', ['master1'])); // não ganha um segundo número
+  await assertSucceeds(enviarNumerado(db(GER), GER, id, 'gafa', ['master1'], { semDoc: true, semContador: true }));
+  assert.equal((await ler(id)).docNumero, 1);
+  assert.equal(await lerCom('gafa_ci_2026'), 1);
 });

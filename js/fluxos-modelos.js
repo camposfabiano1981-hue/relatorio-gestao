@@ -115,9 +115,9 @@
   /** Assunto instalado sozinho para o contador: CI, ofício e despacho em papel timbrado, sem roteiro. */
   function assuntoComunicacoes() {
     return {
-      nome: 'Comunicações (CI, ofício e despacho)',
+      nome: 'Comunicações (CI e ofício)',
       tipo: 'Comunicação',
-      descricao: 'Redija uma comunicação interna, um ofício ou um despacho em papel timbrado, anexe o que for preciso e encaminhe a qualquer pessoa ou setor.',
+      descricao: 'Comunicação interna ou ofício em papel timbrado, criado pelo botão “Nova comunicação” e numerado na sequência do setor no envio. O despacho é feito dentro do processo.',
       layout: 'comunicacao',
       ativo: true,
       exigeAnexo: false,
@@ -263,10 +263,24 @@
     tratamento: ['A Sua Excelência o Senhor', 'A Sua Excelência a Senhora', 'Ao Ilustríssimo Senhor', 'À Ilustríssima Senhora', 'Ao Senhor', 'À Senhora'],
   };
 
-  /** Título do processo: tipo, número e assunto da comunicação. */
-  function tituloComunicacao(d) {
+  /** CI e ofício são criados à parte (comunicação avulsa, numerada por setor no envio); o despacho é feito no processo. */
+  const TIPOS_AVULSA = ['ci', 'oficio'];
+
+  /**
+   * Título do processo. Comunicação avulsa (o = { avulsa: true }): só o assunto, pois o tipo e o número aparecem na
+   * coluna Nº. Comunicação antiga (com número de processo): tipo, número digitado e assunto.
+   */
+  function tituloComunicacao(d, o) {
+    const assunto = String(d.assunto || '').trim() || 'sem assunto';
+    if (o && o.avulsa) return assunto.slice(0, 200);
     const t = TIPOS_COM[d.tipo] || TIPOS_COM.ci;
-    return `${t.rotulo}${String(d.numero || '').trim() ? ' nº ' + String(d.numero).trim() : ''} – ${String(d.assunto || '').trim() || 'sem assunto'}`.slice(0, 200);
+    return `${t.rotulo}${String(d.numero || '').trim() ? ' nº ' + String(d.numero).trim() : ''} – ${assunto}`.slice(0, 200);
+  }
+
+  /** Número da comunicação avulsa, no padrão do Manual de Redação: 001/2026/SIGLA (vazio enquanto não enviada). */
+  function numeroDoc(f) {
+    if (!f || !f.docNumero) return '';
+    return `${String(f.docNumero).padStart(3, '0')}/${f.docAno}${f.docSigla ? '/' + f.docSigla : ''}`;
   }
 
   /** ctx = { extra: { tipo, assunto, autor: { nome, cargo, setor }, timbradoId, local } }. */
@@ -288,12 +302,15 @@
 
   const dataValida = (v) => /^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) && !isNaN(deISO(v).getTime());
 
-  function validarComunicacao(dados) {
+  /** ctx.avulsa: comunicação criada à parte, cujo número é gerado no envio (não se digita). */
+  function validarComunicacao(dados, ctx) {
     const erros = [], avisos = [];
     const v = (k) => String(dados[k] == null ? '' : dados[k]).trim();
     const t = TIPOS_COM[dados.tipo];
+    const avulsa = !!(ctx && ctx.avulsa);
     if (!t) { erros.push('Escolha o tipo da comunicação (CI, ofício ou despacho).'); return { erros, avisos }; }
-    if (t.id !== 'despacho' && !v('numero')) erros.push(`Informe o número ${t.id === 'ci' ? 'da CI' : 'do ofício'} (ex.: 045/2026).`);
+    if (avulsa && !TIPOS_AVULSA.includes(t.id)) erros.push('Escolha CI ou ofício. O despacho é feito dentro de um processo (botão Despacho).');
+    if (!avulsa && t.id !== 'despacho' && !v('numero')) erros.push(`Informe o número ${t.id === 'ci' ? 'da CI' : 'do ofício'} (ex.: 045/2026).`);
     if (!dataValida(dados.data)) erros.push('Informe a data do documento.');
     if (v('assunto').length < 3) erros.push('Informe o assunto.');
     if (t.id === 'ci') {
@@ -313,8 +330,8 @@
     return { erros, avisos };
   }
 
-  function progressoComunicacao(dados) {
-    const { erros } = validarComunicacao(dados);
+  function progressoComunicacao(dados, ctx) {
+    const { erros } = validarComunicacao(dados, ctx);
     const total = 8;
     return Math.max(0, Math.min(100, Math.round(((total - Math.min(erros.length, total)) / total) * 100)));
   }
@@ -326,7 +343,7 @@
     },
     comunicacao: {
       id: 'comunicacao', nome: 'Comunicação (CI, ofício ou despacho em papel timbrado)',
-      dadosIniciais: dadosComunicacao, validar: (d) => validarComunicacao(d), progresso: (d) => progressoComunicacao(d),
+      dadosIniciais: dadosComunicacao, validar: (d, n, ctx) => validarComunicacao(d, ctx), progresso: (d, n, ctx) => progressoComunicacao(d, ctx),
     },
     retencoes_reinf: {
       id: 'retencoes_reinf', nome: 'Retenções do mês – EFD-Reinf (por UG e competência)',
@@ -339,6 +356,6 @@
     LAYOUTS, DECLARACOES, EVENTOS_REINF, TIPOS_PRAZO, TIPOS_DESTINO, TIPOS_CAMPO, COMP_RE,
     rotuloCompetencia, diaDoMesSeguinte, somarDias, somarUteis, calcularPrazo, rotuloPrazo, tituloReinf,
     assuntoReinf, assuntoGeral, ID_ASSUNTO_GERAL, assuntoComunicacoes, ID_ASSUNTO_COMUNICACOES, normalizarAssunto, ROTEIRO_VAZIO, numero,
-    TIPOS_COM, SUGESTOES_COM, tituloComunicacao, dataValida,
+    TIPOS_COM, TIPOS_AVULSA, SUGESTOES_COM, tituloComunicacao, numeroDoc, dataValida,
   };
 })(window.RG = window.RG || {});

@@ -47,7 +47,38 @@
   };
 
   const uniq = (l) => [...new Set(l)];
-  const rotuloNumero = (f) => (f && f.numero ? `${f.numero}/${f.ano}` : '');
+
+  /** Comunicação avulsa (CI ou ofício): não tem número de processo; recebe o número do setor no primeiro envio. */
+  const avulsa = (f) => !!f && f.layout === 'comunicacao' && !f.numero;
+
+  /** Tipo do documento da comunicação avulsa (o gravado no envio ou, antes dele, o do rascunho). */
+  function tipoDoc(f) {
+    if (f.docTipo && M.TIPOS_COM[f.docTipo]) return M.TIPOS_COM[f.docTipo];
+    let t = '';
+    try { t = JSON.parse(f.dadosJSON || '{}').tipo; } catch (e) { t = ''; }
+    return M.TIPOS_COM[t] || M.TIPOS_COM.ci;
+  }
+
+  /** Coluna Nº: "15/2026" (processo) ou "CI 001/2026/SIGLA" (comunicação avulsa; "CI (sem nº)" antes do envio). */
+  function rotuloNumero(f) {
+    if (!f) return '';
+    if (avulsa(f)) return `${tipoDoc(f).rotulo} ${M.numeroDoc(f) || '(sem nº)'}`;
+    return f.numero ? `${f.numero}/${f.ano}` : '';
+  }
+
+  /** Identificação por extenso: "Processo 15/2026" ou "CI nº 001/2026/SIGLA". */
+  function identificacao(f) {
+    if (!f) return '';
+    if (avulsa(f)) return M.numeroDoc(f) ? `${tipoDoc(f).rotulo} nº ${M.numeroDoc(f)}` : `${tipoDoc(f).rotulo} (rascunho; o número é gerado no envio)`;
+    return `Processo ${rotuloNumero(f)}`;
+  }
+
+  /** Nome da ação de um trâmite (na comunicação avulsa, o trâmite 0 é a criação da comunicação). */
+  const rotuloTramite = (f, t) => (t.tipo === 'abertura' && avulsa(f) ? 'Comunicação criada' : TIPOS[t.tipo] || t.tipo);
+
+  /** Nome de arquivo seguro a partir da identificação. */
+  const nomeArquivo = (f) => (avulsa(f) ? `${tipoDoc(f).id}-${M.numeroDoc(f) || 'rascunho'}` : `processo-${f.ano}-${f.numero}`)
+    .normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\w-]+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '').toLowerCase();
 
   /** Situação para exibição (a pausa é um estado à parte do processo em tramitação). */
   function situacao(f) {
@@ -355,7 +386,7 @@
         campos: Object.assign({ etapa: nova }, efeitoDestino(c.u.uid, c.o.para, c.o.copia, c.setores, c.o.prazo)),
         para: c.o.para, copia: c.o.copia,
         dadosJSON: c.o.dadosJSON != null ? c.o.dadosJSON : null,
-        extra: { de: c.f.etapa || 0, para: nova, prazoAnterior: c.f.prazo || null },
+        extra: Object.assign({}, c.o.extra || {}, { de: c.f.etapa || 0, para: nova, prazoAnterior: c.f.prazo || null }),
         resumo: `Encaminhou o processo ${c.titulo}`,
       };
     },
@@ -365,7 +396,7 @@
         campos: Object.assign({ etapa: nova }, efeitoDestino(c.u.uid, c.o.para, c.o.copia, c.setores, c.o.prazo)),
         para: c.o.para, copia: c.o.copia,
         dadosJSON: c.o.dadosJSON != null ? c.o.dadosJSON : null,
-        extra: { de: c.f.etapa || 0, para: nova, prazoAnterior: c.f.prazo || null },
+        extra: Object.assign({}, c.o.extra || {}, { de: c.f.etapa || 0, para: nova, prazoAnterior: c.f.prazo || null }),
         resumo: `Respondeu o processo ${c.titulo}`,
       };
     },
@@ -382,7 +413,7 @@
         status: 'arquivado', naoLidoPor: semEu(c.f.naoLidoPor, c.u.uid),
         arquivamento: { motivo: String(c.o.texto || '').trim().slice(0, 200), uid: c.u.uid, nome: c.u.nome, em: c.ST() },
       },
-      para: [], copia: [], resumo: `Arquivou e finalizou o processo ${c.titulo}`,
+      para: [], copia: [], extra: c.o.extra || null, resumo: `Arquivou e finalizou o processo ${c.titulo}`,
     }),
     desarquivamento: (c) => ({
       campos: { status: 'tramitando', arquivamento: null, naoLidoPor: semEu(c.f.naoLidoPor, c.u.uid) },
@@ -454,36 +485,81 @@
     const meuSetor = o.deSetor && setoresDoUsuario(setores, usuario.uid).find((s) => s.id === o.deSetor);
     const cargo = meuSetor ? ((meuSetor.membros || []).find((m) => m.uid === usuario.uid) || {}).cargo || '' : '';
 
+    // Comunicação avulsa: o primeiro envio dá o número, na sequência do setor em nome do qual ela é enviada.
+    const numerar = tipo === 'envio' && avulsa(f) && !f.docNumero;
+    const tipoD = numerar ? tipoDoc(f).id : '';
+    if (numerar) {
+      if (!M.TIPOS_AVULSA.includes(tipoD)) throw new Error('Escolha CI ou ofício. O despacho é feito dentro de um processo.');
+      if (!meuSetor) throw new Error('Escolha o setor em nome do qual a comunicação é enviada: o número segue a sequência do setor.');
+    }
+
     const c = { f, u: usuario, o, setores, alvo, ST, FV, titulo: f.titulo };
     const ef = EFEITOS[tipo](c);
     const seq = f.seq + 1;
     const anexos = (o.anexos || []).map(resumoAnexo);
-    const extraJSON = ef.extraJSON || (ef.extra ? JSON.stringify(ef.extra) : '');
-    const t = await montarTramite({
-      fluxoId: f.id, seq, tipo, texto: String(o.texto || '').trim(), anexos, extraJSON, cargo,
-      deSetor: meuSetor ? meuSetor.id : '', para: ef.para || [], copia: ef.copia || [],
-      hashAnterior: f.ultimoHash, confirmacao: 'senha', dadosJSON: ef.dadosJSON != null ? ef.dadosJSON : null,
-    });
 
-    const campos = Object.assign({
-      seq, ultimoHash: t.hash, atualizadoEm: ST(), atualizadoPor: usuario.uid, atualizadoPorNome: usuario.nome,
-      participou: FV().arrayUnion(usuario.uid),
-      naoLidoPor: semEu(f.naoLidoPor, usuario.uid), // quem age já leu o processo
-    }, ef.campos);
-    if (meuSetor) campos.participouSetores = FV().arrayUnion(meuSetor.id);
+    /** Grava, no lote ou na transação w, o controle, o trâmite selado, os anexos e o log. doc = número da comunicação. */
+    async function escrever(w, doc) {
+      const extraObj = doc ? Object.assign({}, ef.extra || {}, { documento: { tipo: doc.tipo, numero: doc.numero, ano: doc.ano, setor: doc.setor, sigla: doc.sigla } }) : ef.extra;
+      const extraJSON = ef.extraJSON || (extraObj ? JSON.stringify(extraObj) : '');
+      if (extraJSON.length > 2000) throw new Error('Os dados do trâmite ficaram longos demais (despacho com campos muito extensos). Encurte o assunto, o interessado ou a assinatura.');
+      const t = await montarTramite({
+        fluxoId: f.id, seq, tipo, texto: String(o.texto || '').trim(), anexos, extraJSON, cargo,
+        deSetor: meuSetor ? meuSetor.id : '', para: ef.para || [], copia: ef.copia || [],
+        hashAnterior: f.ultimoHash, confirmacao: 'senha', dadosJSON: ef.dadosJSON != null ? ef.dadosJSON : null,
+      });
+      const campos = Object.assign({
+        seq, ultimoHash: t.hash, atualizadoEm: ST(), atualizadoPor: usuario.uid, atualizadoPorNome: usuario.nome,
+        participou: FV().arrayUnion(usuario.uid),
+        naoLidoPor: semEu(f.naoLidoPor, usuario.uid), // quem age já leu o processo
+      }, ef.campos);
+      if (meuSetor) campos.participouSetores = FV().arrayUnion(meuSetor.id);
+      if (doc) Object.assign(campos, { docNumero: doc.numero, docAno: doc.ano, docTipo: doc.tipo, docSetor: doc.setor, docSigla: doc.sigla, docChave: doc.chave });
+      w.update(ref, campos);
+      w.set(ref.collection('tramites').doc('t-' + seq), paraGravar(t));
+      (o.anexos || []).forEach((a) => w.update(ref.collection('arquivos').doc(a.id), { tramite: seq }));
+      const resumo = doc ? `${ef.resumo} (${M.TIPOS_COM[doc.tipo].rotulo} nº ${M.numeroDoc({ docNumero: doc.numero, docAno: doc.ano, docSigla: doc.sigla })})` : ef.resumo;
+      w.set(novoLog(), logDoc(LOGS[tipo], resumo, { fluxoId: f.id, ugId: f.ugId || '' }));
+      return t;
+    }
 
-    const b = db.batch();
-    b.update(ref, campos);
-    b.set(ref.collection('tramites').doc('t-' + seq), paraGravar(t));
-    (o.anexos || []).forEach((a) => b.update(ref.collection('arquivos').doc(a.id), { tramite: seq }));
-    b.set(novoLog(), logDoc(LOGS[tipo], ef.resumo, { fluxoId: f.id, ugId: f.ugId || '' }));
-    try { await b.commit(); } catch (e) {
+    const CONFLITO = 'O processo foi alterado por outra pessoa enquanto você preenchia. A tela foi atualizada; confira e tente novamente.';
+    let t;
+    try {
+      if (numerar) {
+        const ano = new Date().getFullYear();
+        const chave = `${meuSetor.id}_${tipoD}_${ano}`;
+        const sigla = String(meuSetor.abrev || '').trim().slice(0, 30);
+        // transação: se outra pessoa do setor numerar ao mesmo tempo, o Firestore repete com o número seguinte
+        await db.runTransaction(async (tx) => {
+          const cref = db.doc('comNum/' + chave);
+          const cs = await tx.get(cref);
+          const atual = docDados(await tx.get(ref));
+          if (!atual || atual.seq !== f.seq || atual.docNumero) throw new Error(CONFLITO);
+          const numero = ((cs.exists && cs.data().ultimo) || 0) + 1;
+          t = await escrever(tx, { tipo: tipoD, numero, ano, setor: meuSetor.id, sigla, chave });
+          tx.set(cref, { ultimo: numero, fluxoId: f.id });
+        });
+      } else {
+        const b = db.batch();
+        t = await escrever(b, null);
+        await b.commit();
+      }
+    } catch (e) {
+      if (!e.code) throw e;
       if (['permission-denied', 'aborted', 'failed-precondition'].includes(e.code)) {
         throw new Error('O servidor recusou o trâmite. O processo pode ter sido alterado por outra pessoa ou a situação mudou; a tela foi atualizada, confira e tente novamente.');
       }
       throw erro(e);
     }
     return { seq, hash: t.hash };
+  }
+
+  /** Próximo número de CI ou ofício do setor no ano corrente (informativo; o número é dado no envio). */
+  async function proximoNumeroDoc(setorId, tipo) {
+    const { db } = I();
+    const s = await db.doc(`comNum/${setorId}_${tipo}_${new Date().getFullYear()}`).get({ source: 'server' });
+    return ((s.exists && s.data().ultimo) || 0) + 1;
   }
 
   // ---------- Criação, edição e descarte ----------
@@ -506,20 +582,27 @@
     }
     if (comunicacao && String((o.extra && o.extra.assunto) || '').trim().length < 3) throw new Error('Informe o assunto da comunicação.');
     const dados = layout.dadosIniciais({ assunto, ug: o.ug, competencia: o.competencia, extra: o.extra });
-    const titulo = String(reinf ? M.tituloReinf(o.ug, o.competencia) : comunicacao ? M.tituloComunicacao(dados) : o.titulo || '').trim().slice(0, 200);
+    // CI e ofício: comunicação avulsa, sem número de processo (o número do documento vem no primeiro envio)
+    const semNumero = comunicacao && M.TIPOS_AVULSA.includes(dados.tipo);
+    const titulo = String(reinf ? M.tituloReinf(o.ug, o.competencia) : comunicacao ? M.tituloComunicacao(dados, { avulsa: semNumero }) : o.titulo || '').trim().slice(0, 200);
     if (titulo.length < 3) throw new Error('Informe o título do processo.');
     const prazo = M.calcularPrazo(assunto.prazoAbertura, { competencia: o.competencia });
     const ano = new Date().getFullYear();
     let id = null;
     try {
       await db.runTransaction(async (tx) => {
-        const nref = db.doc(`fluxosNum/${ano}`);
-        const ns = await tx.get(nref);
-        const numero = (ns.exists ? ns.data().ultimo : 0) + 1;
-        id = `${ano}-${numero}`;
+        let numero = 0;
+        if (semNumero) {
+          id = 'c-' + db.collection('fluxos').doc().id; // identificador aleatório de 20 caracteres
+        } else {
+          const nref = db.doc(`fluxosNum/${ano}`);
+          const ns = await tx.get(nref);
+          numero = (ns.exists ? ns.data().ultimo : 0) + 1;
+          id = `${ano}-${numero}`;
+          if (ns.exists) tx.update(nref, { ultimo: numero }); else tx.set(nref, { ultimo: numero });
+        }
         const ref = db.doc('fluxos/' + id);
-        const t = await montarTramite({ fluxoId: id, seq: 0, tipo: 'abertura', texto: `Processo aberto: ${titulo}`, hashAnterior: '', confirmacao: 'sessao', deSetor: o.deSetor || '' });
-        if (ns.exists) tx.update(nref, { ultimo: numero }); else tx.set(nref, { ultimo: numero });
+        const t = await montarTramite({ fluxoId: id, seq: 0, tipo: 'abertura', texto: `${semNumero ? 'Comunicação criada' : 'Processo aberto'}: ${titulo}`, hashAnterior: '', confirmacao: 'sessao', deSetor: o.deSetor || '' });
         tx.set(ref, {
           numero, ano, titulo, assuntoId: assunto.id, assuntoNome: assunto.nome, layout: assunto.layout,
           ugId: reinf ? o.ug.id : '', ugNome: reinf ? o.ug.nome : '', ugSigla: reinf ? (o.ug.sigla || '') : '', competencia: reinf ? o.competencia : '',
@@ -532,7 +615,7 @@
           atualizadoEm: ST(), atualizadoPor: usuario.uid, atualizadoPorNome: usuario.nome,
         });
         tx.set(ref.collection('tramites').doc('t-0'), paraGravar(t));
-        tx.set(novoLog(), logDoc('fluxo_criado', `Abriu o processo ${titulo}`, { fluxoId: id, ugId: reinf ? o.ug.id : '' }));
+        tx.set(novoLog(), logDoc('fluxo_criado', `${semNumero ? 'Criou a comunicação' : 'Abriu o processo'} ${titulo}`, { fluxoId: id, ugId: reinf ? o.ug.id : '' }));
       });
     } catch (e) { throw erro(e); }
     return id;
@@ -766,7 +849,7 @@
 
   RG.fluxos = {
     TIPOS, ACOES, TIPOS_ENCAM,
-    situacao, rotuloNumero, avaliar, pode, ultimoEncaminhamento,
+    situacao, rotuloNumero, identificacao, rotuloTramite, nomeArquivo, avulsa, tipoDoc, proximoNumeroDoc, avaliar, pode, ultimoEncaminhamento,
     pastaPessoal, pastaSetor, prazoVigente,
     setoresDoUsuario, montarDiretorio, destinosPossiveis, expandir, nomesCom,
     sugerirProximo, destinosDaResposta, resolverDestino,

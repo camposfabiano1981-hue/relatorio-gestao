@@ -59,15 +59,22 @@
     return conteudo;
   }
 
+  /** Contexto do documento da comunicação: a avulsa usa o número dado no envio e não tem número de processo. */
+  function ctxComunicacao(f, selado) {
+    const selo = selado ? RG.comunicacao.seloDe(selado) : null;
+    return RG.fluxos.avulsa(f)
+      ? { processo: '', numero: M.numeroDoc(f) || `___/${new Date().getFullYear()}`, selo }
+      : { processo: RG.fluxos.rotuloNumero(f), selo };
+  }
+
   /** Comunicação (CI, ofício ou despacho): nas folhas do próprio PDF, em papel timbrado, ou, sem pdf-lib, só o texto. */
   function conteudoComunicacao(f, dados, selado, ctx) {
     const t = M.TIPOS_COM[dados.tipo] || M.TIPOS_COM.ci;
-    const rotulo = `${t.nome}${dados.numero ? ' nº ' + dados.numero : ''}`;
+    const rotulo = RG.fluxos.avulsa(f) ? RG.fluxos.identificacao(f) : `${t.nome}${dados.numero ? ' nº ' + dados.numero : ''}`;
     if (ctx.documentoEmFolhas) {
       return [{ text: [{ text: 'Documento: ', bold: true }, `${rotulo} – ${dados.assunto || ''}. O documento, em papel timbrado, está nas primeiras folhas deste PDF.`], fontSize: 9.5, margin: [0, 4, 0, 8] }];
     }
-    const selo = selado ? { nome: selado.nome, cargo: selado.cargo, instante: selado.instante, hash: selado.hash } : null;
-    return [{ text: rotulo, style: 'sub' }].concat(RG.comunicacao.definicaoPDF(dados, null, { processo: RG.fluxos.rotuloNumero(f), selo }).content);
+    return [{ text: rotulo, style: 'sub' }].concat(RG.comunicacao.definicaoPDF(dados, null, ctxComunicacao(f, selado)).content);
   }
 
   /** Conteúdo de um processo geral: texto livre e campos do assunto. */
@@ -90,8 +97,8 @@
 
     const anexos = ordenarAnexos(arquivos);
     const conteudo = [
-      { text: `PROCESSO ${RG.fluxos.rotuloNumero(f)}`, style: 'titulo' },
-      quadro([['Título', f.titulo], ['Assunto', f.assuntoNome || ''], ['Aberto por', `${f.criadoPorNome}${f.criadoEm ? ' em ' + dh(f.criadoEm) : ''}`], ['Situação', sit]]),
+      { text: RG.fluxos.identificacao(f).toLocaleUpperCase('pt-BR'), style: 'titulo' },
+      quadro([['Título', f.titulo], ['Assunto', f.assuntoNome || ''], [RG.fluxos.avulsa(f) ? 'Criada por' : 'Aberto por', `${f.criadoPorNome}${f.criadoEm ? ' em ' + dh(f.criadoEm) : ''}`], ['Situação', sit]]),
     ];
     if (f.layout === 'retencoes_reinf') conteudo.push(...conteudoReinf(f, dados, selado, destino));
     else if (f.layout === 'comunicacao') conteudo.push(...conteudoComunicacao(f, dados, selado, ctx));
@@ -114,17 +121,18 @@
       [cab('Nº', 'center'), cab('Ação'), cab('Responsável, destinatários e selo (SHA-256)'), cab('Data e hora')],
       tramites.map((t) => [
         celula(t.seq, { alignment: 'center' }),
-        celula(RG.fluxos.TIPOS[t.tipo] || t.tipo),
+        celula(RG.fluxos.rotuloTramite(f, t)),
         { stack: [
           celula(`${t.nome}${t.cargo ? ' – ' + t.cargo : ''}`),
           (t.para || []).length ? celula(`Para: ${nomes(t.para)}`, { fontSize: 8 }) : '',
           (t.copia || []).length ? celula(`Cópia: ${nomes(t.copia)}`, { fontSize: 8 }) : '',
           celula(t.hash, { fontSize: 6.5, color: '#444444' }),
           t.texto && t.tipo !== 'abertura' ? celula('“' + t.texto + '”', { italics: true, fontSize: 8 }) : '',
+          temDespacho(t) ? celula(ctx.incorporar ? 'Despacho em papel timbrado: segue nas folhas adiante, na ordem dos trâmites.' : 'Despacho em papel timbrado (baixe-o na página do processo).', { bold: true, fontSize: 8 }) : '',
         ].filter((x) => x !== '') },
         celula(dh(t.instante)),
       ])));
-    conteudo.push({ text: `Processo ${f.id} · Situação: ${sit} · Último selo: ${f.ultimoHash}`, fontSize: 6.5, color: '#5d6677' });
+    conteudo.push({ text: `${RG.fluxos.identificacao(f)} (${f.id}) · Situação: ${sit} · Último selo: ${f.ultimoHash}`, fontSize: 6.5, color: '#5d6677' });
 
     return {
       pageSize: 'A4', pageMargins: [56.7, 56.7, 56.7, 56.7],
@@ -133,10 +141,12 @@
         titulo: { fontSize: 14, bold: true, color: NAVY, alignment: 'center', margin: [0, 0, 0, 4] },
         sub: { fontSize: 11.5, bold: true, color: NAVY, margin: [0, 8, 0, 2] },
       },
-      footer: (pagina, total) => ({ text: ctx.incorporar ? `Processo ${RG.fluxos.rotuloNumero(f)} · ${f.titulo}` : `Processo ${RG.fluxos.rotuloNumero(f)} · ${f.titulo} · página ${pagina} de ${total}`, alignment: 'center', fontSize: 8, color: '#5d6677', margin: [0, 12, 0, 0] }),
+      footer: (pagina, total) => ({ text: ctx.incorporar ? `${RG.fluxos.identificacao(f)} · ${f.titulo}` : `${RG.fluxos.identificacao(f)} · ${f.titulo} · página ${pagina} de ${total}`, alignment: 'center', fontSize: 8, color: '#5d6677', margin: [0, 12, 0, 0] }),
       content: conteudo,
     };
   }
+
+  const temDespacho = (t) => !!(RG.comunicacao && RG.comunicacao.dadosDespacho(t));
 
   /** Anexos na ordem em que foram selados (os ainda sem selo, por último). */
   function ordenarAnexos(arquivos) {
@@ -184,7 +194,7 @@
     const W = page.getWidth();
     const t = info.a.tramite != null ? tramites.find((x) => x.seq === info.a.tramite) : null;
     const linhas = [
-      `Processo ${RG.fluxos.rotuloNumero(f)} · Documento ${info.n} de ${info.total}: ${info.a.arquivo}${npg > 1 ? ` · página ${pg} de ${npg} do documento` : ''}`,
+      `${RG.fluxos.identificacao(f)} · Documento ${info.n} de ${info.total}: ${info.a.arquivo}${npg > 1 ? ` · página ${pg} de ${npg} do documento` : ''}`,
       `SHA-256 do arquivo: ${info.a.sha256}`,
       t ? `Selado no trâmite ${t.seq} (${RG.fluxos.TIPOS[t.tipo] || t.tipo}) em ${dh(t.instante)} por ${t.nome} · Selo ${RG.selo.codigo(t.hash)}`
         : 'AGUARDANDO SELO: este anexo ainda não foi selado por um trâmite.',
@@ -252,7 +262,9 @@
     const lista = ordenarAnexos(arquivos);
     // a comunicação em papel timbrado é montada à parte (pdfmake) e entra nas primeiras folhas do PDF
     const comDoc = f.layout === 'comunicacao' && !!window.PDFLib && !!RG.comunicacao;
-    if (!window.PDFLib || (!lista.length && !comDoc)) return gerar(f, tramites, arquivos, ctx);
+    // despachos em papel timbrado: entram entre os anexos, na ordem dos trâmites
+    const despachos = tramites.filter(temDespacho);
+    if (!window.PDFLib || (!lista.length && !comDoc && !despachos.length)) return gerar(f, tramites, arquivos, ctx);
     const { PDFDocument, StandardFonts } = window.PDFLib;
     ctx.incorporar = true;
     ctx.documentoEmFolhas = comDoc;
@@ -265,19 +277,37 @@
       const selado = envios.length ? envios[envios.length - 1] : null;
       const dados = JSON.parse((selado && selado.dadosJSON) || f.dadosJSON);
       const timbrado = dados.timbradoId ? (ctx.timbrados || []).find((x) => x.id === dados.timbradoId) || null : null;
-      const docPdf = await RG.comunicacao.pdf(dados, timbrado, {
-        processo: RG.fluxos.rotuloNumero(f), selo: selado ? { nome: selado.nome, cargo: selado.cargo, instante: selado.instante, hash: selado.hash } : null,
-      });
+      const docPdf = await RG.comunicacao.pdf(dados, timbrado, ctxComunicacao(f, selado));
       const origem = await PDFDocument.load(await docPdf.arrayBuffer());
       const paginas = await doc.copyPages(origem, origem.getPageIndices());
       paginas.forEach((pg, i) => doc.insertPage(i, pg));
       nDoc = paginas.length;
     }
+    // folhas em papel timbrado (documento e despachos): a numeração vai no canto superior direito
+    const timbradas = new Set(Array.from({ length: nDoc }, (x, i) => i));
     const c = { fonte: await doc.embedFont(StandardFonts.Helvetica), negrito: await doc.embedFont(StandardFonts.HelveticaBold), f, tramites };
     const problemas = [];
-    for (let i = 0; i < lista.length; i++) {
-      const a = lista[i];
-      const info = { a, n: i + 1, total: lista.length };
+    // anexos e despachos na ordem dos trâmites (no mesmo trâmite, o despacho vem antes dos anexos)
+    const itens = lista.map((a, i) => ({ a, n: i + 1, ordem: (a.tramite == null ? 1e9 : a.tramite) + 0.5 }))
+      .concat(despachos.map((t) => ({ t, ordem: t.seq })))
+      .sort((x, y) => x.ordem - y.ordem);
+    for (const item of itens) {
+      if (item.t) {
+        const t = item.t;
+        if (aoProgresso) aoProgresso(`Montando o despacho do trâmite ${t.seq}…`);
+        try {
+          const dd = RG.comunicacao.dadosDespacho(t);
+          const tb = dd.timbradoId ? (ctx.timbrados || []).find((x) => x.id === dd.timbradoId) || null : null;
+          const pdfD = await RG.comunicacao.pdf(dd, tb, { processo: RG.fluxos.avulsa(f) ? '' : RG.fluxos.rotuloNumero(f), selo: RG.comunicacao.seloDe(t) });
+          const origemD = await PDFDocument.load(await pdfD.arrayBuffer());
+          const pags = await doc.copyPages(origemD, origemD.getPageIndices());
+          pags.forEach((pg) => { timbradas.add(doc.getPageCount()); doc.addPage(pg); });
+        } catch (e) { problemas.push(`despacho do trâmite ${t.seq}`); }
+        continue;
+      }
+      const a = item.a;
+      const i = item.n - 1;
+      const info = { a, n: item.n, total: lista.length };
       if (aoProgresso) aoProgresso(`Incorporando o anexo ${i + 1} de ${lista.length}: ${a.arquivo}…`);
       const antes = doc.getPageCount();
       try {
@@ -300,9 +330,9 @@
       const txt = `Fls. ${k + 1}/${n}`;
       const w = c.negrito.widthOfTextAtSize(txt, 8);
       // nas folhas do documento timbrado o rodapé é ilustrado: a numeração vai no canto superior direito
-      page.drawText(txt, { x: page.getWidth() - 28 - w, y: k < nDoc ? page.getHeight() - 20 : 8, size: 8, font: c.negrito, color: AZUL() });
+      page.drawText(txt, { x: page.getWidth() - 28 - w, y: timbradas.has(k) ? page.getHeight() - 20 : 8, size: 8, font: c.negrito, color: AZUL() });
     });
-    doc.setTitle(seguro(`Processo ${RG.fluxos.rotuloNumero(f)} - ${f.titulo}`));
+    doc.setTitle(seguro(`${RG.fluxos.identificacao(f)} - ${f.titulo}`));
     const saida = await doc.save();
     const blob = new Blob([saida], { type: 'application/pdf' });
     blob.problemas = problemas;

@@ -41,7 +41,7 @@
     const av = () => F.avaliar(est.f, u, est.tramites);
     const layout = () => M.LAYOUTS[est.f.layout] || M.LAYOUTS.geral;
     const assunto = () => (est.assuntos || []).find((a) => a.id === est.f.assuntoId) || M.normalizarAssunto({ nome: est.f.assuntoNome, layout: est.f.layout });
-    const ctxModelo = () => ({ assunto: assunto() });
+    const ctxModelo = () => ({ assunto: assunto(), avulsa: F.avulsa(est.f) });
     const nAnexos = () => est.arquivos.length;
     const pendentes = () => est.arquivos.filter((a) => a.tramite == null);
     const ctxRoteiro = () => ({ setores: est.setores, ugs: est.ugs, tramites: est.tramites });
@@ -71,7 +71,7 @@
       if (!est.f || av().editar !== null || !dados) return;
       const json = JSON.stringify(dados);
       // geral: título digitado; comunicação: título montado com o tipo, o número e o assunto do documento
-      const tituloNovo = est.f.layout === 'geral' ? tituloEd : est.f.layout === 'comunicacao' ? M.tituloComunicacao(dados) : null;
+      const tituloNovo = est.f.layout === 'geral' ? tituloEd : est.f.layout === 'comunicacao' ? M.tituloComunicacao(dados, { avulsa: F.avulsa(est.f) }) : null;
       const tituloMudou = tituloNovo != null && tituloNovo.trim() && tituloNovo.trim() !== est.f.titulo;
       if (json === salvoJSON && !tituloMudou) { estado('Salvo'); return; }
       meus.add(json);
@@ -106,10 +106,10 @@
       por($cab,
         h('div', { class: 'pag-cab' },
           h('div', {},
-            h('div', { class: 'help num-proc-cab' }, `Processo ${F.rotuloNumero(f)}`),
+            h('div', { class: 'help num-proc-cab' }, F.identificacao(f)),
             h('h1', {}, f.titulo),
             h('p', { class: 'help' }, cat(f.assuntoNome, f.ugNome ? `UG: ${f.ugNome}` : '', f.competencia ? `Competência ${M.rotuloCompetencia(f.competencia)}` : '',
-              `Aberto por ${f.criadoPorNome}`, f.status === 'tramitando' ? `Com: ${com.join(', ') || '—'}` : ''))),
+              `${F.avulsa(f) ? 'Criada' : 'Aberto'} por ${f.criadoPorNome}`, f.status === 'tramitando' ? `Com: ${com.join(', ') || '—'}` : ''))),
           h('div', { class: 'cab-selos' }, X.seloSituacao(f), h('div', {}, X.textoPrazo(f)),
             est.tramites.length ? h('div', { class: 'help' }, 'Selo atual: ', mono(est.tramites[est.tramites.length - 1].hash)) : null)));
     }
@@ -122,7 +122,11 @@
         const p = est.tramites.filter((t) => t.tipo === 'pausa').pop();
         por($aviso, h('div', { class: 'notice warn' }, h('strong', {}, 'Processo pausado'), p ? ` por ${p.nome}${p.texto ? ': ' + p.texto : '.'}` : '.', ' Nada tramita até que seja retomado.'));
       }
-      if (f.status === 'rascunho' && f.seq > 0) por($aviso, h('div', { class: 'notice warn' }, 'Este processo voltou a ser rascunho porque o envio foi cancelado. Revise e envie novamente.'));
+      if (f.status === 'rascunho' && f.seq > 0) {
+        por($aviso, h('div', { class: 'notice warn' }, F.avulsa(f)
+          ? `Esta comunicação voltou a ser rascunho porque o envio foi cancelado${f.docNumero ? `; ela mantém o número ${M.numeroDoc(f)}` : ''}. Revise e envie novamente.`
+          : 'Este processo voltou a ser rascunho porque o envio foi cancelado. Revise e envie novamente.'));
+      }
       if (f.status === 'rascunho' && f.layout === 'retencoes_reinf' && est.ugs && !F.resolverDestino({ tipo: 'ug_contador' }, f, ctxRoteiro()).length) {
         por($aviso, h('div', { class: 'notice warn' }, 'Esta UG ainda não tem contador responsável (definido em UGs): o roteiro não tem destinatário sugerido, mas você pode escolher o destinatário ao enviar.'));
       }
@@ -148,12 +152,19 @@
       if (a.resposta === null) por($barra, X.menuSuspenso('Responder', [
         { rotulo: 'Responder', acao: () => acaoDestino('resposta', { todos: false }) },
         { rotulo: 'Responder todos', acao: () => acaoDestino('resposta', { todos: true }) }]));
-      if (a.informacao === null) por($barra, botao('Adicionar informação', acaoInformacao));
+      if (a.informacao === null) por($barra, botao('Adicionar informação', () => acaoInformacao()));
+      // despacho em papel timbrado: o texto do trâmite vira o despacho, selado com ele
+      const despachos = [];
+      if (a.encaminhamento === null) despachos.push({ rotulo: 'Despachar e encaminhar…', acao: () => acaoDestino('encaminhamento', { despacho: true }) });
+      if (a.resposta === null) despachos.push({ rotulo: 'Despachar e devolver ao remetente…', acao: () => acaoDestino('resposta', { todos: false, despacho: true }) });
+      if (a.informacao === null) despachos.push({ rotulo: 'Juntar despacho ao processo (sem encaminhar)…', acao: () => acaoInformacao({ despacho: true }) });
+      if (a.arquivamento === null) despachos.push({ rotulo: 'Despachar e arquivar…', acao: () => acaoArquivar({ despacho: true }) });
+      if (despachos.length) por($barra, X.menuSuspenso('Despacho', despachos, { titulo: 'Despacho em papel timbrado' }));
       if (a.retomada === null) por($barra, botao('Retomar', acaoPausaRetomada('retomada')));
       else if (a.pausa === null) por($barra, botao('Pausar', acaoPausaRetomada('pausa')));
       if (a.desarquivamento === null) por($barra, botao('Desarquivar', acaoDesarquivar));
       const itensArq = [];
-      if (a.arquivamento === null) itensArq.push({ rotulo: 'Arquivar e finalizar', acao: acaoArquivar });
+      if (a.arquivamento === null) itensArq.push({ rotulo: 'Arquivar e finalizar', acao: () => acaoArquivar() });
       if (meu && f.status !== 'rascunho') {
         itensArq.push({ rotulo: arqMim ? 'Desarquivar para mim' : 'Arquivar para mim', acao: () => estadoPessoal(() => F.arquivarParaMim(f, !arqMim), arqMim ? 'Processo devolvido à sua caixa.' : 'Processo arquivado só para você.') });
         meusSetores.forEach((s) => {
@@ -250,6 +261,62 @@
       return file ? [await F.anexar(est.f.id, file)] : [];
     }
 
+    /**
+     * Campos do despacho em papel timbrado (assunto, interessado, local, assinatura e timbrado). O texto do despacho
+     * é o texto do trâmite. Devolve { el, ler(d) → dados de extra.despacho, conferir(d) → mensagem }.
+     */
+    function blocoDespacho(setorId) {
+      const f = est.f;
+      const meus = F.setoresDoUsuario(est.setores || [], u.uid);
+      const s0 = meus.find((s) => s.id === setorId) || meus[0];
+      const cargo0 = s0 ? ((s0.membros || []).find((m) => m.uid === u.uid) || {}).cargo || '' : '';
+      const sug = RG.timbrado.sugerido(est.timbrados || [], N.ehMaster() ? [] : est.ugs);
+      const selT = h('select', { name: 'dTimbrado' }, h('option', { value: '' }, '(sem timbrado)'),
+        (est.timbrados || []).filter((t) => t.ativo !== false).map((t) => h('option', { value: t.id, selected: t.id === sug || null }, `${t.padrao ? '★ ' : ''}${t.nome}${t.ugNome ? ' – ' + t.ugNome : ''}`)));
+      const inp = (name, value, max, dica) => h('input', { name, value: value || '', maxlength: max, placeholder: dica || null });
+      const ref = F.avulsa(f) ? { refRotulo: 'Referência', processo: F.identificacao(f) } : { refRotulo: 'Processo nº', processo: F.rotuloNumero(f) };
+      const t0 = (x) => String(x == null ? '' : x).trim();
+      const ler = (d) => ({
+        assunto: t0(d.dAssunto), interessado: t0(d.dInteressado), local: t0(d.dLocal),
+        assNome: t0(d.dAssNome), assCargo: t0(d.dAssCargo), assComplemento: t0(d.dAssComp), timbradoId: d.dTimbrado || '',
+        refRotulo: ref.refRotulo, processo: ref.processo,
+      });
+      const $prev = h('div', { class: 'previa-doc', hidden: true });
+      const prever = (e) => {
+        const form = e.currentTarget.closest('form');
+        if (!form) return;
+        const d = Object.fromEntries(new FormData(form));
+        const x = ler(d);
+        const dados = RG.comunicacao.dadosDespacho({ extraJSON: JSON.stringify({ despacho: x }), texto: d.texto || '', instante: new Date() });
+        const tb = x.timbradoId ? (est.timbrados || []).find((t) => t.id === x.timbradoId) || null : null;
+        $prev.innerHTML = '';
+        $prev.hidden = false;
+        por($prev, RG.comunicacao.prever(dados, tb, { processo: F.avulsa(f) ? '' : F.rotuloNumero(f) }));
+      };
+      const el = h('div', { class: 'bloco-despacho' },
+        h('div', { class: 'notice info' }, 'O despacho sai em papel timbrado com o texto escrito abaixo, entra no selo deste trâmite e no PDF do processo, e pode ser baixado na Tramitação.'),
+        h('div', { class: 'grid' },
+          campo('Assunto do despacho', inp('dAssunto', f.titulo, 200), 'wide'),
+          campo('Interessado (opcional)', inp('dInteressado', f.ugNome || '', 200), 'cel'),
+          campo('Local', inp('dLocal', RG.storage.getPref('despacho-local', 'Corumbá/MS'), 80), 'cel')),
+        h('div', { class: 'grid' },
+          campo('Assina (nome)', inp('dAssNome', u.nome, 120), 'cel'), campo('Cargo', inp('dAssCargo', cargo0, 120), 'cel'),
+          campo('Portaria, CRC ou matrícula (opcional)', inp('dAssComp', '', 120), 'cel'),
+          campo('Papel timbrado', selT, 'cel')));
+      const botaoPrev = h('button', { type: 'button', class: 'btn small', onclick: prever }, 'Pré-visualizar o despacho');
+      const conferir = (d) => {
+        const x = ler(d);
+        if (!x.assNome || !x.assCargo) return 'Informe o nome e o cargo de quem assina o despacho.';
+        if (String(d.texto || '').trim().length < 10) return 'Escreva o texto do despacho.';
+        if (x.local) RG.storage.setPref('despacho-local', x.local);
+        if (x.timbradoId) RG.storage.setPref('timbrado-escolhido', x.timbradoId);
+        return null;
+      };
+      return { el, rodape: [botaoPrev, $prev], ler, conferir };
+    }
+
+    const textoDespacho = () => campoTexto('Texto do despacho', { obrigatorio: true, min: 10, dica: 'Ex.: Ao Setor de Contabilidade, para os registros cabíveis.' });
+
     // Enviar / Encaminhar / Responder: escolha de destinatários, cópia, prazo e etapa do roteiro.
     async function acaoDestino(tipo, o) {
       o = o || {};
@@ -258,7 +325,15 @@
       const ctx = ctxRoteiro();
       const opcoes = F.destinosPossiveis(est.setores, est.ugs, f);
       const meusSetores = F.setoresDoUsuario(est.setores, u.uid);
-      const padraoSetor = (meusSetores.find((s) => (f.comSetores || []).includes(s.id)) || meusSetores[0] || {}).id || '';
+      // comunicação avulsa: o setor escolhido ao criar (trâmite 0) é o padrão do envio
+      const setorCriacao = F.avulsa(f) && est.tramites[0] ? meusSetores.find((s) => s.id === est.tramites[0].deSetor) : null;
+      const padraoSetor = (setorCriacao || meusSetores.find((s) => (f.comSetores || []).includes(s.id)) || meusSetores[0] || {}).id || '';
+      const numerar = tipo === 'envio' && F.avulsa(f) && !f.docNumero;
+      if (numerar && !meusSetores.length) {
+        RG.toast('Para enviar a comunicação você precisa ser membro de um setor: o número segue a sequência do setor. Peça ao contador para incluí-lo em um setor.', 'erro');
+        return;
+      }
+      const desp = o.despacho ? blocoDespacho(padraoSetor) : null;
       const resp = tipo === 'resposta';
       let sug = resp ? null : F.sugerirProximo(a, f, ctx, false);
       const pre = resp ? F.destinosDaResposta(f, est.tramites, u.uid, !!o.todos) : (sug && !sug.sem ? sug.destinos : []);
@@ -268,8 +343,21 @@
       const $sug = h('div', { class: 'notice info sug-roteiro', hidden: true });
       const pular = h('input', { type: 'checkbox', name: 'pular' });
       const podePular = !resp && a.permitePular && (a.roteiro || []).length > (f.etapa || 0) + 1;
-      const selSetor = h('select', { name: 'setor' }, h('option', { value: '' }, '(nenhum)'), meusSetores.map((s) => h('option', { value: s.id }, s.nome)));
+      const selSetor = h('select', { name: 'setor' }, numerar ? null : h('option', { value: '' }, '(nenhum)'), meusSetores.map((s) => h('option', { value: s.id }, s.nome)));
       selSetor.value = padraoSetor;
+      // número que a comunicação deve receber (informativo: outra pessoa do setor pode enviar antes)
+      const $num = h('div', { class: 'notice info', hidden: !numerar });
+      async function mostrarNumero() {
+        if (!numerar) return;
+        const s = meusSetores.find((x) => x.id === selSetor.value);
+        const td = F.tipoDoc(f);
+        $num.textContent = `Ao enviar, ${td.id === 'ci' ? 'a CI' : 'o ofício'} recebe o próximo número do setor escolhido.`;
+        try {
+          const n = await F.proximoNumeroDoc(s.id, td.id);
+          $num.textContent = `Ao enviar, ${td.id === 'ci' ? 'a CI' : 'o ofício'} recebe o número ${M.numeroDoc({ docNumero: n, docAno: new Date().getFullYear(), docSigla: String(s.abrev || '').trim() })}, o próximo do setor ${s.nome} (se outra pessoa do setor enviar antes, fica com o seguinte).`;
+        } catch (e) { /* mantém o texto genérico */ }
+      }
+      selSetor.addEventListener('change', mostrarNumero);
 
       function descreverSugestao() {
         if (!sug) { $sug.hidden = true; return; }
@@ -286,31 +374,36 @@
         descreverSugestao();
       });
 
-      const titulos = { envio: 'Enviar o processo', encaminhamento: 'Encaminhar o processo', resposta: o.todos ? 'Responder a todos' : 'Responder' };
+      const titulos = { envio: F.avulsa(f) ? 'Enviar a comunicação' : 'Enviar o processo', encaminhamento: o.despacho ? 'Despachar e encaminhar' : 'Encaminhar o processo', resposta: o.despacho ? 'Despachar e devolver ao remetente' : o.todos ? 'Responder a todos' : 'Responder' };
       const dadosParaSelar = f.criadoPor === u.uid && !resp && tipo !== 'envio' && f.dadosJSON !== ultimoSelado() ? f.dadosJSON : null;
       await acaoAssinada(tipo, {
         titulo: titulos[tipo], botao: tipo === 'envio' ? 'Assinar e enviar' : resp ? 'Assinar e responder' : 'Assinar e encaminhar', largo: true,
-        pronto: tipo === 'envio' ? 'Processo enviado' : resp ? 'Resposta registrada' : 'Processo encaminhado',
+        pronto: tipo === 'envio' ? (F.avulsa(f) ? 'Comunicação enviada' : 'Processo enviado') : resp ? 'Resposta registrada' : 'Processo encaminhado',
         corpo: [
+          $num,
           $sug,
           h('div', { class: 'field full' }, h('span', { class: 'lbl' }, 'Para'), sdest.el),
           h('div', { class: 'field full' }, h('span', { class: 'lbl' }, 'Cópia (opcional)'), scopia.el),
           h('div', { class: 'grid' },
             h('label', { class: 'field' }, h('span', { class: 'lbl' }, 'Prazo para esta etapa (opcional)'), prazo),
-            meusSetores.length ? h('label', { class: 'field' }, h('span', { class: 'lbl' }, 'Em nome do setor'), selSetor) : null),
+            meusSetores.length ? h('label', { class: 'field' }, h('span', { class: 'lbl' }, numerar ? 'Em nome do setor (dá o número)' : 'Em nome do setor'), selSetor) : null),
           podePular ? h('label', { class: 'check' }, pular, 'Pular a próxima etapa do roteiro') : null,
-          tipo === 'envio' ? h('p', { class: 'help' }, 'Será selado o conteúdo atual do processo e os anexos abaixo.') : null,
+          tipo === 'envio' ? h('p', { class: 'help' }, `Será selado o conteúdo atual ${F.avulsa(f) ? 'da comunicação' : 'do processo'} e os anexos abaixo.`) : null,
+          desp ? desp.el : null,
           listaPendentes(),
-          campoTexto(resp ? 'Resposta' : 'Mensagem aos destinatários' + (tipo === 'envio' ? ' (opcional)' : ' (opcional)'), { obrigatorio: resp, min: resp ? 1 : 0, dica: resp ? 'Escreva a resposta.' : '' }),
+          desp ? textoDespacho() : campoTexto(resp ? 'Resposta' : 'Mensagem aos destinatários' + (tipo === 'envio' ? ' (opcional)' : ' (opcional)'), { obrigatorio: resp, min: resp ? 1 : 0, dica: resp ? 'Escreva a resposta.' : '' }),
+          desp ? desp.rodape : null,
           campoArquivo('anexoNovo')],
-        aoAbrir: descreverSugestao,
-        conferir: () => (sdest.valor().length ? null : 'Escolha pelo menos um destinatário.'),
+        aoAbrir: () => { descreverSugestao(); mostrarNumero(); },
+        conferir: (d) => (!sdest.valor().length ? 'Escolha pelo menos um destinatário.'
+          : numerar && !d.setor ? 'Escolha o setor em nome do qual a comunicação é enviada: o número segue a sequência do setor.'
+            : desp ? desp.conferir(d) : null),
         extra: async (d, form) => {
           const novos = await anexoDoDialogo(form, 'anexoNovo');
           const nova = resp ? Math.max(0, (f.etapa || 0) - 1) : sug && !sug.sem ? sug.novaEtapa : (f.etapa || 0) + 1 + (pular.checked ? 1 : 0);
           return {
             para: sdest.valor(), copia: scopia.valor(), prazo: d.prazo || null, etapa: nova, deSetor: d.setor || '',
-            dadosJSON: dadosParaSelar, anexosNovos: novos,
+            dadosJSON: dadosParaSelar, anexosNovos: novos, extra: desp ? { despacho: desp.ler(d) } : null,
           };
         },
       });
@@ -332,12 +425,22 @@
       await acaoDestino('envio');
     }
 
-    async function acaoInformacao() {
+    /** Setor do usuário mais ligado ao processo (para o cargo de quem assina o despacho). */
+    const setorDoProcesso = () => {
+      const meus = F.setoresDoUsuario(est.setores || [], u.uid);
+      return (meus.find((s) => (est.f.comSetores || []).includes(s.id)) || meus[0] || {}).id || '';
+    };
+
+    async function acaoInformacao(o) {
+      o = o || {};
       const aceita = av().anexar === null;
+      const desp = o.despacho ? blocoDespacho(setorDoProcesso()) : null;
       await acaoAssinada('informacao', {
-        titulo: 'Adicionar informação', botao: 'Assinar e registrar', pronto: 'Informação registrada',
-        corpo: [campoTexto('Informação', { obrigatorio: true, min: 1 }), aceita ? campoArquivo('anexoNovo') : null, aceita ? listaPendentes() : null],
-        extra: async (d, form) => ({ anexosNovos: aceita ? await anexoDoDialogo(form, 'anexoNovo') : [] }),
+        titulo: desp ? 'Juntar despacho ao processo' : 'Adicionar informação', botao: 'Assinar e registrar', pronto: desp ? 'Despacho juntado ao processo' : 'Informação registrada', largo: !!desp,
+        corpo: [desp ? desp.el : null, desp ? textoDespacho() : campoTexto('Informação', { obrigatorio: true, min: 1 }), desp ? desp.rodape : null,
+          aceita ? campoArquivo('anexoNovo') : null, aceita ? listaPendentes() : null],
+        conferir: desp ? (d) => desp.conferir(d) : null,
+        extra: async (d, form) => ({ anexosNovos: aceita ? await anexoDoDialogo(form, 'anexoNovo') : [], extra: desp ? { despacho: desp.ler(d) } : null }),
       });
     }
 
@@ -368,14 +471,20 @@
         campoTexto(tipo === 'pausa' ? 'Motivo da pausa (opcional)' : 'Observação (opcional)')],
     });
 
-    function acaoArquivar() {
+    function acaoArquivar(o) {
+      o = o || {};
       const reinf = est.f.layout === 'retencoes_reinf';
       const semTransm = reinf && !est.tramites.some((t) => t.extraJSON && t.extraJSON.includes('"transmissao"'));
+      const desp = o.despacho ? blocoDespacho(setorDoProcesso()) : null;
       return acaoAssinada('arquivamento', {
-        titulo: 'Arquivar e finalizar', botao: 'Assinar e arquivar', pronto: 'Processo arquivado', perigo: true,
+        titulo: desp ? 'Despachar e arquivar' : 'Arquivar e finalizar', botao: 'Assinar e arquivar', pronto: 'Processo arquivado', perigo: true, largo: !!desp,
         corpo: [h('p', {}, 'O processo é encerrado para todos e vai para a pasta Arquivados. Só quem estava com ele (ou quem o arquivou) pode desarquivá-lo.'),
           semTransm ? h('div', { class: 'notice warn' }, 'Nenhuma transmissão da EFD-Reinf foi registrada neste processo (menu ⋮ Mais › Registrar transmissão). Arquive somente se isso não se aplica.') : null,
-          listaPendentes(), campoTexto('Motivo do arquivamento', { obrigatorio: true, min: 1, dica: 'Ex.: Concluído; EFD-Reinf transmitida.' })],
+          desp ? desp.el : null,
+          listaPendentes(), desp ? textoDespacho() : campoTexto('Motivo do arquivamento', { obrigatorio: true, min: 1, dica: 'Ex.: Concluído; EFD-Reinf transmitida.' }),
+          desp ? h('p', { class: 'help' }, 'O início do texto do despacho também aparece como motivo do arquivamento.') : null, desp ? desp.rodape : null],
+        conferir: desp ? (d) => desp.conferir(d) : null,
+        extra: desp ? async (d) => ({ extra: { despacho: desp.ler(d) } }) : null,
       });
     }
 
@@ -442,7 +551,7 @@
         const temAnexos = est.arquivos.length > 0;
         if (temAnexos) estado('Montando o PDF com os anexos…');
         const blob = await RG.fluxosPDF.gerarCompleto(est.f, est.tramites, est.arquivos, ctx, (m) => estado(m));
-        RG.download(blob, `processo-${est.f.ano}-${est.f.numero}.pdf`);
+        RG.download(blob, `${F.nomeArquivo(est.f)}.pdf`);
         estado(salvoJSON === JSON.stringify(dados) ? 'Salvo' : '');
         if (blob.problemas && blob.problemas.length) RG.toast(`PDF gerado, mas houve problema ao incorporar: ${blob.problemas.join(', ')}. Veja a folha de aviso no PDF.`, 'erro');
         else RG.toast(temAnexos ? 'PDF do processo gerado, com os anexos e o carimbo do selo em cada página.' : 'PDF do processo gerado.');
@@ -464,7 +573,10 @@
       }
       return null;
     }
-    const ctxDoc = () => ({ processo: F.rotuloNumero(est.f), selo: seloDoc() });
+    /** Contexto do documento: na comunicação avulsa, o número é o do envio (ou "___/AAAA" antes dele), sem processo. */
+    const ctxDoc = () => (F.avulsa(est.f)
+      ? { processo: '', numero: M.numeroDoc(est.f) || `___/${new Date().getFullYear()}`, selo: seloDoc() }
+      : { processo: F.rotuloNumero(est.f), selo: seloDoc() });
     const docAtual = () => (av().editar === null && dados ? dados : JSON.parse(est.f.dadosJSON));
 
     function atualizarPrevia() {
@@ -485,7 +597,8 @@
       try {
         const d = docAtual();
         const blob = await RG.comunicacao[fmt](d, timbradoDe(d), ctxDoc());
-        RG.download(blob, `${RG.comunicacao.nomeBase(d, { processo: String(F.rotuloNumero(est.f)).replace('/', '-') })}.${fmt}`);
+        const nome = F.avulsa(est.f) ? RG.comunicacao.nomeBase(d, { numero: M.numeroDoc(est.f) || 'rascunho' }) : RG.comunicacao.nomeBase(d, { processo: String(F.rotuloNumero(est.f)).replace('/', '-') });
+        RG.download(blob, `${nome}.${fmt}`);
         RG.toast(fmt === 'pdf' ? 'PDF do documento gerado.' : 'Documento do Word gerado.');
       } catch (e) { RG.toast('Não foi possível gerar o documento: ' + e.message, 'erro'); } finally { botao.disabled = false; }
     }
@@ -584,7 +697,10 @@
       const tipo = M.TIPOS_COM[d.tipo] || M.TIPOS_COM.ci;
       const sug = M.SUGESTOES_COM;
       const dlFecho = listaSugestoes(sug.fecho), dlVoc = listaSugestoes(sug.vocativo), dlTrat = listaSugestoes(sug.tratamento);
-      const selTipo = h('select', { 'aria-label': 'Tipo de comunicação' }, Object.values(M.TIPOS_COM).map((x) => h('option', { value: x.id, selected: x.id === d.tipo || null }, x.nome)));
+      const avulsa = F.avulsa(est.f);
+      // comunicação avulsa: só CI e ofício (o despacho é feito no processo); depois de numerada, o tipo não muda
+      const tiposForm = avulsa ? Object.values(M.TIPOS_COM).filter((x) => M.TIPOS_AVULSA.includes(x.id) || x.id === d.tipo) : Object.values(M.TIPOS_COM);
+      const selTipo = h('select', { 'aria-label': 'Tipo de comunicação', disabled: avulsa && est.f.docNumero ? true : null }, tiposForm.map((x) => h('option', { value: x.id, selected: x.id === d.tipo || null }, x.nome)));
       selTipo.addEventListener('change', () => {
         const antigo = d.tipo;
         d.tipo = selTipo.value;
@@ -604,12 +720,13 @@
       selTimbrado.addEventListener('change', () => { d.timbradoId = selTimbrado.value; if (selTimbrado.value) RG.storage.setPref('timbrado-escolhido', selTimbrado.value); agendar(); atualizarVerificacao(); });
       const rotNumero = { ci: 'Nº da CI (ex.: 045/2026)', oficio: 'Nº do ofício (ex.: 012/2026)', despacho: 'Nº do despacho (opcional)' }[tipo.id];
       const T = (rotulo, chave, o) => campo(rotulo, liga(h('input', { value: d[chave] || '', maxlength: (o && o.max) || 200, placeholder: (o && o.dica) || null, list: (o && o.lista) || null }), d, chave), (o && o.cls) || 'cel');
+      const numeroAuto = () => campo('Número', h('input', { value: M.numeroDoc(est.f) ? `${tipo.rotulo} nº ${M.numeroDoc(est.f)}` : 'Gerado no envio (sequência do setor)', readonly: true, class: 'valor-fixo', 'aria-readonly': 'true' }), 'wide');
       por($conteudo,
         h('div', { class: 'doc-barra' }, h('p', { class: 'help' }, 'Redija o documento; o papel timbrado é aplicado ao gerar o PDF e o Word.'), barraDocumento()),
         dlFecho.el, dlVoc.el, dlTrat.el,
         h('div', { class: 'grid' },
           campo('Tipo', selTipo, 'wide'),
-          T(rotNumero, 'numero', { max: 40, cls: 'wide' }),
+          avulsa ? numeroAuto() : T(rotNumero, 'numero', { max: 40, cls: 'wide' }),
           campo('Data do documento', liga(h('input', { type: 'date', value: d.data || '' }), d, 'data'), 'cel'),
           tipo.id !== 'ci' ? T('Local', 'local', { max: 80, dica: 'Corumbá/MS' }) : null),
         tipo.id === 'ci' ? h('div', { class: 'grid' }, T('De (quem emite)', 'de', { cls: 'wide', dica: 'Ex.: Setor de Contabilidade – Nome' }), T('Para (destinatário)', 'para', { cls: 'wide', dica: 'Ex.: Gerência de Administração e Finanças – Nome' })) : null,
@@ -633,7 +750,7 @@
 
     function visaoComunicacao(d) {
       por($conteudo,
-        h('div', { class: 'doc-barra' }, h('p', { class: 'help' }, `${(M.TIPOS_COM[d.tipo] || M.TIPOS_COM.ci).nome}${d.numero ? ' nº ' + d.numero : ''}`), barraDocumento()),
+        h('div', { class: 'doc-barra' }, h('p', { class: 'help' }, F.avulsa(est.f) ? F.identificacao(est.f) : `${(M.TIPOS_COM[d.tipo] || M.TIPOS_COM.ci).nome}${d.numero ? ' nº ' + d.numero : ''}`), barraDocumento()),
         ($previa = h('div', { class: 'previa-doc' })));
       atualizarPrevia();
     }
@@ -673,7 +790,7 @@
       $partic.innerHTML = '';
       por($partic, h('h2', { class: 'card-title' }, 'Participantes'),
         h('dl', { class: 'campos-doc' },
-          h('dt', {}, 'Aberto por'), h('dd', {}, `${f.criadoPorNome}${f.criadoEm ? ' em ' + UI.dataHora(f.criadoEm) : ''}`),
+          h('dt', {}, F.avulsa(f) ? 'Criada por' : 'Aberto por'), h('dd', {}, `${f.criadoPorNome}${f.criadoEm ? ' em ' + UI.dataHora(f.criadoEm) : ''}`),
           h('dt', {}, 'Com'), h('dd', {}, f.status === 'tramitando' ? (F.nomesCom(f, est.setores, est.ugs).join(', ') || '—') : f.status === 'rascunho' ? 'Autor (rascunho)' : '—'),
           h('dt', {}, 'Em cópia'), h('dd', {}, nomes(f.copiaPara)),
           h('dt', {}, 'Interessados'), h('dd', {}, nomes(f.interessados)),
@@ -748,13 +865,32 @@
           try { extra = t.extraJSON ? JSON.parse(t.extraJSON) : null; } catch (e) { extra = null; }
           const cancelado = cancelados.has(t.seq);
           return h('li', { class: 'tramite tp-' + t.tipo + (cancelado ? ' cancelado' : '') },
-            h('div', { class: 'tramite-cab' }, h('strong', {}, `Trâmite ${t.seq} · ${F.TIPOS[t.tipo] || t.tipo}`, cancelado ? ' (cancelado)' : ''), h('span', { class: 'help' }, UI.dataHora(t.em || t.instante))),
+            h('div', { class: 'tramite-cab' }, h('strong', {}, `Trâmite ${t.seq} · ${F.rotuloTramite(est.f, t)}`, cancelado ? ' (cancelado)' : ''), h('span', { class: 'help' }, UI.dataHora(t.em || t.instante))),
             h('div', { class: 'help' }, `${t.nome}${t.cargo ? ' – ' + t.cargo : ''}`, (t.para || []).length ? ` → ${lista(t.para)}` : '', (t.copia || []).length ? ` · cópia: ${lista(t.copia)}` : ''),
             t.texto && t.tipo !== 'abertura' ? h('p', { class: 'tramite-texto' }, t.texto) : null,
             extra && extra.transmissao ? h('div', { class: 'help' }, `Recibo ${extra.transmissao.recibo}${extra.transmissao.data ? ' · ' + U.dateBR(extra.transmissao.data) : ''}${(extra.transmissao.eventos || []).length ? ' · ' + extra.transmissao.eventos.join(', ') : ''}`) : null,
+            extra && extra.documento ? h('div', { class: 'help' }, `Número dado: ${(M.TIPOS_COM[extra.documento.tipo] || M.TIPOS_COM.ci).rotulo} nº ${M.numeroDoc({ docNumero: extra.documento.numero, docAno: extra.documento.ano, docSigla: extra.documento.sigla })}`) : null,
+            extra && extra.despacho ? linhaDespacho(t) : null,
             (t.anexos || []).length ? h('ul', { class: 'lista-simples' }, t.anexos.map((a) => h('li', {}, '📎 ', a.nome))) : null,
             h('div', { class: 'help' }, 'Selo ', mono(t.hash), t.confirmacao === 'senha' ? ' · senha confirmada' : ''));
         })));
+    }
+
+    /** Despacho de um trâmite: ver, baixar em PDF e em Word. */
+    function linhaDespacho(t) {
+      const dd = RG.comunicacao.dadosDespacho(t);
+      if (!dd) return null;
+      const tb = dd.timbradoId ? (est.timbrados || []).find((x) => x.id === dd.timbradoId) || null : null;
+      const ctx = { processo: F.avulsa(est.f) ? '' : F.rotuloNumero(est.f), selo: RG.comunicacao.seloDe(t) };
+      const nome = `despacho-${F.nomeArquivo(est.f)}-tramite-${t.seq}`;
+      const baixar = (fmt) => async (e) => {
+        const b = e.currentTarget; b.disabled = true;
+        try { RG.download(await RG.comunicacao[fmt](dd, tb, ctx), `${nome}.${fmt}`); } catch (er) { RG.toast('Não foi possível gerar o despacho: ' + er.message, 'erro'); } finally { b.disabled = false; }
+      };
+      return h('div', { class: 'tramite-doc' }, h('span', {}, '📄 Despacho em papel timbrado'),
+        h('button', { type: 'button', class: 'btn small', onclick: () => UI.dialogo({ titulo: `Despacho – trâmite ${t.seq}`, largo: true, corpo: [RG.comunicacao.prever(dd, tb, ctx)] }) }, 'Ver'),
+        h('button', { type: 'button', class: 'btn small', onclick: baixar('pdf') }, 'PDF'),
+        h('button', { type: 'button', class: 'btn small', onclick: baixar('docx') }, 'Word'));
     }
 
     // --- Assinaturas e encerramento ---

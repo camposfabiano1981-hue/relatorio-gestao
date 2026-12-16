@@ -30,13 +30,15 @@
   // ---------- Modelo de blocos ----------
 
   /**
-   * Blocos do documento. ctx = { selo: { nome, cargo, instante, hash } | null, processo: 'AAAA-N' }.
+   * Blocos do documento. ctx = { selo: { nome, cargo, instante, hash } | null, processo: 'AAAA-N', numero }.
+   * ctx.numero (comunicação avulsa) substitui o número digitado: é o número dado no envio, ou "___/AAAA" antes dele.
    * Tipos: titulo, numero (tipo e número à esquerda), dir (à direita), campo, linhas, vocativo, par, fecho, assinatura, selo.
    */
   function blocos(d, ctx) {
     ctx = ctx || {};
     const t = M.TIPOS_COM[d.tipo] || M.TIPOS_COM.ci;
-    const v = (k) => String(d[k] == null ? '' : d[k]).trim();
+    const v0 = (k) => String(d[k] == null ? '' : d[k]).trim();
+    const v = (k) => (k === 'numero' && ctx.numero != null ? String(ctx.numero).trim() : v0(k));
     const b = [];
     const campo = (rotulo, texto) => { if (String(texto || '').trim()) b.push({ k: 'campo', rotulo, texto: String(texto).trim() }); };
     const dataLocal = () => [v('local'), dataExtenso(d.data)].filter(Boolean).join(', ') + '.';
@@ -58,7 +60,7 @@
       if (v('vocativo')) b.push({ k: 'vocativo', texto: v('vocativo') });
     } else {
       b.push({ k: 'titulo', texto: `${t.titulo}${v('numero') ? ' Nº ' + v('numero') : ''}` });
-      campo('Processo nº', v('processo'));
+      campo(v('refRotulo') || 'Processo nº', v('processo'));
       campo('Interessado', v('interessado'));
       campo('Assunto', v('assunto'));
       b.push({ k: 'espaco' });
@@ -155,11 +157,41 @@
 
   const nomeBase = (d, ctx) => {
     const t = M.TIPOS_COM[d.tipo] || M.TIPOS_COM.ci;
-    const n = String(d.numero || '').trim().replace(/[^\w-]+/g, '-').replace(/^-+|-+$/g, '');
+    const numero = ctx && ctx.numero != null ? ctx.numero : d.numero;
+    const n = String(numero || '').trim().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\w-]+/g, '-').replace(/^-+|-+$/g, '');
     return `${t.id}${n ? '-' + n : ''}${ctx && ctx.processo ? '-processo-' + ctx.processo : ''}`.toLowerCase();
   };
 
+  /** Data local (AAAA-MM-DD) de um instante. */
+  const isoLocal = (x) => { const d = new Date(x); return isNaN(d) ? '' : `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+
+  /**
+   * Despacho feito dentro de um processo: o texto é o do trâmite e os demais dados (assunto, interessado, local,
+   * assinatura, timbrado e referência ao processo) ficam em extraJSON.despacho; tudo entra no selo do trâmite.
+   * Devolve os dados no formato da comunicação (tipo despacho), ou null se o trâmite não tem despacho.
+   */
+  function dadosDespacho(t) {
+    let x = null;
+    try { x = t && t.extraJSON ? JSON.parse(t.extraJSON).despacho : null; } catch (e) { x = null; }
+    if (!x || typeof x !== 'object') return null;
+    const s = (k) => String(x[k] == null ? '' : x[k]);
+    return {
+      versao: 1, tipo: 'despacho', numero: '', data: isoLocal(t.instante), local: s('local'), assunto: s('assunto'),
+      processo: s('processo'), refRotulo: s('refRotulo'), interessado: s('interessado'),
+      de: '', para: '', tratamento: '', destNome: '', destCargo: '', destOrgao: '', destEndereco: '', vocativo: '', referencia: '',
+      texto: String(t.texto || ''), fecho: '', assNome: s('assNome'), assCargo: s('assCargo'), assComplemento: s('assComplemento'),
+      timbradoId: s('timbradoId'),
+    };
+  }
+
+  /** Selo de um trâmite no formato usado pelos documentos. */
+  const seloDe = (t) => (t ? { nome: t.nome, cargo: t.cargo, instante: t.instante, hash: t.hash } : null);
+
   // ---------- PDF (pdfmake) ----------
+
+  // No texto justificado o pdfmake quebra palavras no hífen e insere espaço ("Providencie- se");
+  // o hífen inseparável (U+2011) evita isso, como em js/render-pdf.js.
+  const semQuebraNoHifen = (t) => String(t).replace(/(\p{L})-(?=\p{L})/gu, '$1\u2011');
 
   const ALT_LINHA_CAB = 14, ALT_LINHA_ROD = 11.5;
 
@@ -196,7 +228,7 @@
         case 'campo': nodo = { text: [{ text: x.rotulo + ': ', bold: true }, x.texto], margin: [0, 0, 0, 4] }; break;
         case 'linhas': nodo = { stack: x.linhas.map((l) => ({ text: l.texto, bold: l.negrito })), margin: [0, 10, 0, 0] }; break;
         case 'vocativo': nodo = { text: x.texto, margin: [0, 14, 0, 10] }; break;
-        case 'par': nodo = { text: x.texto, alignment: 'justify', leadingIndent: 34, margin: [0, 0, 0, 8] }; break;
+        case 'par': nodo = { text: semQuebraNoHifen(x.texto), alignment: 'justify', leadingIndent: 34, margin: [0, 0, 0, 8] }; break;
         case 'fecho': nodo = { text: x.texto, leadingIndent: 34, margin: [0, 8, 0, 0] }; break;
         case 'assinatura': nodo = {
           stack: [{ text: '_________________________________', margin: [0, 36, 0, 0] }].concat(x.linhas.map((l, j) => ({ text: l, bold: j === 0 }))),
@@ -355,5 +387,5 @@
     return Packer.toBlob(doc);
   }
 
-  RG.comunicacao = { blocos, prever, pdf, docx, dataExtenso, nomeBase, medidas, definicaoPDF, prepararTimbrado };
+  RG.comunicacao = { blocos, prever, pdf, docx, dataExtenso, nomeBase, medidas, definicaoPDF, prepararTimbrado, dadosDespacho, seloDe, isoLocal };
 })(window.RG = window.RG || {});

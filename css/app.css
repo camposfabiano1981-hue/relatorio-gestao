@@ -626,6 +626,9 @@ fieldset.somente-leitura .paste-zone, fieldset.somente-leitura .table-actions, f
 .doc-barra { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
 .doc-barra .help { margin: 0; }
 .previa-doc { margin-top: 12px; }
+.tramite-doc { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 4px 0; font-size: 13px; }
+.bloco-despacho { border-left: 3px solid var(--line-soft); padding-left: 10px; margin: 6px 0; }
+input.valor-fixo { background: var(--line-soft); color: inherit; }
 .papel-caixa { width: 100%; overflow: hidden; background: #e9edf2; padding: 12px 0; border: 1px solid var(--line); border-radius: var(--radius); }
 /* A folha tem a largura de uma A4 (794 px) e é reduzida por zoom quando a coluna é mais estreita. */
 .papel { position: relative; width: 794px; min-height: 1123px; margin: 0 auto; background: #fff; color: #111; box-shadow: 0 2px 10px rgba(16, 24, 40, .2);

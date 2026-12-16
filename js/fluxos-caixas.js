@@ -36,7 +36,8 @@
     pre = pre || {};
     if (!est.assuntos || !est.ugs || !est.setores) { RG.toast('Aguarde o carregamento.', 'erro'); return; }
     const u = N.usuario();
-    const assuntos = assuntosAbriveis(est.assuntos, est.setores, u.uid);
+    // CI e ofício têm botão próprio (Nova comunicação), sem número de processo
+    const assuntos = assuntosAbriveis(est.assuntos, est.setores, u.uid).filter((a) => a.layout !== 'comunicacao');
     if (!assuntos.length) {
       RG.toast(N.ehMaster() ? 'Nenhum assunto cadastrado. Cadastre em “Assuntos” (ou instale o modelo das retenções da EFD-Reinf).' : 'Nenhum assunto disponível para você abrir. Fale com o contador.', 'erro');
       return;
@@ -51,12 +52,6 @@
     const selSetor = h('select', { name: 'setor' }, h('option', { value: '' }, '(minha caixa pessoal)'), meusSetores.map((s) => h('option', { value: s.id }, s.nome)));
     if (meusSetores.length) selSetor.value = meusSetores[0].id;
     const aviso = h('div', { class: 'notice warn', hidden: true });
-    const selTipoCom = h('select', { name: 'tipoCom' }, Object.values(M.TIPOS_COM).map((t) => h('option', { value: t.id }, t.nome)));
-    const assuntoCom = h('input', { name: 'assuntoCom', maxlength: 200, placeholder: 'Ex.: Solicitação de informações sobre o empenho 123' });
-    const $com = h('div', {},
-      h('label', { class: 'field full' }, h('span', { class: 'lbl' }, 'Tipo de comunicação'), selTipoCom),
-      h('label', { class: 'field full' }, h('span', { class: 'lbl' }, 'Assunto da comunicação'), assuntoCom),
-      h('p', { class: 'help' }, 'O papel timbrado, o destinatário, o texto e a assinatura são preenchidos no processo; o documento sai em PDF e em Word.'));
     const $geral = h('label', { class: 'field full' }, h('span', { class: 'lbl' }, 'Título do processo'), titulo);
     const $reinf = h('div', {},
       h('label', { class: 'field full' }, h('span', { class: 'lbl' }, 'Unidade gestora (CNPJ que transmite a EFD-Reinf)'), selUG),
@@ -66,8 +61,7 @@
     function mudou() {
       const a = atual();
       const reinf = a && a.layout === 'retencoes_reinf';
-      const com = a && a.layout === 'comunicacao';
-      $geral.hidden = reinf || com; $reinf.hidden = !reinf; $com.hidden = !com;
+      $geral.hidden = reinf; $reinf.hidden = !reinf;
       descricao.textContent = (a && a.descricao) || '';
       const g = ugs.find((x) => x.id === selUG.value);
       aviso.hidden = !(reinf && g && !g.contadorUid);
@@ -80,7 +74,8 @@
     const r = await UI.dialogo({
       titulo: 'Novo processo',
       corpo: [
-        h('label', { class: 'field full' }, h('span', { class: 'lbl' }, 'Assunto'), selAssunto), descricao, $geral, $reinf, $com, aviso,
+        h('label', { class: 'field full' }, h('span', { class: 'lbl' }, 'Assunto'), selAssunto), descricao, $geral, $reinf, aviso,
+        h('p', { class: 'help' }, 'Para uma CI ou um ofício, use “Nova comunicação”: ela não abre processo e recebe o número do setor no envio.'),
         meusSetores.length ? h('label', { class: 'field full' }, h('span', { class: 'lbl' }, 'Abrir em nome do setor'), selSetor) : null,
       ],
       botoes: [{ rotulo: 'Cancelar', valor: null }, { rotulo: 'Abrir processo', valor: 'ok', primario: true, enviar: true }],
@@ -95,20 +90,61 @@
           if (!M.COMP_RE.test(d.competencia)) return 'Informe a competência (mês e ano).';
           const igual = (est.fluxos || []).find((f) => f.assuntoId === a.id && f.ugId === g.id && f.competencia === d.competencia && f.status !== 'arquivado');
           if (igual) { criado = igual.id; return null; } // já existe: apenas abre
-        } else if (a.layout === 'comunicacao') {
-          if (String(d.assuntoCom || '').trim().length < 3) return 'Informe o assunto da comunicação.';
         } else if (String(d.titulo || '').trim().length < 3) return 'Informe o título do processo.';
-        let extra = null;
-        if (a.layout === 'comunicacao') {
-          // quem redige já aparece como assinante (nome e cargo no setor em nome do qual abre o processo)
-          const setor = est.setores.find((x) => x.id === d.setor);
-          const membro = setor && (setor.membros || []).find((m) => m.uid === u.uid);
-          extra = {
-            tipo: d.tipoCom, assunto: d.assuntoCom, autor: { nome: u.nome, cargo: membro ? membro.cargo : '', setor: setor ? setor.nome : '' },
-            timbradoId: RG.timbrado.sugerido(est.timbrados || [], N.ehMaster() ? [] : est.ugs),
-          };
-        }
-        try { criado = await F.criarProcesso({ assunto: a, titulo: d.titulo, ug: g, competencia: d.competencia, deSetor: d.setor || '', extra }); } catch (e) { return e.message; }
+        try { criado = await F.criarProcesso({ assunto: a, titulo: d.titulo, ug: g, competencia: d.competencia, deSetor: d.setor || '' }); } catch (e) { return e.message; }
+        return null;
+      },
+    });
+    if (r && criado) location.hash = '#/fluxos/' + criado;
+  }
+
+  // ---------- Nova comunicação (CI ou ofício, sem número de processo) ----------
+
+  async function dialogoComunicacao(est) {
+    if (!est.assuntos || !est.setores) { RG.toast('Aguarde o carregamento.', 'erro'); return; }
+    const u = N.usuario();
+    const abriveis = assuntosAbriveis(est.assuntos, est.setores, u.uid).filter((a) => a.layout === 'comunicacao');
+    const assunto = abriveis.find((a) => a.id === M.ID_ASSUNTO_COMUNICACOES) || abriveis[0];
+    if (!assunto) {
+      RG.toast(N.ehMaster() ? 'O assunto “Comunicações” está desativado ou não existe. Ative-o em “Assuntos”.' : 'As comunicações ainda não estão disponíveis. Peça ao contador para abrir a página Fluxos uma vez (o sistema instala o assunto).', 'erro');
+      return;
+    }
+    const meusSetores = F.setoresDoUsuario(est.setores, u.uid);
+    const selTipo = h('select', { name: 'tipo' }, M.TIPOS_AVULSA.map((id) => h('option', { value: id }, M.TIPOS_COM[id].nome)));
+    const inpAssunto = h('input', { name: 'assunto', maxlength: 200, placeholder: 'Ex.: Solicitação de informações sobre o empenho 123' });
+    const selSetor = h('select', { name: 'setor' }, meusSetores.map((s) => h('option', { value: s.id }, `${s.nome}${s.abrev ? ' (' + s.abrev + ')' : ''}`)));
+    const exemplo = h('p', { class: 'help' });
+    const mostrarExemplo = () => {
+      const s = meusSetores.find((x) => x.id === selSetor.value);
+      const t = M.TIPOS_COM[selTipo.value];
+      exemplo.textContent = s ? `O número é gerado quando você enviar, na sequência do setor: por exemplo, ${t.rotulo} nº 001/${new Date().getFullYear()}${s.abrev ? '/' + s.abrev : ''}. Não é preciso abrir processo.` : '';
+    };
+    selTipo.addEventListener('change', mostrarExemplo);
+    selSetor.addEventListener('change', mostrarExemplo);
+    let criado = null;
+    const r = await UI.dialogo({
+      titulo: 'Nova comunicação',
+      corpo: meusSetores.length ? [
+        h('div', { class: 'grid' },
+          h('label', { class: 'field' }, h('span', { class: 'lbl' }, 'Tipo'), selTipo),
+          h('label', { class: 'field' }, h('span', { class: 'lbl' }, 'Em nome do setor'), selSetor)),
+        h('label', { class: 'field full' }, h('span', { class: 'lbl' }, 'Assunto'), inpAssunto),
+        exemplo,
+        h('p', { class: 'help' }, 'Destinatário, texto, assinatura e papel timbrado são preenchidos em seguida; o documento sai em PDF e em Word. O despacho é feito dentro de um processo (botão Despacho).'),
+      ] : [h('div', { class: 'notice warn' }, 'Você ainda não é membro de nenhum setor. O número da comunicação segue a sequência do setor; peça ao contador para incluí-lo em um setor (página Setores).')],
+      botoes: meusSetores.length ? [{ rotulo: 'Cancelar', valor: null }, { rotulo: 'Criar e redigir', valor: 'ok', primario: true, enviar: true }] : [{ rotulo: 'Fechar', valor: null }],
+      aoAbrir: mostrarExemplo,
+      validar: async (d) => {
+        if (String(d.assunto || '').trim().length < 3) return 'Informe o assunto.';
+        const setor = meusSetores.find((x) => x.id === d.setor);
+        if (!setor) return 'Escolha o setor.';
+        // quem redige já aparece como assinante (nome e cargo no setor escolhido) e, na CI, como remetente
+        const membro = (setor.membros || []).find((m) => m.uid === u.uid);
+        const extra = {
+          tipo: d.tipo, assunto: d.assunto, autor: { nome: u.nome, cargo: membro ? membro.cargo : '', setor: setor.nome },
+          timbradoId: RG.timbrado.sugerido(est.timbrados || [], N.ehMaster() ? [] : est.ugs),
+        };
+        try { criado = await F.criarProcesso({ assunto, deSetor: setor.id, extra }); } catch (e) { return e.message; }
         return null;
       },
     });
@@ -140,7 +176,9 @@
       h('div', { class: 'pag-cab' },
         h('div', {}, h('h1', {}, 'Fluxos'),
           h('p', { class: 'help' }, 'Processos que tramitam entre pessoas e setores, com caixa de entrada, anexos e selo por hash em cada trâmite.')),
-        h('div', { class: 'pag-acoes' }, h('button', { type: 'button', class: 'btn primary', onclick: () => dialogoNovo(est, { competencia: compAcomp }) }, '+ Novo processo'))),
+        h('div', { class: 'pag-acoes' },
+          h('button', { type: 'button', class: 'btn', onclick: () => dialogoComunicacao(est) }, '+ Nova comunicação'),
+          h('button', { type: 'button', class: 'btn primary', onclick: () => dialogoNovo(est, { competencia: compAcomp }) }, '+ Novo processo'))),
       $erro, $caixas, $pastas, $filtros, $lote, $lista));
 
     const busca = h('input', { type: 'search', placeholder: 'Buscar por número, título, assunto ou nome…', 'aria-label': 'Buscar', oninput: (e) => { filtro.busca = X.semAcento(e.target.value.trim()); desenharLista(); } });
@@ -224,7 +262,7 @@
       const t = (v) => (v ? +new Date(v) : 0);
       const chave = {
         data: (f) => t(f.atualizadoEm), titulo: (f) => f.titulo.toLowerCase(), assunto: (f) => (f.assuntoNome || '').toLowerCase(),
-        numero: (f) => f.ano * 1e6 + f.numero, prazo: (f) => (f.prazo ? +new Date(f.prazo) : 8.64e15),
+        numero: (f) => (F.avulsa(f) ? (f.docAno || f.ano) * 1e6 + (f.docNumero || 0) : f.ano * 1e6 + f.numero), prazo: (f) => (f.prazo ? +new Date(f.prazo) : 8.64e15),
       }[filtro.ordem];
       l.sort((a, b) => { const x = chave(a), y = chave(b); return (x < y ? -1 : x > y ? 1 : 0) * (filtro.desc ? -1 : 1); });
       return l;
@@ -255,7 +293,7 @@
       const l = visiveis();
       if (!l.length) {
         por($lista, h('div', { class: 'empty-state' }, pasta === 'entrada' && caixa !== 'todos' ? 'Sua caixa de entrada está vazia.' : 'Nenhum processo nesta pasta.',
-          h('div', { class: 'help' }, 'Use “Novo processo” para abrir um processo.')));
+          h('div', { class: 'help' }, 'Use “Novo processo” para abrir um processo ou “Nova comunicação” para redigir uma CI ou um ofício.')));
         return;
       }
       const todos = h('input', { type: 'checkbox', 'aria-label': 'Selecionar todos', checked: l.every((f) => marcados.has(f.id)) || null, onchange: (e) => { l.forEach((f) => (e.target.checked ? marcados.add(f.id) : marcados.delete(f.id))); desenharLote(); desenharLista(); } });
@@ -359,5 +397,5 @@
     return () => paradas.forEach((p) => p());
   }
 
-  RG.fluxosCaixas = { renderCaixas, dialogoNovo, assuntosAbriveis };
+  RG.fluxosCaixas = { renderCaixas, dialogoNovo, dialogoComunicacao, assuntosAbriveis };
 })(window.RG = window.RG || {});
