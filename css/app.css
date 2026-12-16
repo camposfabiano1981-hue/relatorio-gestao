@@ -563,6 +563,13 @@ fieldset.somente-leitura .paste-zone, fieldset.somente-leitura .table-actions, f
 .resumo-tab th:nth-child(2), .resumo-tab td:nth-child(2) { width: 21%; }
 .resumo-tab td select { width: 100%; font-size: 13px; padding: 6px 2px; }
 .resumo-tab td:nth-child(n+3) input { text-align: right; width: 100%; padding: 6px 4px; }
+.resumo-tab th { white-space: normal; line-height: 1.25; }
+/* Campos de valor sempre com borda (o padrão das tabelas editáveis só mostra a borda ao passar o mouse). */
+.resumo-tab td:nth-child(n+3) input:not(:disabled) { border: 1px solid #aab3c2; background: #fff; }
+.resumo-tab td:nth-child(n+3) input:not(:disabled).falta { border-color: #d9a21b; background: #fffbea; }
+.resumo-tab td:nth-child(n+3) input:disabled { border-color: transparent; background: transparent; }
+.resumo-tab td:nth-child(n+3) input::placeholder { color: #9aa3b2; }
+.resumo-tab td:nth-child(n+3) input:disabled::placeholder { color: transparent; }
 
 /* ---------- Fluxos: caixas, seletor de destinatários, roteiro e cadastros ---------- */
 .caixas { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 6px; }

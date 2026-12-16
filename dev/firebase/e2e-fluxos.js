@@ -317,6 +317,8 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   const linhas = bruno.locator('table.resumo-tab tbody tr');
   afirmar((await linhas.count()) === 5, 'resumo traz os cinco tributos da EFD-Reinf');
   await linhas.nth(0).locator('select').selectOption('sim');
+  const campoBruto = linhas.nth(0).locator('input[aria-label=bruto]');
+  afirmar((await campoBruto.getAttribute('placeholder')) === '0,00' && /falta/.test(await campoBruto.getAttribute('class')) && (await campoBruto.evaluate((e) => getComputedStyle(e).borderTopColor)) !== 'rgba(0, 0, 0, 0)', 'ao marcar “Houve”, os campos de valor aparecem com borda, dica (0,00) e destaque de campo vazio');
   await linhas.nth(0).locator('input[aria-label=qtd]').fill('3');
   await linhas.nth(0).locator('input[aria-label=bruto]').fill('100.000,00');
   await linhas.nth(0).locator('input[aria-label=base]').fill('100.000,00');

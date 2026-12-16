@@ -4,7 +4,7 @@ Proposta discutida em 27/11/2026. **Em 15/12/2026 a Etapa 1 foi iniciada** pelo 
 
 ## Situação atual (16/12/2026)
 
-Implementado no modo online, dentro da plataforma do Relatório de Gestão (mesmo login, usuários e UGs), com testes de regras (55) e de ponta a ponta (61 verificações) no emulador. **Em 16/12/2026 o módulo foi refeito "igual ao FlowDocs"**, a pedido do usuário; a primeira versão (fluxo fixo gerente de GAF → contador) foi substituída.
+Implementado no modo online, dentro da plataforma do Relatório de Gestão (mesmo login, usuários e UGs), com testes de regras (55) e de ponta a ponta (62 verificações) no emulador. **Em 16/12/2026 o módulo foi refeito "igual ao FlowDocs"**, a pedido do usuário; a primeira versão (fluxo fixo gerente de GAF → contador) foi substituída.
 
 - **Setores e pessoas:** cadastro de setores com membros e cargo (só o contador); funciona como diretório de destinatários. Quem é membro vê a caixa do setor e age em nome dele.
 - **Assuntos com roteiro sugerido:** cada assunto define layout de conteúdo, campos, prazo e etapas; o roteiro só sugere destinatários e prazos, e quem está com o processo encaminha livremente. O assunto das retenções da EFD-Reinf é instalado com um botão; outros são criados na tela.

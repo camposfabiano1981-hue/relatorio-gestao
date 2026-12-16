@@ -322,6 +322,9 @@
           titulo: 'Ainda falta preencher', largo: true,
           corpo: [h('p', {}, 'Corrija os itens abaixo para enviar o processo:'), h('ul', { class: 'lista-simples n-erro' }, v.erros.map((e) => h('li', {}, e)))],
         });
+        // leva o usuário ao primeiro campo de valor que falta
+        const falta = $conteudo.querySelector('input.falta');
+        if (falta) { falta.scrollIntoView({ block: 'center' }); falta.focus(); }
         return;
       }
       await acaoDestino('envio');
@@ -439,9 +442,12 @@
 
     function campoNum(linha, chave, fmt, desabilitado) {
       const v = linha[chave];
-      const inp = h('input', { type: 'text', inputmode: 'decimal', class: 'num', 'aria-label': chave, disabled: desabilitado || null, value: v == null ? '' : fmt(v) });
-      inp.addEventListener('input', () => { const n = M.numero(inp.value); linha[chave] = n; agendar(); recalcular(); });
-      inp.addEventListener('blur', () => { const n = M.numero(inp.value); inp.value = n == null ? '' : fmt(n); });
+      const inp = h('input', { type: 'text', inputmode: 'decimal', class: 'num', 'aria-label': chave, placeholder: chave === 'qtd' ? '0' : '0,00', disabled: desabilitado || null, value: v == null ? '' : fmt(v) });
+      // Campo habilitado e vazio fica destacado (faltando), para o usuário ver onde precisa digitar.
+      inp._marcar = () => inp.classList.toggle('falta', !inp.disabled && !String(inp.value).trim());
+      inp.addEventListener('input', () => { const n = M.numero(inp.value); linha[chave] = n; inp._marcar(); agendar(); recalcular(); });
+      inp.addEventListener('blur', () => { const n = M.numero(inp.value); inp.value = n == null ? '' : fmt(n); inp._marcar(); });
+      inp._marcar();
       return inp;
     }
 
@@ -524,14 +530,17 @@
           l.mov = sel.value;
           celulas.forEach((c) => { c.disabled = l.mov !== 'sim'; });
           if (l.mov !== 'sim') { ['qtd', 'bruto', 'base', 'retido'].forEach((k) => { l[k] = null; }); celulas.forEach((c) => { c.value = ''; }); }
+          celulas.forEach((c) => c._marcar());
+          if (l.mov === 'sim') celulas[0].focus();
           agendar(); recalcular();
         });
         return h('tr', {}, h('td', {}, h('strong', {}, t.rotulo), h('div', { class: 'help' }, `${t.evento} · ${t.ajuda}`)), h('td', {}, sel), celulas.map((c) => h('td', {}, c)));
       });
       $totais = h('tr', { class: 'total' });
       por($conteudo, h('div', { class: 'scroll-x' }, h('table', { class: 'ed-table resumo-tab' },
-        h('thead', {}, h('tr', {}, h('th', {}, 'Tributo (evento)'), h('th', {}, 'Movimento'), ['Qtde de notas/pagamentos', 'Valor bruto', 'Base de cálculo', 'Valor retido'].map((t) => h('th', { class: 'num' }, t)))),
-        h('tbody', {}, linhas), h('tfoot', {}, $totais))));
+        h('thead', {}, h('tr', {}, h('th', {}, 'Tributo (evento)'), h('th', {}, 'Movimento'), ['Qtde (notas ou pagamentos)', 'Valor bruto', 'Base de cálculo', 'Valor retido'].map((t) => h('th', { class: 'num' }, t)))),
+        h('tbody', {}, linhas), h('tfoot', {}, $totais))),
+        h('p', { class: 'help' }, 'Em “Houve”, preencha os quatro campos de cada tributo (quantidade, valor bruto, base de cálculo e valor retido; use 0,00 se não houve retenção). Em “Sem movimento”, os campos ficam bloqueados.'));
       recalcular();
       por($conteudo,
         campo('Observações (opcional)', liga(h('textarea', { rows: 3, value: d.resumo.obs, maxlength: 2000 }), d.resumo, 'obs')),

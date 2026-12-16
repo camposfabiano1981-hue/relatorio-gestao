@@ -121,7 +121,7 @@ Em `dev/firebase/`, com Node.js, Java 11 ou superior e o Playwright com o Chromi
 - `npm install` instala as ferramentas (emuladores do Firebase);
 - `npm run test:regras` executa os testes das regras de segurança no emulador;
 - `npm run test:e2e` executa o roteiro completo no navegador: configuração inicial, cadastros, preenchimento, envio, devolução, edição simultânea, restauração, aprovação, painel e log;
-- `npm run test:e2e-fluxos` executa o roteiro do módulo Fluxos (61 verificações): cadastro de setor e assuntos, abertura e preenchimento do processo, anexo, envio assinado com senha, cancelamento e reenvio, acesso negado a outra UG, caixa do setor e novo membro, resposta, correção e reencaminhamento, pausa, interessado, transmissão, arquivamento, conferência de selos, PDF, acompanhamento, processo geral com roteiro e detecção de adulteração.
+- `npm run test:e2e-fluxos` executa o roteiro do módulo Fluxos (62 verificações): cadastro de setor e assuntos, abertura e preenchimento do processo, anexo, envio assinado com senha, cancelamento e reenvio, acesso negado a outra UG, caixa do setor e novo membro, resposta, correção e reencaminhamento, pausa, interessado, transmissão, arquivamento, conferência de selos, PDF, acompanhamento, processo geral com roteiro e detecção de adulteração.
 
 ## Bibliotecas incluídas
 
