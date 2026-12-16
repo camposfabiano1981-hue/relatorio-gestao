@@ -129,11 +129,13 @@ async function passo(d, autor, id, tipo, campos, o = {}) {
   const hash = o.hash || H();
   const ref = d.doc(`fluxos/${id}`);
   const b = d.batch();
-  b.update(ref, Object.assign({
+  const base = {
     seq, ultimoHash: hash, atualizadoEm: ST(), atualizadoPor: autor.uid, atualizadoPorNome: o.nomeFalso || autor.nome,
     participou: FV.arrayUnion(autor.uid),
     naoLidoPor: FV.arrayRemove(autor.uid), // quem age já leu o processo (o aplicativo sempre o tira da lista)
-  }, campos));
+  };
+  if (o.semParticipou) delete base.participou; // o recebimento não conta como participação
+  b.update(ref, Object.assign(base, campos));
   b.set(ref.collection('tramites').doc('t-' + seq), tramiteBase(id, seq, o.tipoTramite || tipo, autor, hash, o.hashAnterior != null ? o.hashAnterior : antes.ultimoHash, o.tramite));
   (o.anexos || []).forEach((a) => b.update(ref.collection('arquivos').doc(a), { tramite: seq }));
   if (o.lote) o.lote(b, d);
@@ -617,7 +619,7 @@ test('descartar: só o autor, só o rascunho nunca enviado; leva os anexos junto
 test('log: o gerente registra as ações de fluxo; tipos desconhecidos só o contador', async () => {
   const log = (u, tipo) => db(u).collection('logs').doc().set({ tipo, texto: 'x', uid: u.uid, nome: u.nome, perfil: u.uid.startsWith('master') ? 'master' : 'gerente', em: ST() });
   for (const tipo of ['fluxo_criado', 'fluxo_envio', 'fluxo_encaminhamento', 'fluxo_resposta', 'fluxo_informacao', 'fluxo_pausa', 'fluxo_retomada',
-    'fluxo_arquivamento', 'fluxo_desarquivamento', 'fluxo_cancelamento', 'fluxo_interessado', 'fluxo_prazo', 'fluxo_descartado']) {
+    'fluxo_arquivamento', 'fluxo_desarquivamento', 'fluxo_cancelamento', 'fluxo_interessado', 'fluxo_prazo', 'fluxo_descartado', 'fluxo_recebimento']) {
     await assertSucceeds(log(GER, tipo));
   }
   await assertFails(log(GER, 'setor_alterado'));
@@ -741,10 +743,12 @@ test('comunicação avulsa: o primeiro envio dá o próximo número do setor, po
   await assertSucceeds(enviarNumerado(db(GER), GER, s, 'gafa', ['master1'], { semDoc: true, semContador: true }));
 });
 
-test('comunicação avulsa: número pulado, setor alheio, setor diferente do trâmite e contador solto são recusados', async () => {
+test('comunicação avulsa: número repetido ou para trás, setor alheio, setor diferente do trâmite e contador solto são recusados', async () => {
   const id = await abrirCom(db(GER), GER);
   await assertSucceeds(env.withSecurityRulesDisabled((ctx) => ctx.firestore().doc('comNum/gafa_ci_2026').set({ ultimo: 4, fluxoId: 'x' })));
-  await assertFails(enviarNumerado(db(GER), GER, id, 'gafa', ['master1'], { numero: 6 })); // pula o 5
+  await assertFails(enviarNumerado(db(GER), GER, id, 'gafa', ['master1'], { numero: 4 })); // repetiria o 4
+  await assertFails(enviarNumerado(db(GER), GER, id, 'gafa', ['master1'], { numero: 2 })); // voltaria na sequência
+  await assertFails(enviarNumerado(db(GER), GER, id, 'gafa', ['master1'], { numero: 6, contador: { ultimo: 5, fluxoId: id } })); // número diferente do contador
   await assertFails(enviarNumerado(db(GER), GER, id, 'cont', ['master1'])); // GER não é do setor Contabilidade
   await assertFails(enviarNumerado(db(GER), GER, id, 'gafa', ['master1'], { tramite: { deSetor: '' } })); // em nome de nenhum setor
   await assertFails(enviarNumerado(db(GER), GER, id, 'gafa', ['master1'], { semContador: true })); // número sem o contador
@@ -776,4 +780,67 @@ test('comunicação avulsa: o número não muda depois (nem no reenvio após can
   await assertSucceeds(enviarNumerado(db(GER), GER, id, 'gafa', ['master1'], { semDoc: true, semContador: true }));
   assert.equal((await ler(id)).docNumero, 1);
   assert.equal(await lerCom('gafa_ci_2026'), 1);
+});
+
+test('comunicação avulsa: quem envia pode escolher um número maior; a sequência continua dali e nunca volta', async () => {
+  // o setor já usava a numeração fora do sistema: a primeira CI no sistema é a 246
+  const a = await abrirCom(db(GER), GER);
+  await assertSucceeds(enviarNumerado(db(GER), GER, a, 'gafa', ['master1'], { numero: 246 }));
+  assert.equal((await ler(a)).docNumero, 246);
+  assert.equal(await lerCom('gafa_ci_2026'), 246);
+  const b = await abrirCom(db(GER), GER);
+  await assertSucceeds(enviarNumerado(db(GER), GER, b, 'gafa', ['master1'])); // automático: o seguinte
+  assert.equal((await ler(b)).docNumero, 247);
+  const c = await abrirCom(db(GER), GER);
+  await assertFails(enviarNumerado(db(GER), GER, c, 'gafa', ['master1'], { numero: 246 }));
+  await assertFails(enviarNumerado(db(GER), GER, c, 'gafa', ['master1'], { numero: 1000000 })); // acima do limite
+  await assertSucceeds(enviarNumerado(db(GER), GER, c, 'gafa', ['master1'], { numero: 300 }));
+  assert.equal(await lerCom('gafa_ci_2026'), 300);
+});
+
+// ---------- Recebimento ----------
+
+/** Recebimento como no aplicativo: sem senha (login da sessão), sem destinatários, só o autor sai dos "não lidos". */
+const receber = (d, autor, id, o = {}) => passo(d, autor, id, 'recebimento', o.campos || {}, Object.assign({
+  semParticipou: !o.comParticipou,
+  tramite: Object.assign({ confirmacao: 'sessao', deSetor: o.setor || '', texto: 'Recebeu o processo.',
+    extraJSON: JSON.stringify({ recebe: o.setor ? { tipo: 'setor', id: o.setor, nome: o.setor } : { tipo: 'usuario', id: autor.uid, nome: autor.nome }, de: 1 }) }, o.tramite || {}),
+}, o.passo || {}));
+
+test('recebimento: um membro do setor destinatário registra ao abrir, sem mudar com quem está o processo', async () => {
+  const id = await comoTramitando(); // GER enviou ao setor Contabilidade (master1 e master2)
+  await assertFails(receber(db(GER), GER, id, { setor: 'cont' })); // quem enviou não é do setor
+  await assertFails(receber(db(OUTRO), OUTRO, id)); // sem acesso
+  await assertFails(receber(db(GER2), GER2, id, { setor: 'gafb' })); // setor que não é destinatário
+  await assertFails(receber(db(MASTER2), MASTER2, id)); // em nome próprio: não é destinatário pessoal
+  await assertFails(receber(db(MASTER2), MASTER2, id, { setor: 'cont', tramite: { confirmacao: 'senha' } }));
+  await assertFails(receber(db(MASTER2), MASTER2, id, { setor: 'cont', tramite: { para: DEST(['ger1']) } }));
+  await assertFails(receber(db(MASTER2), MASTER2, id, { setor: 'cont', campos: { emCaixaDe: ['master2'] } }));
+  await assertFails(receber(db(MASTER2), MASTER2, id, { setor: 'cont', campos: { naoLidoPor: [] } })); // apagaria o aviso do master1
+  await assertFails(receber(db(MASTER2), MASTER2, id, { setor: 'cont', comParticipou: true })); // receber não é agir
+  await assertSucceeds(receber(db(MASTER2), MASTER2, id, { setor: 'cont' }));
+  const f = await ler(id);
+  assert.equal(f.seq, 2);
+  assert.deepEqual(f.emCaixaDe, ['master1', 'master2']);
+  assert.deepEqual(f.naoLidoPor, ['master1']);
+  assert.ok(!f.participou.includes('master2'));
+});
+
+test('recebimento: destinatário pessoal; depois dele o remetente não cancela mais o envio', async () => {
+  const id = await comoTramitando();
+  await encaminhar(db(MASTER), MASTER, id, ['ger2']);
+  await assertFails(receber(db(GER), GER, id)); // não é o destinatário
+  await assertSucceeds(receber(db(GER2), GER2, id));
+  const cancela = passo(db(MASTER), MASTER, id, 'cancelamento', {
+    emCaixaDe: ['master1'], comUids: ['master1'], comSetores: [], copiaPara: [], naoLidoPor: [], prazo: null, etapa: 1,
+  }, { tramite: { extraJSON: '[2]', texto: 'Errei o destinatário.' } });
+  await assertFails(cancela);
+});
+
+test('recebimento: só enquanto o processo tramita', async () => {
+  const id = await abrir(db(GER), GER);
+  await assertFails(receber(db(GER), GER, id)); // rascunho
+  await enviar(db(GER), GER, id, ['ger2']);
+  await arquivar(db(GER2), GER2, id, 'Concluído.');
+  await assertFails(receber(db(GER2), GER2, id)); // arquivado
 });

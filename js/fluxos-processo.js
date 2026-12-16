@@ -90,6 +90,7 @@
       if (!est.f) { X.erroPagina($app, 'Processo não encontrado ou sem permissão de acesso.'); return; }
       if (!marcado) { marcado = true; F.marcarVisto(est.f); }
       desenharCab(); desenharAvisos(); desenharBarra(); desenharRoteiro(); desenharPartic(); desenharAnexos(); desenharLinha();
+      registrarRecebimentos();
       const ed = av().editar === null;
       const remoto = est.f.dadosJSON !== salvoJSON && !meus.has(est.f.dadosJSON);
       if (ed !== modoEd || (ed && remoto && !timer && !salvando) || (!ed && est.f.dadosJSON !== jsonExibido)) {
@@ -134,6 +135,42 @@
       if (f.status !== 'rascunho' && selado != null && selado !== f.dadosJSON) {
         por($aviso, h('div', { class: 'notice info' }, 'O conteúdo foi alterado pelo autor depois do último selo de conteúdo. O próximo encaminhamento do autor selará a versão atual.'));
       }
+    }
+
+    // --- Recebimento: ao abrir, o destinatário (ou um membro do setor destinatário) o registra na tramitação ---
+
+    const tentativas = new Map(); // destino pendente → tentativas nesta tela (no máximo 3)
+    let recebendo = false, recebendoP = null;
+    async function registrarRecebimentos() {
+      if (recebendo || fechada || !est.f || !est.setores) return;
+      const ult = est.tramites[est.tramites.length - 1];
+      if (!ult || ult.seq !== est.f.seq) return; // espera o controle e os trâmites chegarem na mesma versão
+      const chave = (r) => `${r.encSeq}:${r.destino.tipo}:${r.destino.id}`;
+      const r = F.recebimentosPendentes(est.f, est.tramites, est.setores, u.uid).find((x) => (tentativas.get(chave(x)) || 0) < 3);
+      if (!r) return;
+      tentativas.set(chave(r), (tentativas.get(chave(r)) || 0) + 1);
+      recebendo = true;
+      let ok = false;
+      try {
+        recebendoP = F.receber(est.f, r, est.setores);
+        const sel = await recebendoP;
+        ok = true;
+        RG.toast(`Recebimento registrado na tramitação${r.destino.tipo === 'setor' ? ` em nome do setor ${r.destino.nome}` : ''} (trâmite ${sel.seq}).`);
+      } catch (e) {
+        if (window.RG_CONFIG && RG_CONFIG.depurar) console.warn('[fluxos] recebimento não registrado:', e.message);
+      } finally { recebendo = false; recebendoP = null; }
+      // outro destino pendente do mesmo usuário (outro setor seu) é registrado em seguida
+      if (ok) setTimeout(registrarRecebimentos, 0);
+    }
+
+    /** Situação do recebimento do último envio: quem recebeu, quando, e quem ainda não. */
+    function listaRecebimento() {
+      const sr = F.situacaoRecebimento(est.f, est.tramites);
+      if (!sr) return '—';
+      const nome = (d) => (d.tipo === 'setor' ? `Setor ${d.nome}` : d.nome);
+      const itens = sr.recebidos.map((x) => h('li', { class: 'receb-ok' }, `✔ ${nome(x.destino)}: recebido${x.destino.tipo === 'setor' ? ' por ' + x.t.nome : ''} em ${UI.dataHora(x.t.em || x.t.instante)}`))
+        .concat(sr.pendentes.map((d) => h('li', { class: 'receb-pend' }, `⏳ ${nome(d)}: aguardando recebimento`)));
+      return itens.length ? h('ul', { class: 'lista-receb' }, itens) : '—';
     }
 
     // --- Barra de ações ---
@@ -246,12 +283,17 @@
             const extra = o.extra ? await o.extra(d, form) : {};
             // O anexo novo pode já ter chegado pelo ouvinte em tempo real (então já está em pendentes()): conta uma vez só.
             const anexos = o.semAnexos ? [] : pendentes().concat((extra.anexosNovos || []).filter((n) => !pendentes().some((p) => p.id === n.id)));
-            selo = await F.tramitar(base, tipo, Object.assign({ texto: d.texto, senha: d.senha, senhaConfirmada: !!o.extra, anexos, setores: est.setores }, extra));
+            // Recebimentos registrados enquanto o diálogo estava aberto não mudam a situação do processo: segue com a
+            // versão atual (qualquer outro trâmite no meio continua sendo recusado como alteração de outra pessoa).
+            if (recebendoP) { try { await recebendoP; } catch (e) { /* segue: o servidor confere */ } }
+            const depois = est.tramites.filter((t) => t.seq > base.seq);
+            const alvo = est.f && est.f.seq > base.seq && depois.length === est.f.seq - base.seq && depois.every((t) => t.tipo === 'recebimento') ? est.f : base;
+            selo = await F.tramitar(alvo, tipo, Object.assign({ texto: d.texto, senha: d.senha, senhaConfirmada: !!o.extra, anexos, setores: est.setores }, extra));
           } catch (e) { return e.message; }
           return null;
         },
       });
-      if (r && selo) RG.toast(`${o.pronto || 'Trâmite registrado'}. Selo ${Sel.codigo(selo.hash)}.`);
+      if (r && selo) RG.toast(`${o.pronto || 'Trâmite registrado'}${selo.docNumero ? ` com o número ${selo.docNumero}` : ''}. Selo ${Sel.codigo(selo.hash)}.`);
       return !!(r && selo);
     }
 
@@ -345,17 +387,30 @@
       const podePular = !resp && a.permitePular && (a.roteiro || []).length > (f.etapa || 0) + 1;
       const selSetor = h('select', { name: 'setor' }, numerar ? null : h('option', { value: '' }, '(nenhum)'), meusSetores.map((s) => h('option', { value: s.id }, s.nome)));
       selSetor.value = padraoSetor;
-      // número que a comunicação deve receber (informativo: outra pessoa do setor pode enviar antes)
-      const $num = h('div', { class: 'notice info', hidden: !numerar });
+      // Número da comunicação: o próximo do setor, sugerido; quem envia pode pôr um número maior (só para frente).
+      const td = F.tipoDoc(f);
+      const inNum = h('input', { type: 'number', name: 'numeroDoc', inputmode: 'numeric', required: numerar || null, class: 'num-doc', 'aria-label': 'Número da comunicação' });
+      const $sufixo = h('span', { class: 'num-doc-sufixo' });
+      const $numInfo = h('p', { class: 'help' });
+      let sugerido = null;
+      const $num = h('div', { class: 'notice info bloco-numero', hidden: !numerar },
+        h('label', { class: 'field' }, h('span', { class: 'lbl' }, `Número ${td.id === 'ci' ? 'da CI' : 'do ofício'}`),
+          h('span', { class: 'num-doc-linha' }, `${td.rotulo} nº `, inNum, $sufixo)),
+        $numInfo);
       async function mostrarNumero() {
         if (!numerar) return;
         const s = meusSetores.find((x) => x.id === selSetor.value);
-        const td = F.tipoDoc(f);
-        $num.textContent = `Ao enviar, ${td.id === 'ci' ? 'a CI' : 'o ofício'} recebe o próximo número do setor escolhido.`;
+        if (!s) return;
+        $sufixo.textContent = `/${new Date().getFullYear()}${String(s.abrev || '').trim() ? '/' + String(s.abrev).trim() : ''}`;
+        $numInfo.textContent = 'Consultando o próximo número do setor…';
         try {
-          const n = await F.proximoNumeroDoc(s.id, td.id);
-          $num.textContent = `Ao enviar, ${td.id === 'ci' ? 'a CI' : 'o ofício'} recebe o número ${M.numeroDoc({ docNumero: n, docAno: new Date().getFullYear(), docSigla: String(s.abrev || '').trim() })}, o próximo do setor ${s.nome} (se outra pessoa do setor enviar antes, fica com o seguinte).`;
-        } catch (e) { /* mantém o texto genérico */ }
+          sugerido = await F.proximoNumeroDoc(s.id, td.id);
+          inNum.value = sugerido; // sem "min" no campo: a conferência abaixo explica em português por que o menor não vale
+          $numInfo.textContent = `Sugerido: ${sugerido}, o próximo da sequência do setor ${s.nome}. Você pode trocar por um número maior (por exemplo, para continuar a numeração que o setor já usava fora do sistema); a sequência continua a partir dele. Números menores não podem ser usados, e o número não muda depois do envio. Se você deixar o sugerido e outra pessoa do setor enviar antes, a comunicação fica com o seguinte.`;
+        } catch (e) {
+          sugerido = null;
+          $numInfo.textContent = 'Não foi possível consultar o próximo número do setor. Informe o número ou tente de novo.';
+        }
       }
       selSetor.addEventListener('change', mostrarNumero);
 
@@ -395,15 +450,23 @@
           desp ? desp.rodape : null,
           campoArquivo('anexoNovo')],
         aoAbrir: () => { descreverSugestao(); mostrarNumero(); },
-        conferir: (d) => (!sdest.valor().length ? 'Escolha pelo menos um destinatário.'
-          : numerar && !d.setor ? 'Escolha o setor em nome do qual a comunicação é enviada: o número segue a sequência do setor.'
-            : desp ? desp.conferir(d) : null),
+        conferir: (d) => {
+          if (!sdest.valor().length) return 'Escolha pelo menos um destinatário.';
+          if (numerar && !d.setor) return 'Escolha o setor em nome do qual a comunicação é enviada: o número segue a sequência do setor.';
+          if (numerar) {
+            const n = Number(d.numeroDoc);
+            if (!Number.isInteger(n) || n < 1 || n > 999999) return 'Informe o número da comunicação (inteiro, a partir de 1).';
+            if (sugerido != null && n < sugerido) return `O número não pode ser menor que ${sugerido}: os anteriores do setor já foram usados (a sequência só avança).`;
+          }
+          return desp ? desp.conferir(d) : null;
+        },
         extra: async (d, form) => {
           const novos = await anexoDoDialogo(form, 'anexoNovo');
           const nova = resp ? Math.max(0, (f.etapa || 0) - 1) : sug && !sug.sem ? sug.novaEtapa : (f.etapa || 0) + 1 + (pular.checked ? 1 : 0);
           return {
             para: sdest.valor(), copia: scopia.valor(), prazo: d.prazo || null, etapa: nova, deSetor: d.setor || '',
             dadosJSON: dadosParaSelar, anexosNovos: novos, extra: desp ? { despacho: desp.ler(d) } : null,
+            numeroDoc: numerar ? Number(d.numeroDoc) : null, numeroSugerido: sugerido,
           };
         },
       });
@@ -720,7 +783,7 @@
       selTimbrado.addEventListener('change', () => { d.timbradoId = selTimbrado.value; if (selTimbrado.value) RG.storage.setPref('timbrado-escolhido', selTimbrado.value); agendar(); atualizarVerificacao(); });
       const rotNumero = { ci: 'Nº da CI (ex.: 045/2026)', oficio: 'Nº do ofício (ex.: 012/2026)', despacho: 'Nº do despacho (opcional)' }[tipo.id];
       const T = (rotulo, chave, o) => campo(rotulo, liga(h('input', { value: d[chave] || '', maxlength: (o && o.max) || 200, placeholder: (o && o.dica) || null, list: (o && o.lista) || null }), d, chave), (o && o.cls) || 'cel');
-      const numeroAuto = () => campo('Número', h('input', { value: M.numeroDoc(est.f) ? `${tipo.rotulo} nº ${M.numeroDoc(est.f)}` : 'Gerado no envio (sequência do setor)', readonly: true, class: 'valor-fixo', 'aria-readonly': 'true' }), 'wide');
+      const numeroAuto = () => campo('Número', h('input', { value: M.numeroDoc(est.f) ? `${tipo.rotulo} nº ${M.numeroDoc(est.f)}` : 'Gerado no envio (o próximo do setor; pode ser ajustado ao enviar)', readonly: true, class: 'valor-fixo', 'aria-readonly': 'true' }), 'wide');
       por($conteudo,
         h('div', { class: 'doc-barra' }, h('p', { class: 'help' }, 'Redija o documento; o papel timbrado é aplicado ao gerar o PDF e o Word.'), barraDocumento()),
         dlFecho.el, dlVoc.el, dlTrat.el,
@@ -792,6 +855,7 @@
         h('dl', { class: 'campos-doc' },
           h('dt', {}, F.avulsa(f) ? 'Criada por' : 'Aberto por'), h('dd', {}, `${f.criadoPorNome}${f.criadoEm ? ' em ' + UI.dataHora(f.criadoEm) : ''}`),
           h('dt', {}, 'Com'), h('dd', {}, f.status === 'tramitando' ? (F.nomesCom(f, est.setores, est.ugs).join(', ') || '—') : f.status === 'rascunho' ? 'Autor (rascunho)' : '—'),
+          h('dt', {}, 'Recebimento'), h('dd', { class: 'dd-recebimento' }, listaRecebimento()),
           h('dt', {}, 'Em cópia'), h('dd', {}, nomes(f.copiaPara)),
           h('dt', {}, 'Interessados'), h('dd', {}, nomes(f.interessados)),
           h('dt', {}, 'Visto por'), h('dd', {}, visto.join('; ') || '—')));
@@ -872,7 +936,7 @@
             extra && extra.documento ? h('div', { class: 'help' }, `Número dado: ${(M.TIPOS_COM[extra.documento.tipo] || M.TIPOS_COM.ci).rotulo} nº ${M.numeroDoc({ docNumero: extra.documento.numero, docAno: extra.documento.ano, docSigla: extra.documento.sigla })}`) : null,
             extra && extra.despacho ? linhaDespacho(t) : null,
             (t.anexos || []).length ? h('ul', { class: 'lista-simples' }, t.anexos.map((a) => h('li', {}, '📎 ', a.nome))) : null,
-            h('div', { class: 'help' }, 'Selo ', mono(t.hash), t.confirmacao === 'senha' ? ' · senha confirmada' : ''));
+            h('div', { class: 'help' }, 'Selo ', mono(t.hash), t.confirmacao === 'senha' ? ' · senha confirmada' : t.tipo === 'recebimento' ? ' · registrado ao abrir, com o login da sessão' : ''));
         })));
     }
 

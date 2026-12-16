@@ -396,6 +396,8 @@ service cloud.firestore {
 
     // comNum/{setor_tipo_ano}  último número de comunicação (CI ou ofício) do setor no ano. Só avança no mesmo lote
     // do primeiro envio da comunicação que recebe o número (o controle dela passa de docNumero 0 para esse número).
+    // Quem envia pode escolher um número maior que o próximo (para continuar a numeração que o setor já usava);
+    // a sequência continua dali e nunca volta, então nenhum número se repete.
     match /comNum/{chave} {
       function numerou() {
         let antes = get(/databases/$(database)/documents/fluxos/$(novo().fluxoId)).data;
@@ -406,8 +408,9 @@ service cloud.firestore {
       }
 
       allow read: if ativo();
-      allow create: if ativo() && novo().ultimo == 1 && numerou();
-      allow update: if ativo() && novo().ultimo == resource.data.ultimo + 1 && numerou();
+      allow create: if ativo() && novo().ultimo is int && novo().ultimo >= 1 && novo().ultimo <= 999999 && numerou();
+      allow update: if ativo() && novo().ultimo is int && novo().ultimo > resource.data.ultimo && novo().ultimo <= 999999
+        && numerou();
       allow delete: if false;
     }
 
@@ -566,7 +569,8 @@ service cloud.firestore {
           && ativo()
           && novo().atualizadoPor == request.auth.uid && novo().atualizadoEm == request.time
           && novo().atualizadoPorNome == nomeDoAutor()
-          && novo().participou.hasAll(a.participou.concat([request.auth.uid]))
+          && novo().participou.hasAll(a.participou)
+          && (t.tipo == 'recebimento' || request.auth.uid in novo().participou)
           && novo().participou.size() <= 100
           && novo().acesso.size() <= 300
           && novo().naoLidoPor.toSet().difference(novo().acesso.toSet()).size() == 0
@@ -584,6 +588,7 @@ service cloud.firestore {
           : t.tipo == 'cancelamento' ? tCancela(t, a, mudou)
           : t.tipo == 'interessado' ? tInteressado(t, a, mudou)
           : t.tipo == 'prazo' ? tPrazo(t, a, mudou)
+          : t.tipo == 'recebimento' ? tRecebe(t, a, mudou)
           : false;
       }
 
@@ -693,6 +698,16 @@ service cloud.firestore {
           && mudou.hasOnly(chavesComuns().concat(['prazo']));
       }
 
+      // Recebimento: registrado quando o destinatário (a pessoa ou um membro do setor destinatário) abre o processo,
+      // com o login da sessão. Não muda quem está com o processo e só tira o próprio autor dos "não lidos".
+      function tRecebe(t, a, mudou) {
+        return a.status == 'tramitando'
+          && mudou.hasOnly(['seq', 'ultimoHash', 'naoLidoPor', 'atualizadoEm', 'atualizadoPor', 'atualizadoPorNome'])
+          && novo().naoLidoPor.toSet() == a.naoLidoPor.toSet().difference([request.auth.uid].toSet())
+          && t.para.size() == 0 && t.confirmacao == 'sessao'
+          && (request.auth.uid in a.comUids || (t.deSetor in a.comSetores && setorDoUsuario(t.deSetor)));
+      }
+
       match /tramites/{tId} {
         allow read: if participanteF();
 
@@ -702,7 +717,7 @@ service cloud.firestore {
           && carimbado(novo())
           && novo().nome == nomeDoAutor()
           && novo().tipo in ['abertura', 'envio', 'encaminhamento', 'resposta', 'informacao', 'pausa', 'retomada',
-            'arquivamento', 'desarquivamento', 'cancelamento', 'interessado', 'prazo']
+            'arquivamento', 'desarquivamento', 'cancelamento', 'interessado', 'prazo', 'recebimento']
           && (novo().seq == 0 ? novo().tipo == 'abertura' : novo().tipo != 'abertura')
           && novo().hash is string && novo().hash.matches('[0-9a-f]{64}')
           && novo().hashAnterior == (novo().seq == 0 ? '' : get(caminhoF()).data.ultimoHash)
@@ -790,7 +805,7 @@ service cloud.firestore {
           'relatorio_envio_cancelado', 'relatorio_restaurado', 'relatorio_importado', 'relatorio_exportado',
           'fluxo_criado', 'fluxo_descartado', 'fluxo_envio', 'fluxo_encaminhamento', 'fluxo_resposta', 'fluxo_informacao',
           'fluxo_pausa', 'fluxo_retomada', 'fluxo_arquivamento', 'fluxo_desarquivamento', 'fluxo_cancelamento',
-          'fluxo_interessado', 'fluxo_prazo', 'timbrado_salvo']);
+          'fluxo_interessado', 'fluxo_prazo', 'fluxo_recebimento', 'timbrado_salvo']);
       allow update, delete: if false;
     }
   }

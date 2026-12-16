@@ -31,6 +31,7 @@
     cancelamento: 'Trâmite cancelado',
     interessado: 'Interessado adicionado',
     prazo: 'Prazo alterado',
+    recebimento: 'Recebido',
   };
 
   const ACOES = {
@@ -43,7 +44,7 @@
   const LOGS = {
     envio: 'fluxo_envio', encaminhamento: 'fluxo_encaminhamento', resposta: 'fluxo_resposta', informacao: 'fluxo_informacao',
     pausa: 'fluxo_pausa', retomada: 'fluxo_retomada', arquivamento: 'fluxo_arquivamento', desarquivamento: 'fluxo_desarquivamento',
-    cancelamento: 'fluxo_cancelamento', interessado: 'fluxo_interessado', prazo: 'fluxo_prazo',
+    cancelamento: 'fluxo_cancelamento', interessado: 'fluxo_interessado', prazo: 'fluxo_prazo', recebimento: 'fluxo_recebimento',
   };
 
   const uniq = (l) => [...new Set(l)];
@@ -181,7 +182,8 @@
     r.arquivamento = base(com ? null : semPosse);
     r.desarquivamento = !arq ? 'O processo não está arquivado.' : (com || (f.arquivamento && f.arquivamento.uid === uid)) ? null : 'Só quem estava com o processo ou quem o arquivou pode desarquivá-lo.';
     r.cancelamento = !tram ? 'O processo não está em tramitação.' : f.pausado ? 'O processo está pausado.'
-      : !ult || !TIPOS_ENCAM.includes(ult.tipo) ? 'Só o último trâmite pode ser cancelado, e apenas se for um envio, encaminhamento ou resposta.'
+      : ult && ult.tipo === 'recebimento' ? 'O destinatário já registrou o recebimento: o trâmite não pode mais ser cancelado.'
+        : !ult || !TIPOS_ENCAM.includes(ult.tipo) ? 'Só o último trâmite pode ser cancelado, e apenas se for um envio, encaminhamento ou resposta.'
         : ult.uid !== uid ? 'Só quem praticou o último trâmite pode cancelá-lo.' : null;
     r.interessado = base(com ? null : semPosse);
     r.prazo = rasc ? 'O processo ainda é um rascunho.' : arq ? 'O processo está arquivado.' : (com || master) ? null : semPosse;
@@ -190,6 +192,46 @@
   }
 
   const pode = (f, u, tramites, acao) => avaliar(f, u, tramites)[acao] === null;
+
+  // ---------- Recebimento ----------
+
+  const chaveDestino = (d) => `${d.tipo === 'setor' ? 'setor' : 'usuario'}:${d.id}`;
+
+  /**
+   * Recebimento do último envio, encaminhamento ou resposta: { enc, recebidos[{destino, t}], pendentes[destino] },
+   * ou null se não há o que receber (processo fora de tramitação ou último encaminhamento cancelado).
+   * Cada destinatário (pessoa ou setor) registra o recebimento uma vez; o setor, por qualquer um de seus membros.
+   */
+  function situacaoRecebimento(f, tramites) {
+    if (!f || f.status !== 'tramitando') return null;
+    const l = tramites || [];
+    let i = l.length - 1;
+    while (i >= 0 && !TIPOS_ENCAM.includes(l[i].tipo)) i--;
+    if (i < 0) return null;
+    const enc = l[i];
+    const depois = l.slice(i + 1);
+    if (depois.some((t) => t.tipo === 'cancelamento')) return null;
+    const recebidos = [];
+    depois.filter((t) => t.tipo === 'recebimento').forEach((t) => {
+      let ex = {};
+      try { ex = JSON.parse(t.extraJSON || '{}'); } catch (e) { ex = {}; }
+      if (ex.recebe) recebidos.push({ destino: ex.recebe, t });
+    });
+    const feitos = new Set(recebidos.map((r) => chaveDestino(r.destino)));
+    // quem enviou para si mesmo não registra recebimento
+    const pendentes = (enc.para || []).filter((d) => !feitos.has(chaveDestino(d)) && !(d.tipo !== 'setor' && d.id === enc.uid));
+    return { enc, recebidos, pendentes };
+  }
+
+  /** Recebimentos que o usuário registra ao abrir o processo: os destinos dele (ele mesmo ou um setor seu) ainda pendentes. */
+  function recebimentosPendentes(f, tramites, setores, uid) {
+    const s = situacaoRecebimento(f, tramites);
+    if (!s || s.enc.uid === uid) return [];
+    const meus = setoresDoUsuario(setores, uid).map((x) => x.id);
+    return s.pendentes
+      .filter((d) => (d.tipo === 'setor' ? meus.includes(d.id) && (f.comSetores || []).includes(d.id) : d.id === uid && (f.comUids || []).includes(uid)))
+      .map((d) => ({ destino: limpaDestino(d), encSeq: s.enc.seq }));
+  }
 
   // ---------- Pastas (caixa pessoal e caixa de cada setor) ----------
 
@@ -447,6 +489,12 @@
       para: [], copia: [], extra: { de: c.f.prazo || null, para: c.o.prazo || null },
       resumo: `Alterou o prazo do processo ${c.titulo}`,
     }),
+    // não muda quem está com o processo: só registra, na sequência dos trâmites, que o destinatário o recebeu
+    recebimento: (c) => ({
+      campos: {}, para: [], copia: [],
+      extra: { recebe: limpaDestino(c.o.recebe), de: c.o.encSeq },
+      resumo: `Registrou o recebimento ${avulsa(c.f) ? 'da comunicação' : 'do processo'} ${c.titulo}`,
+    }),
   };
 
   /**
@@ -459,7 +507,9 @@
     const { db, usuario, ST, FV, erro, docDados, novoLog, logDoc } = I();
     if (!EFEITOS[tipo]) throw new Error('Ação desconhecida.');
     if (!Sel.disponivel()) throw new Error('Este navegador não oferece a função de hash. Use uma conexão segura (https).');
-    if (!o.senhaConfirmada) {
+    // o recebimento é registrado ao abrir o processo, com o login da sessão (sem pedir a senha)
+    const recebe = tipo === 'recebimento';
+    if (!o.senhaConfirmada && !recebe) {
       if (!o.senha) throw new Error('Informe a sua senha para assinar.');
       await N.confirmarSenha(o.senha);
     }
@@ -472,6 +522,7 @@
     let alvo = null;
     if (tipo === 'cancelamento') {
       try { alvo = docDados(await ref.collection('tramites').doc('t-' + f.seq).get({ source: 'server' })); } catch (e) { throw erro(e); }
+      if (alvo.tipo === 'recebimento') throw new Error('O destinatário já registrou o recebimento: o trâmite não pode mais ser cancelado.');
       if (!TIPOS_ENCAM.includes(alvo.tipo) || alvo.uid !== usuario.uid) throw new Error('Só o autor do último encaminhamento pode cancelá-lo.');
     }
     // Mesma conferência que as regras fazem no servidor (a tela já a fez; aqui é a garantia antes de gravar).
@@ -479,11 +530,16 @@
       ? avaliar(f, usuario, [{ tipo: 'encaminhamento', uid: '-' }]).resposta
       : avaliar(f, usuario, alvo ? [alvo] : [])[tipo];
     if (bloqueio) throw new Error(bloqueio);
+    const d = o.recebe;
+    if (recebe && (f.status !== 'tramitando' || !d || !(d.tipo === 'setor'
+      ? (f.comSetores || []).includes(d.id) && o.deSetor === d.id
+      : d.id === usuario.uid && (f.comUids || []).includes(usuario.uid)))) throw new Error('Não há recebimento a registrar.');
 
     const usaSetores = (o.para || []).concat(o.copia || []).some((d) => d.tipo === 'setor') || tipo === 'interessado';
     const setores = o.setores || (usaSetores || o.deSetor ? await lerSetores() : []);
     const meuSetor = o.deSetor && setoresDoUsuario(setores, usuario.uid).find((s) => s.id === o.deSetor);
-    const cargo = meuSetor ? ((meuSetor.membros || []).find((m) => m.uid === usuario.uid) || {}).cargo || '' : '';
+    const cargo = meuSetor ? ((meuSetor.membros || []).find((m) => m.uid === usuario.uid) || {}).cargo || '' : String(o.cargo || '').slice(0, 120);
+    if (recebe && d.tipo === 'setor' && !meuSetor) throw new Error('Você não é membro do setor destinatário.');
 
     // Comunicação avulsa: o primeiro envio dá o número, na sequência do setor em nome do qual ela é enviada.
     const numerar = tipo === 'envio' && avulsa(f) && !f.docNumero;
@@ -506,14 +562,16 @@
       const t = await montarTramite({
         fluxoId: f.id, seq, tipo, texto: String(o.texto || '').trim(), anexos, extraJSON, cargo,
         deSetor: meuSetor ? meuSetor.id : '', para: ef.para || [], copia: ef.copia || [],
-        hashAnterior: f.ultimoHash, confirmacao: 'senha', dadosJSON: ef.dadosJSON != null ? ef.dadosJSON : null,
+        hashAnterior: f.ultimoHash, confirmacao: recebe ? 'sessao' : 'senha', dadosJSON: ef.dadosJSON != null ? ef.dadosJSON : null,
       });
       const campos = Object.assign({
         seq, ultimoHash: t.hash, atualizadoEm: ST(), atualizadoPor: usuario.uid, atualizadoPorNome: usuario.nome,
-        participou: FV().arrayUnion(usuario.uid),
-        naoLidoPor: semEu(f.naoLidoPor, usuario.uid), // quem age já leu o processo
+        // quem age já leu o processo (no recebimento, só o próprio sai da lista, sem mexer na dos outros)
+        naoLidoPor: recebe ? FV().arrayRemove(usuario.uid) : semEu(f.naoLidoPor, usuario.uid),
       }, ef.campos);
-      if (meuSetor) campos.participouSetores = FV().arrayUnion(meuSetor.id);
+      // receber não é agir: o processo não passa para “Itens enviados” de quem só o recebeu
+      if (!recebe) campos.participou = FV().arrayUnion(usuario.uid);
+      if (meuSetor && !recebe) campos.participouSetores = FV().arrayUnion(meuSetor.id);
       if (doc) Object.assign(campos, { docNumero: doc.numero, docAno: doc.ano, docTipo: doc.tipo, docSetor: doc.setor, docSigla: doc.sigla, docChave: doc.chave });
       w.update(ref, campos);
       w.set(ref.collection('tramites').doc('t-' + seq), paraGravar(t));
@@ -524,7 +582,7 @@
     }
 
     const CONFLITO = 'O processo foi alterado por outra pessoa enquanto você preenchia. A tela foi atualizada; confira e tente novamente.';
-    let t;
+    let t, numeroDado = null;
     try {
       if (numerar) {
         const ano = new Date().getFullYear();
@@ -536,8 +594,14 @@
           const cs = await tx.get(cref);
           const atual = docDados(await tx.get(ref));
           if (!atual || atual.seq !== f.seq || atual.docNumero) throw new Error(CONFLITO);
-          const numero = ((cs.exists && cs.data().ultimo) || 0) + 1;
+          const proximo = ((cs.exists && cs.data().ultimo) || 0) + 1;
+          // número escolhido por quem envia (só para frente: nunca repete nem volta na sequência do setor)
+          const escolhido = o.numeroDoc != null && o.numeroDoc !== o.numeroSugerido ? Number(o.numeroDoc) : null;
+          if (escolhido != null && (!Number.isInteger(escolhido) || escolhido < 1 || escolhido > 999999)) throw new Error('Informe um número inteiro entre 1 e 999999.');
+          if (escolhido != null && escolhido < proximo) throw new Error(`O número ${escolhido} não pode ser usado: o setor já chegou ao ${proximo - 1}. Use ${proximo} ou um número maior.`);
+          const numero = escolhido != null ? escolhido : proximo;
           t = await escrever(tx, { tipo: tipoD, numero, ano, setor: meuSetor.id, sigla, chave });
+          numeroDado = numero;
           tx.set(cref, { ultimo: numero, fluxoId: f.id });
         });
       } else {
@@ -552,7 +616,19 @@
       }
       throw erro(e);
     }
-    return { seq, hash: t.hash };
+    return { seq, hash: t.hash, docNumero: numeroDado };
+  }
+
+  /** Registra o recebimento r = { destino, encSeq } (de recebimentosPendentes), sem pedir a senha. */
+  function receber(fluxo, r, setores) {
+    const { usuario } = I();
+    const p = montarDiretorio(setores, []).get(usuario.uid);
+    const oQue = avulsa(fluxo) ? 'a comunicação' : 'o processo';
+    return tramitar(fluxo, 'recebimento', {
+      senhaConfirmada: true, setores, recebe: r.destino, encSeq: r.encSeq,
+      deSetor: r.destino.tipo === 'setor' ? r.destino.id : '', cargo: p ? p.cargo : '',
+      texto: r.destino.tipo === 'setor' ? `Recebeu ${oQue} em nome do setor ${r.destino.nome}.` : `Recebeu ${oQue}.`,
+    });
   }
 
   /** Próximo número de CI ou ofício do setor no ano corrente (informativo; o número é dado no envio). */
@@ -854,7 +930,7 @@
     setoresDoUsuario, montarDiretorio, destinosPossiveis, expandir, nomesCom,
     sugerirProximo, destinosDaResposta, resolverDestino,
     assinarFluxos, assinarFluxo, assinarTramites, assinarArquivos, assinarVistas, assinarSetores, assinarAssuntos,
-    criarProcesso, salvarConteudo, descartarRascunho, tramitar,
+    criarProcesso, salvarConteudo, descartarRascunho, tramitar, receber, situacaoRecebimento, recebimentosPendentes,
     marcarVisto, marcarLido, marcarLidos, favoritar, arquivarParaMim, arquivarNoSetor,
     anexar, removerAnexo, lerAnexo, verificarSelos,
     salvarSetor, sincronizarSetor, salvarAssunto, instalarAssuntoReinf, instalarAssuntoGeral, instalarAssuntoComunicacoes, garantirAssuntoGeral,

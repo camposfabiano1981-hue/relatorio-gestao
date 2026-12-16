@@ -484,6 +484,16 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   await linhaCarla.waitFor();
   await linhaCarla.locator('a').click();
   await carla.locator('.doc-ci').waitFor();
+  await toast(carla, 'Recebimento registrado na tramitação em nome do setor Contabilidade');
+  f = await aguardarSeq(ID, 4);
+  const t4r = await ler(`/fluxos/${ID}/tramites/t-4`);
+  const ex4 = JSON.parse(t4r.extraJSON);
+  afirmar(t4r.tipo === 'recebimento' && t4r.uid === CARLA.uid && t4r.deSetor === CONT && t4r.cargo === 'Contadora' && t4r.confirmacao === 'sessao' && ex4.recebe.tipo === 'setor' && ex4.recebe.id === CONT && ex4.de === 3
+    && t4r.hashAnterior === (await ler(`/fluxos/${ID}/tramites/t-3`)).hash && f.ultimoHash === t4r.hash && f.emCaixaDe.length === 2 && !f.participou.includes(CARLA.uid),
+  'ao abrir, o membro do setor registra o recebimento em nome do setor: trâmite 4 selado na sequência, sem senha e sem mudar com quem está o processo');
+  await bruno.locator('.dd-recebimento .receb-ok', { hasText: 'Setor Contabilidade: recebido por Carla Contadora' }).waitFor();
+  afirmar((await bruno.locator('.menu-susp-lista button', { hasText: 'Cancelar o último trâmite' }).count()) === 0, 'o remetente vê quem recebeu e quando; depois do recebimento o envio não pode mais ser cancelado');
+  await foto(bruno, '08b-recebimento-visto-pelo-remetente');
   afirmar(!(await fluxo(ID)).naoLidoPor.includes(CARLA.uid) || !!(await esperar(async () => !(await fluxo(ID)).naoLidoPor.includes(CARLA.uid))), 'abrir o processo o marca como lido só para quem abriu');
   afirmar((await fluxo(ID)).naoLidoPor.includes(ANA.uid), 'o aviso de não lido de outro membro do setor continua');
   afirmar((await carla.locator('.barra-processo > button:text-is("Encaminhar")').count()) === 1 && (await barra(carla, 'Enviar').count()) === 0, 'o membro do setor vê as ações de quem está com o processo, e não o “Enviar” do autor');
@@ -505,9 +515,12 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   await d.locator('textarea[name=texto]').fill('Informar na observação a nota fiscal 123, de obra.');
   await assinar(carla, CARLA.senha, 'Assinar e responder');
   await toast(carla, 'Resposta registrada');
-  f = await aguardarSeq(ID, 4);
-  const t4 = await ler(`/fluxos/${ID}/tramites/t-4`);
-  afirmar(f.emCaixaDe.join() === BRUNO.uid && f.comUids.join() === BRUNO.uid && f.comSetores.length === 0 && f.etapa === 0 && f.naoLidoPor.join() === BRUNO.uid && t4.tipo === 'resposta' && t4.deSetor === CONT && t4.cargo === 'Contadora' && f.participouSetores.includes(CONT), 'resposta devolve o processo à caixa do remetente, em nome do setor e com o cargo');
+  // o gerente está com a página do processo aberta: a resposta chega e o recebimento é registrado em nome dele
+  f = await aguardarSeq(ID, 6);
+  const t4 = await ler(`/fluxos/${ID}/tramites/t-5`);
+  afirmar(f.emCaixaDe.join() === BRUNO.uid && f.comUids.join() === BRUNO.uid && f.comSetores.length === 0 && f.etapa === 0 && t4.tipo === 'resposta' && t4.deSetor === CONT && t4.cargo === 'Contadora' && f.participouSetores.includes(CONT), 'resposta devolve o processo à caixa do remetente, em nome do setor e com o cargo (trâmite 5)');
+  const t6r = await ler(`/fluxos/${ID}/tramites/t-6`);
+  afirmar(t6r.tipo === 'recebimento' && t6r.uid === BRUNO.uid && t6r.deSetor === '' && JSON.parse(t6r.extraJSON).recebe.id === BRUNO.uid && !f.naoLidoPor.includes(BRUNO.uid), 'o destinatário pessoal registra o recebimento em nome próprio (trâmite 6)');
   await foto(carla, '09-respondido');
 
   // ===== 5. Gerente: corrige e reencaminha =====
@@ -523,9 +536,9 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   await d.locator('textarea[name=texto]').fill('Corrigido: nota fiscal 123 incluída.');
   await assinar(bruno, BRUNO.senha, 'Assinar e encaminhar');
   await toast(bruno, 'Processo encaminhado');
-  f = await aguardarSeq(ID, 5);
-  const t5 = await ler(`/fluxos/${ID}/tramites/t-5`);
-  afirmar(f.emCaixaDe.join() === ANA.uid && f.comUids.join() === ANA.uid && f.etapa === 1 && t5.tipo === 'encaminhamento' && JSON.parse(t5.dadosJSON).resumo.obs.includes('Nota fiscal 123') && t5.dadosHash === sha(t5.dadosJSON), 'o encaminhamento do autor sela a CI corrigida (trâmite 5)');
+  f = await aguardarSeq(ID, 7);
+  const t5 = await ler(`/fluxos/${ID}/tramites/t-7`);
+  afirmar(f.emCaixaDe.join() === ANA.uid && f.comUids.join() === ANA.uid && f.etapa === 1 && t5.tipo === 'encaminhamento' && JSON.parse(t5.dadosJSON).resumo.obs.includes('Nota fiscal 123') && t5.dadosHash === sha(t5.dadosJSON), 'o encaminhamento do autor sela a CI corrigida (trâmite 7)');
   await bruno.locator('.barra-processo .ajuda-acoes').click();
   await dialogo(bruno).locator('td', { hasText: 'Só quem está com o processo' }).first().waitFor();
   ok('“Por que não vejo uma ação?” explica por que o gerente já não pode encaminhar');
@@ -542,11 +555,14 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   await foto(ana, '12-caixa-pessoal');
   await linhaAna.locator('a').click();
   await ana.locator('.doc-ci').waitFor();
+  // a pausa é pedida logo ao abrir: o recebimento registrado nesse meio-tempo não atrapalha a ação
 
   await barra(ana, 'Pausar').click();
   await dialogo(ana).locator('textarea[name=texto]').fill('Aguardando a nota fiscal 124.');
   await assinar(ana, ANA.senha, 'Assinar e pausar');
   await toast(ana, 'Processo pausado');
+  f = await aguardarSeq(ID, 9);
+  afirmar((await ler(`/fluxos/${ID}/tramites/t-8`)).tipo === 'recebimento' && (await ler(`/fluxos/${ID}/tramites/t-9`)).tipo === 'pausa', 'a contadora registra o recebimento ao abrir (trâmite 8) e a pausa vem em seguida (trâmite 9)');
   await ana.locator('.selo.fx-pausado').waitFor();
   await bruno.locator('.notice.warn', { hasText: 'Processo pausado' }).waitFor();
   ok('o processo pausado aparece para todos e nada tramita enquanto isso');
@@ -588,8 +604,8 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   await assinar(ana, ANA.senha, 'Assinar e registrar');
   await toast(ana, 'Transmissão registrada');
   await ana.locator('.tramite .help', { hasText: 'Recibo 1.2.202611.0000123456' }).waitFor();
-  f = await aguardarSeq(ID, 10);
-  const t9 = await ler(`/fluxos/${ID}/tramites/t-10`);
+  f = await aguardarSeq(ID, 13);
+  const t9 = await ler(`/fluxos/${ID}/tramites/t-13`);
   if (process.env.DEPURAR) console.log(JSON.stringify(t9));
   afirmar(t9.tipo === 'informacao' && JSON.parse(t9.extraJSON).transmissao.eventos.join() === 'R-2010,R-2099' && t9.anexos.length === 1, 'transmissão registrada como trâmite assinado, com o comprovante anexo');
 
@@ -601,17 +617,17 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   await toast(ana, 'Processo arquivado');
   await ana.locator('.selo.fx-arquivado').waitFor();
   await ana.locator('.notice.info', { hasText: 'Arquivado por Ana Contadora' }).waitFor();
-  f = await aguardarSeq(ID, 11);
+  f = await aguardarSeq(ID, 14);
   afirmar(f.status === 'arquivado' && f.arquivamento.motivo.startsWith('Concluído') && f.arquivamento.uid === ANA.uid, 'processo arquivado e finalizado com o motivo');
   await foto(ana, '14-arquivado');
   afirmar((await barra(ana, 'Desarquivar').count()) === 1 && (await barra(ana, 'Encaminhar').count()) === 0, 'arquivado não tramita: só pode ser desarquivado');
 
   // selos e PDF
   await menu(ana, 'Mais', 'Conferir selos');
-  await dialogo(ana).locator('.notice.info', { hasText: 'Cadeia íntegra: 12 trâmite' }).waitFor();
+  await dialogo(ana).locator('.notice.info', { hasText: 'Cadeia íntegra: 15 trâmite' }).waitFor();
   await foto(ana, '15-conferencia-selos');
   await dialogo(ana).locator('button', { hasText: 'Fechar' }).click();
-  ok('cadeia com doze trâmites (abertura, envios, cancelamento, resposta e demais) íntegra');
+  ok('cadeia com quinze trâmites (abertura, envios, cancelamento, recebimentos, resposta e demais) íntegra');
   const pdf = await baixar(ana, async () => { await ana.locator('.barra-processo .menu-susp > button', { hasText: 'Mais' }).click(); await ana.locator('.menu-susp-lista:not([hidden]) button', { hasText: 'Baixar PDF' }).click(); });
   afirmar(pdf.bytes.slice(0, 5).toString() === '%PDF-' && pdf.bytes.length > 5000, 'PDF do processo (CI, anexos e registro de tramitação com os selos) é gerado');
   fs.writeFileSync(path.join(SAIDA, 'fluxos-processo.pdf'), pdf.bytes);
@@ -833,8 +849,8 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   // envio assinado ao contador: o ofício recebe o número do setor
   await barra(bruno, 'Enviar').click();
   d = dialogo(bruno);
-  await d.locator('.notice', { hasText: `recebe o número 001/${ANO}/GAF-S` }).waitFor();
-  afirmar((await d.locator('select[name=setor] option', { hasText: '(nenhum)' }).count()) === 0, 'no envio da comunicação o setor é obrigatório e o diálogo mostra o número que ela vai receber');
+  await d.locator('.bloco-numero p', { hasText: 'Sugerido: 1, o próximo da sequência do setor GAF – Saúde' }).waitFor();
+  afirmar((await d.locator('select[name=setor] option', { hasText: '(nenhum)' }).count()) === 0 && (await d.locator('input[name=numeroDoc]').inputValue()) === '1' && (await d.locator('.num-doc-sufixo').textContent()) === `/${ANO}/GAF-S`, 'no envio da comunicação o setor é obrigatório e o número sugerido (o próximo do setor) vem num campo editável');
   await d.locator('.sel-busca').first().fill('Ana');
   await d.locator('.sug-item', { hasText: 'Ana Contadora' }).first().click();
   await assinar(bruno, BRUNO.senha, 'Assinar e enviar');
@@ -879,12 +895,20 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   await foto(bruno, '22-ci-rascunho');
   await barra(bruno, 'Enviar').click();
   d = dialogo(bruno);
-  await d.locator('.notice', { hasText: `recebe o número 001/${ANO}/GAF-S` }).waitFor();
+  await d.locator('.bloco-numero p', { hasText: 'Sugerido: 1' }).waitFor();
+  afirmar((await d.locator('input[name=numeroDoc]').inputValue()) === '1', 'a CI tem sequência própria no setor: o sugerido é o 1');
   await escolherDestino(bruno, 'Contab', 'Contabilidade');
+  // o setor já usava a numeração de CI fora do sistema: quem envia troca o sugerido por um número maior
+  await d.locator('input[name=numeroDoc]').fill('0');
   await assinar(bruno, BRUNO.senha, 'Assinar e enviar');
-  await toast(bruno, 'Comunicação enviada');
+  await d.locator('.dlg-erro', { hasText: 'Informe o número da comunicação' }).waitFor();
+  await d.locator('input[name=numeroDoc]').fill('15');
+  await foto(bruno, '22b-numero-editavel');
+  await assinar(bruno, BRUNO.senha, 'Assinar e enviar');
+  await toast(bruno, 'Comunicação enviada com o número 15');
   f = await aguardarSeq(ID5, 1);
-  afirmar(f.docNumero === 1 && f.docTipo === 'ci' && (await ler(`/comNum/gafsaude_ci_${ANO}`)).ultimo === 1 && (await ler(`/comNum/gafsaude_oficio_${ANO}`)).ultimo === 1, 'a CI recebe o nº 001 da sequência de CI do setor (o ofício tem a sua)');
+  afirmar(f.docNumero === 15 && f.docTipo === 'ci' && (await ler(`/comNum/gafsaude_ci_${ANO}`)).ultimo === 15 && (await ler(`/comNum/gafsaude_oficio_${ANO}`)).ultimo === 1, 'a CI recebe o número escolhido (015) e a sequência de CI do setor continua dali; a do ofício não muda');
+  await bruno.locator('.num-proc-cab', { hasText: `CI nº 015/${ANO}/GAF-S` }).waitFor();
 
   // o contador abre o ofício: lista com o número, timbrado da UG do remetente e despacho de volta ao remetente
   await ana.goto(BASE + '#/fluxos');
@@ -893,6 +917,7 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   ok('na caixa de entrada a comunicação aparece pelo tipo e número (Ofício 001/AAAA/SIGLA)');
   await ana.goto(BASE + '#/fluxos/' + ID4);
   await ana.locator('.previa-doc .papel .papel-cab-t', { hasText: 'SECRETARIA MUNICIPAL DE TESTE' }).waitFor();
+  await toast(ana, 'Recebimento registrado na tramitação (trâmite 2)');
   afirmar((await ana.locator('.previa-doc .pc-par').count()) === 2 && (await ana.locator('.doc-barra button', { hasText: 'Baixar Word' }).count()) === 1, 'o destinatário vê o documento em papel timbrado e pode baixá-lo');
   await menu(ana, 'Despacho', 'Despachar e devolver ao remetente…');
   d = dialogo(ana);
@@ -905,14 +930,15 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   await foto(ana, '23-despacho-dialogo');
   await assinar(ana, ANA.senha, 'Assinar e responder');
   await toast(ana, 'Resposta registrada');
-  f = await aguardarSeq(ID4, 2);
-  tc = await ler(`/fluxos/${ID4}/tramites/t-2`);
+  f = await aguardarSeq(ID4, 3);
+  afirmar((await ler(`/fluxos/${ID4}/tramites/t-2`)).tipo === 'recebimento', 'a contadora registrou o recebimento do ofício ao abri-lo (trâmite 2)');
+  tc = await ler(`/fluxos/${ID4}/tramites/t-3`);
   let xd = JSON.parse(tc.extraJSON);
   afirmar(tc.tipo === 'resposta' && f.emCaixaDe.join() === BRUNO.uid && xd.despacho.timbradoId === TPADRAO && xd.despacho.assNome === ANA.nome && xd.despacho.processo === `Ofício nº 001/${ANO}/GAF-S` && tc.texto.startsWith('Ciente.'), 'o despacho fica no trâmite selado (texto e dados do documento) e devolve o processo ao remetente');
   await ana.locator('.tramite-doc', { hasText: 'Despacho em papel timbrado' }).waitFor();
   const pdfDesp = await baixar(ana, () => ana.locator('.tramite-doc button', { hasText: 'PDF' }).click());
   const txtDesp = await pdfTexto(pdfDesp.bytes, 'despacho.pdf');
-  afirmar(/^despacho-oficio-001-\d{4}-gaf-s-tramite-2\.pdf$/.test(pdfDesp.nome), 'o despacho é baixado em PDF pela linha do trâmite');
+  afirmar(/^despacho-oficio-001-\d{4}-gaf-s-tramite-3\.pdf$/.test(pdfDesp.nome), 'o despacho é baixado em PDF pela linha do trâmite');
   if (txtDesp) afirmar(txtDesp.includes('DESPACHO') && /Ciente\. Providencie[-\u2011]se a juntada/.test(txtDesp) && txtDesp.includes('Documento selado eletronicamente') && txtDesp.includes('SECRETARIA MUNICIPAL DE TESTE'), 'o PDF do despacho sai em papel timbrado, com o texto (sem quebrar a palavra no hífen) e o selo do trâmite');
   await ana.locator('.tramite-doc button', { hasText: 'Ver' }).click();
   await dialogo(ana).locator('.papel .pc-titulo', { hasText: 'DESPACHO' }).waitFor();
@@ -930,13 +956,15 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
 
   // despacho dentro de um processo comum, sem encaminhar (juntado ao processo)
   await diego.goto(BASE + '#/fluxos/' + ID3);
+  await toast(diego, 'Recebimento registrado na tramitação (trâmite 2)');
   await menu(diego, 'Despacho', 'Juntar despacho ao processo (sem encaminhar)…');
   d = dialogo(diego);
   await d.locator('textarea[name=texto]').fill('Recebido. Encaminhe-se cópia às escolas da rede municipal.');
   await assinar(diego, DIEGO.senha, 'Assinar e registrar');
   await toast(diego, 'Despacho juntado ao processo');
-  f = await aguardarSeq(ID3, 2);
-  tc = await ler(`/fluxos/${ID3}/tramites/t-2`);
+  f = await aguardarSeq(ID3, 3);
+  afirmar((await ler(`/fluxos/${ID3}/tramites/t-2`)).tipo === 'recebimento' && !(await ler(`/fluxos/${ID3}/tramites/t-2`)).deSetor, 'o destinatário pessoal registrou o recebimento ao abrir o processo (trâmite 2)');
+  tc = await ler(`/fluxos/${ID3}/tramites/t-3`);
   xd = JSON.parse(tc.extraJSON);
   afirmar(tc.tipo === 'informacao' && xd.despacho.refRotulo === 'Processo nº' && xd.despacho.processo === `3/${ANO}` && xd.despacho.assCargo === 'Gerente de GAF' && xd.despacho.timbradoId === TPADRAO, 'no processo comum o despacho se refere ao número do processo, com o cargo e o timbrado padrão sugeridos');
   await diego.locator('.tramite-doc', { hasText: 'Despacho em papel timbrado' }).waitFor();

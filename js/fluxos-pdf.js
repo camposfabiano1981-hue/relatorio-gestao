@@ -114,7 +114,7 @@
 
     conteudo.push({ text: 'Registro de tramitação e selos', style: 'sub', pageBreak: 'before' });
     conteudo.push({
-      text: 'Cada trâmite recebe um selo: o SHA-256 de seus dados (processo, número, ação, responsável, instante, destinatários, texto, conteúdo e anexos) somado ao selo do trâmite anterior. Qualquer alteração posterior muda o selo e rompe a cadeia, o que o sistema confere em “Conferir selos”. O selo comprova integridade e ordem, e a identidade de quem confirmou a senha na conta do sistema; não é assinatura digital ICP-Brasil.',
+      text: 'Cada trâmite recebe um selo: o SHA-256 de seus dados (processo, número, ação, responsável, instante, destinatários, texto, conteúdo e anexos) somado ao selo do trâmite anterior. Qualquer alteração posterior muda o selo e rompe a cadeia, o que o sistema confere em “Conferir selos”. O selo comprova integridade e ordem, e a identidade de quem confirmou a senha na conta do sistema (o recebimento é registrado quando o destinatário abre o processo, com o login da sessão); não é assinatura digital ICP-Brasil.',
       fontSize: 8.5, color: '#5d6677', margin: [0, 0, 0, 4],
     });
     conteudo.push(tabela([22, 84, '*', 82],
