@@ -1,6 +1,6 @@
 /*
- * Página do processo (modo online): conteúdo (comunicação interna das retenções, ou texto e campos do
- * assunto), barra de ações no estilo FlowDocs (encaminhar, responder, informar, pausar, arquivar…), roteiro
+ * Página do processo (modo online): conteúdo (comunicação interna das retenções, comunicação em papel timbrado
+ * — CI, ofício ou despacho —, ou texto e campos do assunto), barra de ações no estilo FlowDocs (encaminhar, responder, informar, pausar, arquivar…), roteiro
  * sugerido, participantes, anexos e linha do tempo com o selo de cada trâmite.
  */
 (function (RG) {
@@ -17,8 +17,8 @@
 
   function renderProcesso($app, id) {
     const u = N.usuario();
-    const est = { f: null, tramites: [], arquivos: [], vistas: [], setores: null, ugs: null, assuntos: null };
-    const carregou = { f: false, t: false, a: false, s: false, g: false, as: false };
+    const est = { f: null, tramites: [], arquivos: [], vistas: [], setores: null, ugs: null, assuntos: null, timbrados: null };
+    const carregou = { f: false, t: false, a: false, s: false, g: false, as: false, tb: false };
     let dados = null; // conteúdo em edição
     let tituloEd = ''; // título em edição (assuntos de layout geral)
     let salvoJSON = null; // último conteúdo gravado ou recebido do servidor
@@ -70,12 +70,14 @@
       if (salvando) await salvando;
       if (!est.f || av().editar !== null || !dados) return;
       const json = JSON.stringify(dados);
-      const tituloMudou = est.f.layout === 'geral' && tituloEd.trim() && tituloEd.trim() !== est.f.titulo;
+      // geral: título digitado; comunicação: título montado com o tipo, o número e o assunto do documento
+      const tituloNovo = est.f.layout === 'geral' ? tituloEd : est.f.layout === 'comunicacao' ? M.tituloComunicacao(dados) : null;
+      const tituloMudou = tituloNovo != null && tituloNovo.trim() && tituloNovo.trim() !== est.f.titulo;
       if (json === salvoJSON && !tituloMudou) { estado('Salvo'); return; }
       meus.add(json);
       estado('Salvando…');
       // Se o usuário mexeu durante a gravação, continua “não salvo” até o próximo ciclo.
-      salvando = F.salvarConteudo(est.f, dados, est.f.layout === 'geral' ? tituloEd : null)
+      salvando = F.salvarConteudo(est.f, dados, tituloNovo)
         .then(() => { salvoJSON = json; estado(timer ? 'Alterações não salvas…' : 'Salvo'); }, (e) => { meus.delete(json); estado('Não foi possível salvar: ' + e.message, true); });
       await salvando;
       salvando = null;
@@ -435,7 +437,7 @@
     }
 
     async function acaoPDF() {
-      const ctx = { setores: est.setores, ugs: est.ugs, assunto: assunto() };
+      const ctx = { setores: est.setores, ugs: est.ugs, assunto: assunto(), timbrados: est.timbrados };
       try {
         const temAnexos = est.arquivos.length > 0;
         if (temAnexos) estado('Montando o PDF com os anexos…');
@@ -449,8 +451,47 @@
 
     // --- Conteúdo ---
 
-    let $verif = null;
+    let $verif = null, $previa = null, timerPrevia = null;
+
+    /** Timbrado escolhido no documento (null = sem timbrado ou ainda não encontrado). */
+    const timbradoDe = (d) => (d && d.timbradoId ? (est.timbrados || []).find((t) => t.id === d.timbradoId) || null : null);
+    /** Selo do documento: só aparece se o conteúdo atual é exatamente o que foi selado (envio ou encaminhamento do autor). */
+    function seloDoc() {
+      if (!est.f || est.f.status === 'rascunho') return null;
+      for (let i = est.tramites.length - 1; i >= 0; i--) {
+        const t = est.tramites[i];
+        if (t.dadosJSON != null) return t.dadosJSON === est.f.dadosJSON ? { nome: t.nome, cargo: t.cargo, instante: t.instante, hash: t.hash } : null;
+      }
+      return null;
+    }
+    const ctxDoc = () => ({ processo: F.rotuloNumero(est.f), selo: seloDoc() });
+    const docAtual = () => (av().editar === null && dados ? dados : JSON.parse(est.f.dadosJSON));
+
+    function atualizarPrevia() {
+      clearTimeout(timerPrevia);
+      timerPrevia = setTimeout(() => {
+        if (!$previa || !est.f || fechada) return;
+        const d = docAtual();
+        $previa.innerHTML = '';
+        por($previa, h('h3', { class: 'sub-titulo' }, 'Pré-visualização'),
+          h('p', { class: 'help' }, 'Assim o documento sairá em PDF e em Word; a quebra de páginas é definida na geração do arquivo.'),
+          d.timbradoId && !timbradoDe(d) ? h('div', { class: 'notice warn' }, 'O timbrado escolhido não foi encontrado (pode ter sido removido ou você não tem acesso). Escolha outro.') : null,
+          RG.comunicacao.prever(d, timbradoDe(d), ctxDoc()));
+      }, 200);
+    }
+
+    async function baixarDocumento(fmt, botao) {
+      botao.disabled = true;
+      try {
+        const d = docAtual();
+        const blob = await RG.comunicacao[fmt](d, timbradoDe(d), ctxDoc());
+        RG.download(blob, `${RG.comunicacao.nomeBase(d, { processo: String(F.rotuloNumero(est.f)).replace('/', '-') })}.${fmt}`);
+        RG.toast(fmt === 'pdf' ? 'PDF do documento gerado.' : 'Documento do Word gerado.');
+      } catch (e) { RG.toast('Não foi possível gerar o documento: ' + e.message, 'erro'); } finally { botao.disabled = false; }
+    }
+
     function atualizarVerificacao() {
+      if ($previa) atualizarPrevia();
       if (!$verif || !dados) return;
       const v = layout().validar(dados, nAnexos(), ctxModelo());
       const pct = layout().progresso(dados, nAnexos(), ctxModelo());
@@ -465,11 +506,13 @@
 
     function desenharConteudo() {
       $conteudo.innerHTML = '';
-      $verif = null;
+      $verif = null; $previa = null;
       const ed = av().editar === null;
       const d = ed ? dados : JSON.parse(est.f.dadosJSON);
-      por($conteudo, h('h2', { class: 'card-title' }, est.f.layout === 'retencoes_reinf' ? 'Comunicação interna (CI)' : 'Conteúdo do processo'));
+      const titulos = { retencoes_reinf: 'Comunicação interna (CI)', comunicacao: 'Comunicação em papel timbrado' };
+      por($conteudo, h('h2', { class: 'card-title' }, titulos[est.f.layout] || 'Conteúdo do processo'));
       if (est.f.layout === 'retencoes_reinf') (ed ? formReinf(d) : visaoReinf(d));
+      else if (est.f.layout === 'comunicacao') (ed ? formComunicacao(d) : visaoComunicacao(d));
       else (ed ? formGeral(d) : visaoGeral(d));
     }
 
@@ -523,6 +566,76 @@
         (d.ci.texto || '').split(/\n+/).map((p) => h('p', {}, p)),
         d.resumo && d.resumo.obs ? h('p', {}, h('strong', {}, 'Observações: '), d.resumo.obs) : null,
         h('ul', { class: 'lista-simples' }, m.declaracoes.map((x) => h('li', { class: (d.declaracoes || {})[x.id] ? 'n-ok' : 'n-erro' }, ((d.declaracoes || {})[x.id] ? '✔ ' : '✘ ') + x.texto)))));
+    }
+
+    // --- Comunicação (CI, ofício e despacho) ---
+
+    let dlSeq = 0;
+    const listaSugestoes = (opcoes) => { const id = `sug-${id0()}-${++dlSeq}`; return { id, el: h('datalist', { id }, opcoes.map((o) => h('option', { value: o }))) }; };
+    const id0 = () => String(est.f.id).replace(/\W/g, '');
+
+    function barraDocumento() {
+      const pdf = h('button', { type: 'button', class: 'btn small', onclick: (e) => baixarDocumento('pdf', e.currentTarget) }, 'Baixar PDF');
+      const word = h('button', { type: 'button', class: 'btn small', onclick: (e) => baixarDocumento('docx', e.currentTarget) }, 'Baixar Word (.docx)');
+      return h('div', { class: 'pag-acoes' }, pdf, word);
+    }
+
+    function formComunicacao(d) {
+      const tipo = M.TIPOS_COM[d.tipo] || M.TIPOS_COM.ci;
+      const sug = M.SUGESTOES_COM;
+      const dlFecho = listaSugestoes(sug.fecho), dlVoc = listaSugestoes(sug.vocativo), dlTrat = listaSugestoes(sug.tratamento);
+      const selTipo = h('select', { 'aria-label': 'Tipo de comunicação' }, Object.values(M.TIPOS_COM).map((x) => h('option', { value: x.id, selected: x.id === d.tipo || null }, x.nome)));
+      selTipo.addEventListener('change', () => {
+        const antigo = d.tipo;
+        d.tipo = selTipo.value;
+        if (d.tipo === 'despacho' && d.fecho === 'Atenciosamente,') d.fecho = '';
+        if (antigo === 'despacho' && d.tipo !== 'despacho' && !d.fecho) d.fecho = 'Atenciosamente,';
+        if (d.tipo === 'ci' && !String(d.de || '').trim()) {
+          // sugestão para o campo “De”: o setor de quem redige e o nome
+          const meu = F.setoresDoUsuario(est.setores || [], u.uid)[0];
+          d.de = [meu ? meu.nome : '', d.assNome].filter(Boolean).join(' – ');
+        }
+        agendar();
+        desenharConteudo();
+      });
+      const lista = est.timbrados || [];
+      const selTimbrado = h('select', { 'aria-label': 'Papel timbrado' }, h('option', { value: '' }, '(sem timbrado)'),
+        lista.filter((t) => t.ativo !== false || t.id === d.timbradoId).map((t) => h('option', { value: t.id, selected: t.id === d.timbradoId || null }, `${t.padrao ? '★ ' : ''}${t.nome}${t.ugNome ? ' – ' + t.ugNome : ''}${t.ativo === false ? ' (inativo)' : ''}`)));
+      selTimbrado.addEventListener('change', () => { d.timbradoId = selTimbrado.value; if (selTimbrado.value) RG.storage.setPref('timbrado-escolhido', selTimbrado.value); agendar(); atualizarVerificacao(); });
+      const rotNumero = { ci: 'Nº da CI (ex.: 045/2026)', oficio: 'Nº do ofício (ex.: 012/2026)', despacho: 'Nº do despacho (opcional)' }[tipo.id];
+      const T = (rotulo, chave, o) => campo(rotulo, liga(h('input', { value: d[chave] || '', maxlength: (o && o.max) || 200, placeholder: (o && o.dica) || null, list: (o && o.lista) || null }), d, chave), (o && o.cls) || 'cel');
+      por($conteudo,
+        h('div', { class: 'doc-barra' }, h('p', { class: 'help' }, 'Redija o documento; o papel timbrado é aplicado ao gerar o PDF e o Word.'), barraDocumento()),
+        dlFecho.el, dlVoc.el, dlTrat.el,
+        h('div', { class: 'grid' },
+          campo('Tipo', selTipo, 'wide'),
+          T(rotNumero, 'numero', { max: 40, cls: 'wide' }),
+          campo('Data do documento', liga(h('input', { type: 'date', value: d.data || '' }), d, 'data'), 'cel'),
+          tipo.id !== 'ci' ? T('Local', 'local', { max: 80, dica: 'Corumbá/MS' }) : null),
+        tipo.id === 'ci' ? h('div', { class: 'grid' }, T('De (quem emite)', 'de', { cls: 'wide', dica: 'Ex.: Setor de Contabilidade – Nome' }), T('Para (destinatário)', 'para', { cls: 'wide', dica: 'Ex.: Gerência de Administração e Finanças – Nome' })) : null,
+        tipo.id === 'oficio' ? h('div', { class: 'grid' },
+          T('Tratamento', 'tratamento', { lista: dlTrat.id, dica: 'Ex.: A Sua Excelência o Senhor' }), T('Nome do destinatário', 'destNome'),
+          T('Cargo', 'destCargo'), T('Órgão', 'destOrgao'), T('Endereço (opcional)', 'destEndereco', { cls: 'wide' }),
+          T('Vocativo', 'vocativo', { lista: dlVoc.id, dica: 'Ex.: Senhor Secretário,' }), T('Referência (opcional)', 'referencia', { dica: 'Ex.: Ofício nº 10/2026 da origem' })) : null,
+        tipo.id === 'despacho' ? h('div', { class: 'grid' }, T('Processo nº a que se refere', 'processo', { dica: 'Ex.: 2026-12 ou o nº do processo administrativo' }), T('Interessado (opcional)', 'interessado')) : null,
+        T('Assunto', 'assunto', { cls: 'full' }),
+        campo('Texto (separe os parágrafos com uma linha em branco)', liga(h('textarea', { rows: 10, value: d.texto || '', maxlength: 20000, placeholder: tipo.id === 'despacho' ? 'Ex.: Encaminhe-se ao Setor de Contabilidade para os registros cabíveis.' : 'Parágrafo de abertura: finalidade. Desenvolvimento: informações e fundamentos. Encerramento: providências esperadas.' }), d, 'texto')),
+        T('Fecho', 'fecho', { cls: 'full', lista: dlFecho.id, max: 80, dica: 'Atenciosamente, (mesma hierarquia ou inferior) · Respeitosamente, (autoridade superior)' }),
+        h('div', { class: 'lbl' }, 'Assinatura'),
+        h('div', { class: 'grid' }, T('Nome', 'assNome'), T('Cargo', 'assCargo'), T('Portaria, CRC ou matrícula (opcional)', 'assComplemento', { cls: 'wide' })),
+        h('div', { class: 'lbl' }, 'Papel timbrado'),
+        campo('Timbrado deste documento', selTimbrado),
+        h('p', { class: 'help' }, lista.length ? '' : (est.tbErro ? 'Não foi possível ler os timbrados (as regras do Firestore precisam ser republicadas). ' : 'Nenhum timbrado cadastrado ainda. '),
+          'Cadastre ou ajuste os timbrados da Prefeitura e da sua UG em ', h('a', { href: '#/timbrados' }, 'Timbrados'), '.'),
+        ($verif = h('div', { class: 'verificacao' })), ($previa = h('div', { class: 'previa-doc' })));
+      atualizarVerificacao();
+    }
+
+    function visaoComunicacao(d) {
+      por($conteudo,
+        h('div', { class: 'doc-barra' }, h('p', { class: 'help' }, `${(M.TIPOS_COM[d.tipo] || M.TIPOS_COM.ci).nome}${d.numero ? ' nº ' + d.numero : ''}`), barraDocumento()),
+        ($previa = h('div', { class: 'previa-doc' })));
+      atualizarPrevia();
     }
 
     // --- Roteiro ---
@@ -655,6 +768,8 @@
       F.assinarSetores((l) => { est.setores = l; carregou.s = true; atualizar(); }, falha),
       N.assinarUGs((l) => { est.ugs = l; carregou.g = true; atualizar(); }, falha),
       F.assinarAssuntos((l) => { est.assuntos = l; carregou.as = true; atualizar(); }, falha),
+      // o timbrado só é usado nas comunicações: se a leitura falhar, as demais telas continuam funcionando
+      RG.timbrado.assinar((l) => { est.timbrados = l; carregou.tb = true; atualizar(); if ($previa) atualizarPrevia(); }, () => { est.timbrados = []; est.tbErro = true; carregou.tb = true; atualizar(); }),
     ];
     const aoOcultar = () => { if (document.hidden) salvarAgora(); };
     document.addEventListener('visibilitychange', aoOcultar);

@@ -215,6 +215,7 @@
       ['relatorios', '#/', 'Relatórios'],
       ['acompanhamento', '#/acompanhamento', 'Acompanhamento'],
       ['fluxos', '#/fluxos', 'Fluxos'],
+      ['timbrados', '#/timbrados', 'Timbrados'],
     ].concat(master ? [['ugs', '#/ugs', 'UGs'], ['usuarios', '#/usuarios', 'Usuários'], ['setores', '#/setores', 'Setores'], ['assuntos', '#/assuntos', 'Assuntos'], ['logs', '#/logs', 'Log de auditoria']] : []);
     return h('header', { class: 'topbar' },
       marca(master ? 'Perfil: contador (master)' : 'Perfil: gerente de GAF'),

@@ -1,6 +1,7 @@
 /*
- * PDF do processo: o conteúdo (comunicação interna das retenções, ou texto e campos do assunto), o índice de
- * anexos e o registro de tramitação com os selos SHA-256 completos (pdfmake). Em seguida, os documentos anexos
+ * PDF do processo: o conteúdo (comunicação interna das retenções, texto e campos do assunto, ou a comunicação
+ * em papel timbrado, que abre o PDF), o índice de anexos e o registro de tramitação com os selos SHA-256
+ * completos (pdfmake). Em seguida, os documentos anexos
  * são incorporados ao PDF (pdf-lib, de vendor/), cada página com um carimbo: nome, SHA-256 do arquivo e o selo do
  * trâmite que o selou; todas as folhas recebem a numeração "Fls. n/N". Anexos que não são PDF nem imagem entram
  * como folha de identificação (nome, tamanho e hash), pois não podem ser convertidos.
@@ -58,6 +59,17 @@
     return conteudo;
   }
 
+  /** Comunicação (CI, ofício ou despacho): nas folhas do próprio PDF, em papel timbrado, ou, sem pdf-lib, só o texto. */
+  function conteudoComunicacao(f, dados, selado, ctx) {
+    const t = M.TIPOS_COM[dados.tipo] || M.TIPOS_COM.ci;
+    const rotulo = `${t.nome}${dados.numero ? ' nº ' + dados.numero : ''}`;
+    if (ctx.documentoEmFolhas) {
+      return [{ text: [{ text: 'Documento: ', bold: true }, `${rotulo} – ${dados.assunto || ''}. O documento, em papel timbrado, está nas primeiras folhas deste PDF.`], fontSize: 9.5, margin: [0, 4, 0, 8] }];
+    }
+    const selo = selado ? { nome: selado.nome, cargo: selado.cargo, instante: selado.instante, hash: selado.hash } : null;
+    return [{ text: rotulo, style: 'sub' }].concat(RG.comunicacao.definicaoPDF(dados, null, { processo: RG.fluxos.rotuloNumero(f), selo }).content);
+  }
+
   /** Conteúdo de um processo geral: texto livre e campos do assunto. */
   function conteudoGeral(f, dados, assunto) {
     const campos = ((assunto && assunto.campos) || []).map((c) => [celula(c.rotulo, { bold: true }), celula(String((dados.campos || {})[c.id] || '—'))]);
@@ -82,6 +94,7 @@
       quadro([['Título', f.titulo], ['Assunto', f.assuntoNome || ''], ['Aberto por', `${f.criadoPorNome}${f.criadoEm ? ' em ' + dh(f.criadoEm) : ''}`], ['Situação', sit]]),
     ];
     if (f.layout === 'retencoes_reinf') conteudo.push(...conteudoReinf(f, dados, selado, destino));
+    else if (f.layout === 'comunicacao') conteudo.push(...conteudoComunicacao(f, dados, selado, ctx));
     else conteudo.push(...conteudoGeral(f, dados, ctx.assunto));
 
     conteudo.push({ text: 'Anexos', style: 'sub' });
@@ -237,11 +250,29 @@
   async function gerarCompleto(f, tramites, arquivos, ctx, aoProgresso) {
     ctx = Object.assign({}, ctx);
     const lista = ordenarAnexos(arquivos);
-    if (!lista.length || !window.PDFLib) return gerar(f, tramites, arquivos, ctx);
+    // a comunicação em papel timbrado é montada à parte (pdfmake) e entra nas primeiras folhas do PDF
+    const comDoc = f.layout === 'comunicacao' && !!window.PDFLib && !!RG.comunicacao;
+    if (!window.PDFLib || (!lista.length && !comDoc)) return gerar(f, tramites, arquivos, ctx);
     const { PDFDocument, StandardFonts } = window.PDFLib;
     ctx.incorporar = true;
+    ctx.documentoEmFolhas = comDoc;
     const base = await gerar(f, tramites, arquivos, ctx);
     const doc = await PDFDocument.load(await base.arrayBuffer());
+    let nDoc = 0;
+    if (comDoc) {
+      if (aoProgresso) aoProgresso('Montando o documento em papel timbrado…');
+      const envios = tramites.filter((t) => t.dadosJSON != null);
+      const selado = envios.length ? envios[envios.length - 1] : null;
+      const dados = JSON.parse((selado && selado.dadosJSON) || f.dadosJSON);
+      const timbrado = dados.timbradoId ? (ctx.timbrados || []).find((x) => x.id === dados.timbradoId) || null : null;
+      const docPdf = await RG.comunicacao.pdf(dados, timbrado, {
+        processo: RG.fluxos.rotuloNumero(f), selo: selado ? { nome: selado.nome, cargo: selado.cargo, instante: selado.instante, hash: selado.hash } : null,
+      });
+      const origem = await PDFDocument.load(await docPdf.arrayBuffer());
+      const paginas = await doc.copyPages(origem, origem.getPageIndices());
+      paginas.forEach((pg, i) => doc.insertPage(i, pg));
+      nDoc = paginas.length;
+    }
     const c = { fonte: await doc.embedFont(StandardFonts.Helvetica), negrito: await doc.embedFont(StandardFonts.HelveticaBold), f, tramites };
     const problemas = [];
     for (let i = 0; i < lista.length; i++) {
@@ -268,7 +299,8 @@
     doc.getPages().forEach((page, k) => {
       const txt = `Fls. ${k + 1}/${n}`;
       const w = c.negrito.widthOfTextAtSize(txt, 8);
-      page.drawText(txt, { x: page.getWidth() - 28 - w, y: 8, size: 8, font: c.negrito, color: AZUL() });
+      // nas folhas do documento timbrado o rodapé é ilustrado: a numeração vai no canto superior direito
+      page.drawText(txt, { x: page.getWidth() - 28 - w, y: k < nDoc ? page.getHeight() - 20 : 8, size: 8, font: c.negrito, color: AZUL() });
     });
     doc.setTitle(seguro(`Processo ${RG.fluxos.rotuloNumero(f)} - ${f.titulo}`));
     const saida = await doc.save();

@@ -36,6 +36,7 @@ const setor = (nome, membros) => ({
 const ASSUNTOS = {
   geral: { nome: 'Solicitação geral', tipo: 'Administrativo', layout: 'geral', ativo: true, roteiro: [], campos: [], exigeAnexo: false, permitePular: false },
   retencoes: { nome: 'Retenções do mês – EFD-Reinf', tipo: 'Contabilidade', layout: 'retencoes_reinf', ativo: true, roteiro: [], campos: [], exigeAnexo: true, permitePular: false },
+  comunicacoes: { nome: 'Comunicações (CI, ofício e despacho)', tipo: 'Comunicação', layout: 'comunicacao', ativo: true, roteiro: [], campos: [], exigeAnexo: false, permitePular: true },
   inativo: { nome: 'Assunto encerrado', tipo: 'Administrativo', layout: 'geral', ativo: false, roteiro: [], campos: [], exigeAnexo: false, permitePular: false },
 };
 
@@ -620,4 +621,60 @@ test('log: o gerente registra as ações de fluxo; tipos desconhecidos só o con
   }
   await assertFails(log(GER, 'setor_alterado'));
   await assertSucceeds(log(MASTER, 'setor_alterado'));
+});
+
+// ---------- Comunicações e timbrados ----------
+
+test('comunicações: qualquer usuário ativo abre o processo com o assunto de layout "comunicacao"', async () => {
+  await assertSucceeds(abrir(db(GER), GER, { assunto: 'comunicacoes' }));
+  await assertSucceeds(abrir(db(OUTRO), OUTRO, { assunto: 'comunicacoes' }));
+  await assertFails(abrir(db(GER2), GER2, { assunto: 'comunicacoes', fluxo: { layout: 'geral' } })); // layout diferente do assunto
+  const a = ASSUNTOS.comunicacoes;
+  await assertSucceeds(db(MASTER).doc('assuntos/com2').set(a));
+  await assertFails(db(GER).doc('assuntos/com3').set(a));
+});
+
+const IMG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+const timbrado = (u, o = {}) => Object.assign({
+  nome: 'Timbrado de teste', ugId: '', padrao: false, ativo: true,
+  cabImg: IMG, cabAlt: 56, cabLinhas: ['SECRETARIA MUNICIPAL DE TESTE', 'Setor de Teste'],
+  rodImg: IMG, rodOpac: 0.2, rodNome: 'Setor de Teste', rodLinhas: ['Rua Exemplo, 1 – Centro'], paginar: true, corA: '#1A3A5C', corB: '#1F5C9E',
+  atualizadoPor: u.uid, atualizadoEm: ST(),
+}, o);
+
+test('timbrados: todo usuário ativo lê; o contador grava qualquer um e marca o padrão', async () => {
+  await assertSucceeds(db(MASTER).doc('timbrados/padrao').set(timbrado(MASTER, { padrao: true, nome: 'Padrão da Prefeitura' })));
+  await assertSucceeds(db(GER).doc('timbrados/padrao').get());
+  await assertSucceeds(db(OUTRO).doc('timbrados/padrao').get());
+  await assertFails(db(null).doc('timbrados/padrao').get());
+  await assertSucceeds(db(MASTER).doc('timbrados/ugb').set(timbrado(MASTER, { ugId: 'ugB' })));
+  await assertSucceeds(db(MASTER).doc('timbrados/padrao').update({ ativo: false, atualizadoPor: MASTER.uid, atualizadoEm: ST() }));
+});
+
+test('timbrados: o gerente grava só os da sua UG, nunca o padrão, e não muda a UG nem exclui', async () => {
+  await assertSucceeds(db(GER).doc('timbrados/a1').set(timbrado(GER, { ugId: 'ugA', nome: 'Timbrado da UG A' })));
+  await assertFails(db(GER).doc('timbrados/b1').set(timbrado(GER, { ugId: 'ugB' }))); // UG de outro gerente
+  await assertFails(db(GER).doc('timbrados/g1').set(timbrado(GER, { ugId: '' }))); // geral: só o contador
+  await assertFails(db(GER).doc('timbrados/p1').set(timbrado(GER, { ugId: 'ugA', padrao: true })));
+  await assertSucceeds(db(GER).doc('timbrados/a1').update({ rodNome: 'Outro setor', atualizadoPor: GER.uid, atualizadoEm: ST() }));
+  await assertFails(db(GER).doc('timbrados/a1').update({ ugId: 'ugB', atualizadoPor: GER.uid, atualizadoEm: ST() }));
+  await assertFails(db(GER2).doc('timbrados/a1').update({ rodNome: 'Invasor', atualizadoPor: GER2.uid, atualizadoEm: ST() }));
+  await assertFails(db(GER).doc('timbrados/a1').delete());
+  await assertFails(db(MASTER).doc('timbrados/a1').delete());
+});
+
+test('timbrados: imagem inválida ou grande demais, linhas demais e autoria falsa são recusadas', async () => {
+  const d = db(MASTER);
+  await assertFails(d.doc('timbrados/x1').set(timbrado(MASTER, { cabImg: 'http://exemplo.com/logo.png' })));
+  await assertFails(d.doc('timbrados/x2').set(timbrado(MASTER, { rodImg: 'data:text/html;base64,PGgxPg==' })));
+  await assertFails(d.doc('timbrados/x3').set(timbrado(MASTER, { cabImg: 'data:image/png;base64,' + 'A'.repeat(600000) })));
+  await assertFails(d.doc('timbrados/x4').set(timbrado(MASTER, { cabLinhas: Array(9).fill('linha') })));
+  await assertFails(d.doc('timbrados/x5').set(timbrado(MASTER, { nome: '' })));
+  await assertFails(d.doc('timbrados/x6').set(timbrado(MASTER, { atualizadoPor: 'master2' })));
+  await assertFails(d.doc('timbrados/x7').set(timbrado(MASTER, { atualizadoEm: TS.fromDate(new Date(2020, 0, 1)) })));
+  await assertSucceeds(d.doc('timbrados/ok').set(timbrado(MASTER, { cabImg: '', rodImg: '' }))); // sem imagens é válido
+});
+
+test('log: o gerente registra o timbrado salvo', async () => {
+  await assertSucceeds(db(GER).collection('logs').doc().set({ tipo: 'timbrado_salvo', texto: 'x', uid: GER.uid, nome: GER.nome, perfil: 'gerente', em: ST() }));
 });

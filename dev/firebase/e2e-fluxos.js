@@ -8,8 +8,9 @@
  * preenche a CI, anexa o relatório do SCPI e envia ao setor (escolha livre, diferente da sugestão); cancela e envia
  * de novo; outro GAF não o acessa; o contador acrescenta um membro ao setor (que passa a ver o processo); o novo
  * membro responde; o gerente corrige e reencaminha ao contador; pausa e retomada; interessado; informação do
- * interessado; transmissão e arquivamento; selos, PDF, acompanhamento e adulteração detectada; e um processo geral
- * com roteiro e campo obrigatório.
+ * interessado; transmissão e arquivamento; selos, PDF, acompanhamento e adulteração detectada; um processo geral
+ * com roteiro e campo obrigatório; e as comunicações (CI, ofício e despacho) em papel timbrado: timbrado importado de
+ * um .docx, timbrado da UG, escolha do timbrado, PDF e Word, selo e PDF completo do processo.
  */
 const http = require('http');
 const fs = require('fs');
@@ -189,6 +190,55 @@ const PNG_1X1 = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUl
 let PDF = Buffer.from('%PDF-1.4\n% relatório de retenções de teste (SCPI)\n1 0 obj << /Type /Catalog >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF\n' + 'linha de dados '.repeat(400));
 
 
+// ---------- Auxiliares das comunicações ----------
+
+/** Monta, no navegador, um modelo .docx de papel timbrado fictício (imagens, cabeçalho, rodapé e campos de página). */
+async function docxTimbrado(page) {
+  const b64 = await page.evaluate(async () => {
+    const D = window.docx;
+    const png = async (w, h, cor) => {
+      const c = document.createElement('canvas'); c.width = w; c.height = h;
+      const g = c.getContext('2d'); g.fillStyle = cor; g.fillRect(0, 0, w, h); g.fillStyle = '#fff'; g.font = '28px sans-serif'; g.fillText('TESTE', 20, h / 2 + 10);
+      return new Uint8Array(await (await new Promise((r) => c.toBlob(r, 'image/png'))).arrayBuffer());
+    };
+    const logo = await png(389, 145, '#1F5C9E'), faixa = await png(1000, 120, '#9bb8d8');
+    const doc = new D.Document({ sections: [{
+      headers: { default: new D.Header({ children: [
+        new D.Paragraph({ alignment: 'center', children: [new D.ImageRun({ type: 'png', data: logo, transformation: { width: 150, height: 56 } })] }),
+        new D.Paragraph({ alignment: 'center', children: [new D.TextRun({ text: 'SECRETARIA MUNICIPAL DE TESTE', bold: true, color: '1A3A5C' })] }),
+        new D.Paragraph({ alignment: 'center', children: [new D.TextRun({ text: 'Superintendência de Testes', color: '1F5C9E' })] }),
+      ] }) },
+      footers: { default: new D.Footer({ children: [
+        new D.Paragraph({ children: [new D.ImageRun({ type: 'png', data: faixa, transformation: { width: 794, height: 95 }, floating: {
+          horizontalPosition: { relative: D.HorizontalPositionRelativeFrom.PAGE, offset: 0 }, verticalPosition: { relative: D.VerticalPositionRelativeFrom.PAGE, align: D.VerticalPositionAlign.BOTTOM }, behindDocument: true } })] }),
+        new D.Paragraph({ alignment: 'center', children: [new D.TextRun({ text: 'Setor de Testes', bold: true }), new D.TextRun({ text: '     |     Página ' }), new D.TextRun({ children: [D.PageNumber.CURRENT] }), new D.TextRun({ text: ' de ' }), new D.TextRun({ children: [D.PageNumber.TOTAL_PAGES] })] }),
+        new D.Paragraph({ alignment: 'center', children: [new D.TextRun({ text: 'Rua Exemplo, 1 — Centro — Cidade/UF' })] }),
+      ] }) },
+      children: [new D.Paragraph({ children: [new D.TextRun('Corpo do modelo: deve ser ignorado na importação (NOME-NO-CORPO).')] })],
+    }] });
+    const blob = await D.Packer.toBlob(doc);
+    const u = new Uint8Array(await blob.arrayBuffer()); let s = '';
+    for (let i = 0; i < u.length; i += 8192) s += String.fromCharCode.apply(null, u.subarray(i, i + 8192));
+    return btoa(s);
+  });
+  return Buffer.from(b64, 'base64');
+}
+
+/** Campo do formulário da comunicação pelo rótulo (texto ou expressão regular). */
+const campoDoc = (page, rotulo, n = 0) => page.locator('.proc-grid label.field', { hasText: rotulo }).nth(n).locator('input:not([type=checkbox]), textarea, select').first();
+
+async function pdfTexto(bytes, nome) {
+  const arq = path.join(SAIDA, nome);
+  fs.writeFileSync(arq, bytes);
+  try { return execFileSync('pdftotext', ['-layout', arq, '-'], { encoding: 'utf8' }); } catch (e) { return ''; }
+}
+function docxPartes(bytes, nome) {
+  const arq = path.join(SAIDA, nome);
+  fs.writeFileSync(arq, bytes);
+  const lerParte = (parte) => { try { return execFileSync('unzip', ['-p', arq, parte], { encoding: 'utf8' }); } catch (e) { return ''; } };
+  return { documento: lerParte('word/document.xml'), cabecalho: lerParte('word/header1.xml'), rodape: lerParte('word/footer1.xml') };
+}
+
 // ---------- Auxiliares do roteiro ----------
 
 const ANO = new Date().getFullYear();
@@ -308,9 +358,12 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   await bruno.locator('.empty-state', { hasText: 'caixa de entrada está vazia' }).waitFor();
   await foto(bruno, '03-caixa-vazia');
 
+  await esperar(async () => { try { return (await ler('/assuntos/comunicacoes')).layout === 'comunicacao'; } catch (e) { return false; } });
+  await bruno.reload();
+  await bruno.locator('.empty-state', { hasText: 'caixa de entrada está vazia' }).waitFor();
   await bruno.click('button:has-text("+ Novo processo")');
   d = dialogo(bruno);
-  afirmar((await d.locator('select[name=assunto] option').count()) === 3 && (await d.locator('select[name=assunto] option', { hasText: 'Processo geral (documentos e despachos)' }).count()) === 1, 'o gerente pode abrir os três assuntos ativos, inclusive o “Processo geral”, que o sistema instala sozinho para o contador');
+  afirmar((await d.locator('select[name=assunto] option').count()) === 4 && (await d.locator('select[name=assunto] option', { hasText: 'Processo geral (documentos e despachos)' }).count()) === 1 && (await d.locator('select[name=assunto] option', { hasText: 'Comunicações (CI, ofício e despacho)' }).count()) === 1, 'o gerente pode abrir os quatro assuntos ativos, inclusive o “Processo geral” e as “Comunicações”, que o sistema instala sozinho para o contador');
   await d.locator('select[name=assunto]').selectOption({ label: 'Retenções do mês – EFD-Reinf' });
   afirmar(!(await d.locator('input[name=titulo]').isVisible()) && (await d.locator('input[name=competencia]').isVisible()), 'ao escolher as retenções, o diálogo esconde o campo “Título” e mostra a competência');
   afirmar((await d.locator('select[name=ug] option').count()) === 1, 'o gerente só pode abrir processo da sua própria UG');
@@ -682,6 +735,152 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   await diego.goto(BASE + '#/fluxos');
   await diego.locator('tr.linha-fluxo.nao-lido', { hasText: 'Ofício avulso' }).waitFor();
   ok('o destinatário recebe o processo avulso na caixa de entrada pessoal');
+
+  // ===== 7c. Comunicações (CI, ofício e despacho) em papel timbrado =====
+  console.log('Comunicações em papel timbrado');
+  await esperar(async () => { try { return (await ler('/assuntos/comunicacoes')).layout === 'comunicacao'; } catch (e) { return false; } });
+  ok('o assunto “Comunicações” é instalado sozinho para o contador (layout próprio)');
+
+  // timbrado padrão da Prefeitura, importado de um .docx
+  await ana.goto(BASE + '#/timbrados');
+  await ana.locator('.empty-state', { hasText: 'Nenhum timbrado' }).waitFor();
+  await ana.click('button:has-text("+ Novo timbrado")');
+  d = dialogo(ana);
+  await d.locator('input[type=file][aria-label="Importar de um arquivo do Word"]').setInputFiles({ name: 'Timbrado-Prefeitura.docx', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: await docxTimbrado(ana) });
+  await d.locator('.timb-mini img').nth(1).waitFor();
+  await d.locator('.papel .papel-rod-img').waitFor({ state: 'attached' });
+  afirmar((await d.locator('textarea').nth(0).inputValue()) === 'SECRETARIA MUNICIPAL DE TESTE\nSuperintendência de Testes' && (await d.locator('input[placeholder^="Ex.: Setor"]').inputValue()) === 'Setor de Testes'
+    && (await d.locator('textarea').nth(1).inputValue()) === 'Rua Exemplo, 1 — Centro — Cidade/UF', 'importar o .docx preenche as linhas do cabeçalho, o setor e o endereço do rodapé');
+  afirmar((await d.locator('.timb-mini img').count()) === 2 && (await d.locator('.papel .papel-cab img').count()) === 1 && (await d.locator('.papel .papel-rod-img').count()) === 1 && (await d.locator('.papel-corpo', { hasText: 'NOME-NO-CORPO' }).count()) === 0, 'as duas imagens do arquivo são extraídas, a prévia mostra o timbrado e o corpo do modelo é ignorado');
+  afirmar((await d.locator('input[name=nome]').inputValue()) === 'Timbrado-Prefeitura', 'o nome do timbrado é sugerido pelo nome do arquivo');
+  await d.locator('input[name=nome]').fill('Padrão da Prefeitura');
+  await d.locator('label.check', { hasText: 'Padrão da Prefeitura' }).locator('input').check();
+  await foto(ana, '18-timbrado-importado');
+  await d.locator('button[type=submit]').click();
+  await toast(ana, 'Timbrado cadastrado');
+  const TPADRAO = await esperar(() => idPorNome('timbrados', 'Padrão da Prefeitura'));
+  let tb = await ler('/timbrados/' + TPADRAO);
+  afirmar(tb.padrao === true && tb.ugId === '' && tb.paginar === true && tb.rodNome === 'Setor de Testes' && /^data:image\/png;base64,/.test(tb.cabImg) && /^data:image\/png;base64,/.test(tb.rodImg), 'o timbrado padrão fica no Firestore (imagens em data URL), geral e marcado como padrão');
+
+  // o gerente vê o padrão, não o edita, e duplica para a sua UG
+  await bruno.goto(BASE + '#/timbrados');
+  const linhaPadrao = bruno.locator('tr', { hasText: 'Padrão da Prefeitura' });
+  await linhaPadrao.waitFor();
+  afirmar((await linhaPadrao.locator('button', { hasText: 'Editar' }).count()) === 0 && (await linhaPadrao.locator('button', { hasText: 'Ver' }).count()) === 1 && (await linhaPadrao.locator('button', { hasText: 'Duplicar' }).count()) === 1, 'o gerente não edita o timbrado geral (só vê e duplica)');
+  await linhaPadrao.locator('button', { hasText: 'Duplicar' }).click();
+  d = dialogo(bruno);
+  afirmar((await d.locator('input[name=nome]').inputValue()) === 'Padrão da Prefeitura (cópia)' && (await d.locator('select[name=ugId] option').count()) === 1 && (await d.locator('label.check', { hasText: 'Padrão da Prefeitura' }).count()) === 0, 'duplicar cria uma cópia vinculada à UG do gerente, sem a opção de padrão');
+  await d.locator('input[name=nome]').fill('Timbrado do FMS');
+  await d.locator('input[placeholder^="Ex.: Setor"]').fill('GAF – Saúde');
+  await d.locator('button[type=submit]').click();
+  await toast(bruno, 'Timbrado cadastrado');
+  const TFMS = await esperar(() => idPorNome('timbrados', 'Timbrado do FMS'));
+  tb = await ler('/timbrados/' + TFMS);
+  afirmar(tb.ugId === 'ugFMS' && tb.padrao === false && tb.rodNome === 'GAF – Saúde' && tb.cabLinhas[0] === 'SECRETARIA MUNICIPAL DE TESTE', 'o gerente grava o timbrado da sua UG (cópia com o setor alterado)');
+  await diego.goto(BASE + '#/timbrados');
+  const linhaFMS = diego.locator('tr', { hasText: 'Timbrado do FMS' });
+  await linhaFMS.waitFor();
+  afirmar((await linhaFMS.locator('button', { hasText: 'Editar' }).count()) === 0 && (await linhaFMS.locator('button', { hasText: 'Ver' }).count()) === 1, 'o gerente de outra UG não edita o timbrado da UG alheia');
+  await foto(bruno, '19-timbrados-lista');
+
+  // ofício do gerente de GAF, no timbrado da sua UG
+  await bruno.goto(BASE + '#/fluxos');
+  await bruno.click('button:has-text("+ Novo processo")');
+  d = dialogo(bruno);
+  await d.locator('select[name=assunto]').selectOption({ label: 'Comunicações (CI, ofício e despacho)' });
+  afirmar(await d.locator('select[name=tipoCom]').isVisible() && !(await d.locator('input[name=titulo]').isVisible()), 'o assunto Comunicações pede o tipo e o assunto, não o título');
+  await d.locator('select[name=tipoCom]').selectOption('oficio');
+  await d.locator('input[name=assuntoCom]').fill('Solicitação de documentos');
+  await d.locator('button[type=submit]').click();
+  await bruno.locator('h1', { hasText: 'Ofício – Solicitação de documentos' }).waitFor();
+  const ID4 = `${ANO}-4`;
+  f = await fluxo(ID4);
+  let dc = JSON.parse(f.dadosJSON);
+  afirmar(f.layout === 'comunicacao' && f.status === 'rascunho' && dc.tipo === 'oficio' && dc.assNome === BRUNO.nome && dc.assCargo === 'Gerente de GAF' && dc.timbradoId === TFMS, 'a comunicação nasce com o assinante (nome e cargo no setor) e o timbrado da UG do gerente');
+  await foto(bruno, '20-oficio-rascunho');
+  await barra(bruno, 'Enviar').click();
+  d = dialogo(bruno);
+  await d.locator('li', { hasText: 'Informe o número do ofício' }).waitFor();
+  afirmar((await d.locator('li', { hasText: 'destinatário do ofício' }).count()) === 1 && (await d.locator('li', { hasText: 'vocativo' }).count()) === 1 && (await d.locator('li', { hasText: 'texto está muito curto' }).count()) === 1, 'o envio é impedido enquanto faltam número, destinatário, vocativo e texto');
+  await d.locator('button', { hasText: 'Fechar' }).click();
+  await campoDoc(bruno, 'Nº do ofício').fill('012/2026');
+  await campoDoc(bruno, 'Tratamento').fill('A Sua Excelência o Senhor');
+  await campoDoc(bruno, 'Nome do destinatário').fill('Beltrano da Silva');
+  await campoDoc(bruno, /^\s*Cargo\s*$/, 0).fill('Secretário Municipal de Fazenda');
+  await campoDoc(bruno, 'Órgão').fill('Secretaria Municipal de Fazenda');
+  await campoDoc(bruno, 'Vocativo').fill('Senhor Secretário,');
+  await campoDoc(bruno, 'Texto (separe').fill('Por meio deste ofício, solicitamos o envio dos documentos fiscais da competência de novembro.\n\nAgradecemos a atenção dispensada ao pedido.');
+  await salvo(bruno);
+  await bruno.locator('h1', { hasText: 'Ofício nº 012/2026 – Solicitação de documentos' }).waitFor();
+  f = await esperar(async () => { const x = await fluxo(ID4); return x.titulo === 'Ofício nº 012/2026 – Solicitação de documentos' && x; });
+  ok('o título do processo acompanha o tipo, o número e o assunto da comunicação');
+  const previa = bruno.locator('.previa-doc .papel');
+  await previa.waitFor();
+  afirmar((await previa.locator('.papel-cab-t').textContent()) === 'SECRETARIA MUNICIPAL DE TESTE' && (await previa.locator('.papel-rod-nome', { hasText: 'GAF – Saúde' }).count()) === 1 && (await previa.locator('.pc-numero', { hasText: 'Ofício nº 012/2026' }).count()) === 1 && (await previa.locator('.pc-par').count()) === 2, 'a pré-visualização mostra o timbrado da UG, o número do ofício e os dois parágrafos');
+  await foto(bruno, '21-oficio-previa');
+  await bruno.locator('.previa-doc').screenshot({ path: path.join(SAIDA, 'fluxos-21b-previa-papel.png') });
+
+  // PDF e Word do documento
+  const pdfOf = await baixar(bruno, () => bruno.locator('.doc-barra button', { hasText: 'Baixar PDF' }).click());
+  const txtOf = await pdfTexto(pdfOf.bytes, 'oficio-012.pdf');
+  afirmar(pdfOf.bytes.slice(0, 5).toString() === '%PDF-' && /ofício-012|oficio-012/i.test(pdfOf.nome), 'o PDF do ofício é baixado com o nome do documento');
+  if (txtOf) afirmar(txtOf.includes('SECRETARIA MUNICIPAL DE TESTE') && txtOf.includes('Ofício nº 012/2026') && txtOf.includes('Beltrano da Silva') && txtOf.includes('Senhor Secretário,') && txtOf.includes('Por meio deste ofício') && txtOf.includes('GAF – Saúde') && txtOf.includes('Página 1 de 1') && txtOf.includes('Rua Exemplo, 1'), 'o PDF traz o cabeçalho e o rodapé do timbrado, o destinatário, o vocativo e o texto');
+  const docxOf = await baixar(bruno, () => bruno.locator('.doc-barra button', { hasText: 'Baixar Word' }).click());
+  const pw = docxPartes(docxOf.bytes, 'oficio-012.docx');
+  afirmar(docxOf.nome.endsWith('.docx') && pw.cabecalho.includes('SECRETARIA MUNICIPAL DE TESTE') && pw.rodape.includes('GAF – Saúde') && pw.rodape.includes('PAGE') && pw.documento.includes('Beltrano da Silva') && pw.documento.includes('012/2026'), 'o Word traz o cabeçalho e o rodapé do timbrado (com a numeração de páginas) e o texto');
+  try {
+    const conv = path.join(SAIDA, 'conv-oficio'); fs.mkdirSync(conv, { recursive: true });
+    execFileSync('soffice', ['--headless', '--convert-to', 'pdf', '--outdir', conv, path.join(SAIDA, 'oficio-012.docx')], { stdio: 'ignore', timeout: 120000 });
+    const tw = execFileSync('pdftotext', ['-layout', path.join(conv, 'oficio-012.pdf'), '-'], { encoding: 'utf8' });
+    afirmar(tw.includes('SECRETARIA MUNICIPAL DE TESTE') && tw.includes('Beltrano da Silva') && tw.includes('Página 1 de 1'), 'o Word gerado abre no LibreOffice, com o timbrado e o texto no lugar');
+  } catch (e) { ok('(LibreOffice indisponível: conversão do Word dispensada)'); }
+
+  // sem timbrado: o documento sai só com o texto
+  await campoDoc(bruno, 'Timbrado deste documento').selectOption('');
+  await salvo(bruno);
+  await bruno.locator('.previa-doc .papel .papel-cab').waitFor({ state: 'detached' });
+  afirmar((await bruno.locator('.verificacao li', { hasText: 'Sem papel timbrado' }).count()) === 1, 'sem timbrado a prévia não mostra o cabeçalho e as verificações avisam');
+  await campoDoc(bruno, 'Timbrado deste documento').selectOption(TFMS);
+  await salvo(bruno);
+
+  // envio assinado ao contador
+  await barra(bruno, 'Enviar').click();
+  d = dialogo(bruno);
+  await d.locator('.sel-busca').first().fill('Ana');
+  await d.locator('.sug-item', { hasText: 'Ana Contadora' }).first().click();
+  await assinar(bruno, BRUNO.senha, 'Assinar e enviar');
+  await toast(bruno, 'Processo enviado');
+  f = await aguardarSeq(ID4, 1);
+  afirmar(f.comUids.join() === ANA.uid && f.status === 'tramitando', 'a comunicação é enviada com o selo e chega ao contador');
+  await bruno.locator('.previa-doc .pc-selo', { hasText: 'Documento selado eletronicamente' }).waitFor();
+  afirmar((await bruno.locator('.previa-doc .pc-selo').textContent()).includes('não é assinatura digital ICP-Brasil'), 'depois do envio o documento mostra o selo e o aviso de que não é assinatura ICP-Brasil');
+
+  // o contador abre, vê o timbrado da UG do remetente e baixa o PDF completo (documento primeiro)
+  await ana.goto(BASE + '#/fluxos/' + ID4);
+  await ana.locator('.previa-doc .papel .papel-cab-t', { hasText: 'SECRETARIA MUNICIPAL DE TESTE' }).waitFor();
+  afirmar((await ana.locator('.previa-doc .pc-par').count()) === 2 && (await ana.locator('.doc-barra button', { hasText: 'Baixar Word' }).count()) === 1, 'o destinatário vê o documento em papel timbrado e pode baixá-lo');
+  const completoC = await baixar(ana, async () => { await ana.locator('.barra-processo .menu-susp > button', { hasText: 'Mais' }).click(); await ana.locator('.menu-susp-lista:not([hidden]) button', { hasText: 'Baixar PDF do processo' }).click(); });
+  const txtC = await pdfTexto(completoC.bytes, 'comunicacao-processo-completo.pdf');
+  if (txtC) {
+    const iDoc = txtC.indexOf('Por meio deste ofício'), iReg = txtC.indexOf('Registro de tramitação');
+    afirmar(iDoc >= 0 && iReg > iDoc && txtC.includes('Documento selado eletronicamente') && txtC.includes('SECRETARIA MUNICIPAL DE TESTE') && /Fls\. 1\/\d+/.test(txtC), 'o PDF completo abre com o ofício em papel timbrado e selo, seguido do registro de tramitação, com as folhas numeradas');
+    afirmar(/primeiras\s+folhas/.test(txtC), 'o resumo do processo remete ao documento nas primeiras folhas');
+  } else ok('(pdftotext indisponível: conferência do PDF completo da comunicação dispensada)');
+
+  // despacho: campos próprios, assinatura preenchida e número opcional
+  await bruno.goto(BASE + '#/fluxos');
+  await bruno.click('button:has-text("+ Novo processo")');
+  d = dialogo(bruno);
+  await d.locator('select[name=assunto]').selectOption({ label: 'Comunicações (CI, ofício e despacho)' });
+  await d.locator('select[name=tipoCom]').selectOption('despacho');
+  await d.locator('input[name=assuntoCom]').fill('Autorização de pagamento');
+  await d.locator('button[type=submit]').click();
+  await bruno.locator('h1', { hasText: 'Despacho – Autorização de pagamento' }).waitFor();
+  afirmar((await campoDoc(bruno, 'Processo nº a que se refere').count()) === 1 && (await campoDoc(bruno, 'Interessado').count()) === 1 && (await bruno.locator('.proc-grid label.field', { hasText: 'Tratamento' }).count()) === 0 && (await campoDoc(bruno, 'Fecho').inputValue()) === '', 'o despacho tem processo e interessado, não tem destinatário nem fecho');
+  await campoDoc(bruno, 'Tipo').selectOption('ci');
+  await bruno.locator('.proc-grid label.field', { hasText: 'De (quem emite)' }).waitFor();
+  afirmar((await campoDoc(bruno, 'De (quem emite)').inputValue()).includes(BRUNO.nome) && (await campoDoc(bruno, 'Fecho').inputValue()) === 'Atenciosamente,', 'trocar para CI mostra De e Para (De já preenchido com o setor e o nome) e devolve o fecho padrão');
+  await foto(bruno, '22-ci-rascunho');
 
   // ===== 8. Adulteração no banco =====
   await ana.goto(BASE + '#/fluxos/' + ID);

@@ -51,6 +51,12 @@
     const selSetor = h('select', { name: 'setor' }, h('option', { value: '' }, '(minha caixa pessoal)'), meusSetores.map((s) => h('option', { value: s.id }, s.nome)));
     if (meusSetores.length) selSetor.value = meusSetores[0].id;
     const aviso = h('div', { class: 'notice warn', hidden: true });
+    const selTipoCom = h('select', { name: 'tipoCom' }, Object.values(M.TIPOS_COM).map((t) => h('option', { value: t.id }, t.nome)));
+    const assuntoCom = h('input', { name: 'assuntoCom', maxlength: 200, placeholder: 'Ex.: Solicitação de informações sobre o empenho 123' });
+    const $com = h('div', {},
+      h('label', { class: 'field full' }, h('span', { class: 'lbl' }, 'Tipo de comunicação'), selTipoCom),
+      h('label', { class: 'field full' }, h('span', { class: 'lbl' }, 'Assunto da comunicação'), assuntoCom),
+      h('p', { class: 'help' }, 'O papel timbrado, o destinatário, o texto e a assinatura são preenchidos no processo; o documento sai em PDF e em Word.'));
     const $geral = h('label', { class: 'field full' }, h('span', { class: 'lbl' }, 'Título do processo'), titulo);
     const $reinf = h('div', {},
       h('label', { class: 'field full' }, h('span', { class: 'lbl' }, 'Unidade gestora (CNPJ que transmite a EFD-Reinf)'), selUG),
@@ -60,7 +66,8 @@
     function mudou() {
       const a = atual();
       const reinf = a && a.layout === 'retencoes_reinf';
-      $geral.hidden = reinf; $reinf.hidden = !reinf;
+      const com = a && a.layout === 'comunicacao';
+      $geral.hidden = reinf || com; $reinf.hidden = !reinf; $com.hidden = !com;
       descricao.textContent = (a && a.descricao) || '';
       const g = ugs.find((x) => x.id === selUG.value);
       aviso.hidden = !(reinf && g && !g.contadorUid);
@@ -73,7 +80,7 @@
     const r = await UI.dialogo({
       titulo: 'Novo processo',
       corpo: [
-        h('label', { class: 'field full' }, h('span', { class: 'lbl' }, 'Assunto'), selAssunto), descricao, $geral, $reinf, aviso,
+        h('label', { class: 'field full' }, h('span', { class: 'lbl' }, 'Assunto'), selAssunto), descricao, $geral, $reinf, $com, aviso,
         meusSetores.length ? h('label', { class: 'field full' }, h('span', { class: 'lbl' }, 'Abrir em nome do setor'), selSetor) : null,
       ],
       botoes: [{ rotulo: 'Cancelar', valor: null }, { rotulo: 'Abrir processo', valor: 'ok', primario: true, enviar: true }],
@@ -88,8 +95,20 @@
           if (!M.COMP_RE.test(d.competencia)) return 'Informe a competência (mês e ano).';
           const igual = (est.fluxos || []).find((f) => f.assuntoId === a.id && f.ugId === g.id && f.competencia === d.competencia && f.status !== 'arquivado');
           if (igual) { criado = igual.id; return null; } // já existe: apenas abre
+        } else if (a.layout === 'comunicacao') {
+          if (String(d.assuntoCom || '').trim().length < 3) return 'Informe o assunto da comunicação.';
         } else if (String(d.titulo || '').trim().length < 3) return 'Informe o título do processo.';
-        try { criado = await F.criarProcesso({ assunto: a, titulo: d.titulo, ug: g, competencia: d.competencia, deSetor: d.setor || '' }); } catch (e) { return e.message; }
+        let extra = null;
+        if (a.layout === 'comunicacao') {
+          // quem redige já aparece como assinante (nome e cargo no setor em nome do qual abre o processo)
+          const setor = est.setores.find((x) => x.id === d.setor);
+          const membro = setor && (setor.membros || []).find((m) => m.uid === u.uid);
+          extra = {
+            tipo: d.tipoCom, assunto: d.assuntoCom, autor: { nome: u.nome, cargo: membro ? membro.cargo : '', setor: setor ? setor.nome : '' },
+            timbradoId: RG.timbrado.sugerido(est.timbrados || [], N.ehMaster() ? [] : est.ugs),
+          };
+        }
+        try { criado = await F.criarProcesso({ assunto: a, titulo: d.titulo, ug: g, competencia: d.competencia, deSetor: d.setor || '', extra }); } catch (e) { return e.message; }
         return null;
       },
     });
@@ -334,6 +353,8 @@
       N.assinarUGs((l) => { est.ugs = l; atualizar(); }, falha),
       F.assinarSetores((l) => { est.setores = l; atualizar(); }, falha),
       F.assinarAssuntos((l) => { est.assuntos = l; F.garantirAssuntoGeral(l); desenharLista(); }, falha),
+      // o timbrado só é usado nas comunicações: se a leitura falhar, as demais telas continuam funcionando
+      RG.timbrado.assinar((l) => { est.timbrados = l; }, () => { est.timbrados = []; }),
     ];
     return () => paradas.forEach((p) => p());
   }

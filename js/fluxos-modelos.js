@@ -7,7 +7,9 @@
  *   - "geral": texto livre e campos definidos pelo assunto;
  *   - "retencoes_reinf": relatório mensal de retenções de uma UG (CI + relatório do SCPI em anexo),
  *     para a apuração e o envio da EFD-Reinf. Cada CNPJ transmite a sua EFD-Reinf; por isso o processo é por UG e
- *     por competência (AAAA-MM).
+ *     por competência (AAAA-MM);
+ *   - "comunicacao": comunicação oficial (CI, ofício ou despacho) redigida em papel timbrado (js/timbrado.js),
+ *     com PDF e Word gerados por js/comunicacao.js.
  * A tramitação (caixas, encaminhar, responder, selos) é igual para todos e fica em fluxos.js.
  */
 (function (RG) {
@@ -96,6 +98,27 @@
       tipo: 'Geral',
       descricao: 'Processo livre, sem roteiro: descreva o assunto, anexe os documentos e encaminhe a qualquer pessoa ou setor.',
       layout: 'geral',
+      ativo: true,
+      exigeAnexo: false,
+      permitePular: true,
+      prazoAbertura: { tipo: 'sem', valor: 0 },
+      aberturaSetores: [],
+      campos: [],
+      roteiro: [],
+    };
+  }
+
+  // ---------- Assunto padrão: comunicações ----------
+
+  const ID_ASSUNTO_COMUNICACOES = 'comunicacoes';
+
+  /** Assunto instalado sozinho para o contador: CI, ofício e despacho em papel timbrado, sem roteiro. */
+  function assuntoComunicacoes() {
+    return {
+      nome: 'Comunicações (CI, ofício e despacho)',
+      tipo: 'Comunicação',
+      descricao: 'Redija uma comunicação interna, um ofício ou um despacho em papel timbrado, anexe o que for preciso e encaminhe a qualquer pessoa ou setor.',
+      layout: 'comunicacao',
       ativo: true,
       exigeAnexo: false,
       permitePular: true,
@@ -225,10 +248,85 @@
     return Math.max(0, Math.min(100, Math.round(((total - erros.length) / total) * 100)));
   }
 
+  // ---------- Layout: comunicação (CI, ofício e despacho) ----------
+
+  const TIPOS_COM = {
+    ci: { id: 'ci', rotulo: 'CI', nome: 'Comunicação Interna (CI)', titulo: 'COMUNICAÇÃO INTERNA' },
+    oficio: { id: 'oficio', rotulo: 'Ofício', nome: 'Ofício', titulo: 'OFÍCIO' },
+    despacho: { id: 'despacho', rotulo: 'Despacho', nome: 'Despacho', titulo: 'DESPACHO' },
+  };
+
+  const SUGESTOES_COM = {
+    fecho: ['Atenciosamente,', 'Respeitosamente,'],
+    vocativo: ['Senhor Prefeito,', 'Excelentíssimo Senhor Prefeito,', 'Senhor Secretário,', 'Senhora Secretária,', 'Senhor Diretor,', 'Senhora Diretora,',
+      'Senhor Vereador,', 'Excelentíssimo Senhor Conselheiro-Presidente,', 'Senhor Conselheiro,', 'Prezado Senhor,', 'Prezada Senhora,'],
+    tratamento: ['A Sua Excelência o Senhor', 'A Sua Excelência a Senhora', 'Ao Ilustríssimo Senhor', 'À Ilustríssima Senhora', 'Ao Senhor', 'À Senhora'],
+  };
+
+  /** Título do processo: tipo, número e assunto da comunicação. */
+  function tituloComunicacao(d) {
+    const t = TIPOS_COM[d.tipo] || TIPOS_COM.ci;
+    return `${t.rotulo}${String(d.numero || '').trim() ? ' nº ' + String(d.numero).trim() : ''} – ${String(d.assunto || '').trim() || 'sem assunto'}`.slice(0, 200);
+  }
+
+  /** ctx = { extra: { tipo, assunto, autor: { nome, cargo, setor }, timbradoId, local } }. */
+  function dadosComunicacao(ctx) {
+    const x = (ctx && ctx.extra) || {};
+    const tipo = TIPOS_COM[x.tipo] ? x.tipo : 'ci';
+    const autor = x.autor || {};
+    return {
+      versao: 1, tipo,
+      numero: '', data: U.todayISO(), local: x.local || 'Corumbá/MS', assunto: String(x.assunto || '').trim(),
+      de: tipo === 'ci' ? [autor.setor, autor.nome].filter(Boolean).join(' – ') : '', para: '',
+      tratamento: '', destNome: '', destCargo: '', destOrgao: '', destEndereco: '', vocativo: '', referencia: '',
+      processo: '', interessado: '',
+      texto: '', fecho: tipo === 'despacho' ? '' : 'Atenciosamente,',
+      assNome: String(autor.nome || ''), assCargo: String(autor.cargo || ''), assComplemento: '',
+      timbradoId: x.timbradoId == null ? '' : String(x.timbradoId),
+    };
+  }
+
+  const dataValida = (v) => /^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) && !isNaN(deISO(v).getTime());
+
+  function validarComunicacao(dados) {
+    const erros = [], avisos = [];
+    const v = (k) => String(dados[k] == null ? '' : dados[k]).trim();
+    const t = TIPOS_COM[dados.tipo];
+    if (!t) { erros.push('Escolha o tipo da comunicação (CI, ofício ou despacho).'); return { erros, avisos }; }
+    if (t.id !== 'despacho' && !v('numero')) erros.push(`Informe o número ${t.id === 'ci' ? 'da CI' : 'do ofício'} (ex.: 045/2026).`);
+    if (!dataValida(dados.data)) erros.push('Informe a data do documento.');
+    if (v('assunto').length < 3) erros.push('Informe o assunto.');
+    if (t.id === 'ci') {
+      if (!v('de')) erros.push('Informe quem emite a CI (campo “De”).');
+      if (!v('para')) erros.push('Informe o destinatário da CI (campo “Para”).');
+    }
+    if (t.id === 'oficio') {
+      if (!v('destNome') && !v('destCargo') && !v('destOrgao')) erros.push('Informe o destinatário do ofício (nome, cargo ou órgão).');
+      if (!v('vocativo')) erros.push('Informe o vocativo (ex.: Senhor Secretário,).');
+      if (!v('local')) erros.push('Informe o local do ofício (ex.: Corumbá/MS).');
+    }
+    if (t.id === 'despacho' && !v('processo')) avisos.push('Despacho sem o número do processo a que se refere.');
+    if (v('texto').length < 20) erros.push('O texto está muito curto.');
+    if (!v('assNome')) erros.push('Informe o nome de quem assina.');
+    if (!v('assCargo')) erros.push('Informe o cargo de quem assina.');
+    if (!v('timbradoId')) avisos.push('Sem papel timbrado: o documento sairá só com o texto. Escolha um timbrado, se houver.');
+    return { erros, avisos };
+  }
+
+  function progressoComunicacao(dados) {
+    const { erros } = validarComunicacao(dados);
+    const total = 8;
+    return Math.max(0, Math.min(100, Math.round(((total - Math.min(erros.length, total)) / total) * 100)));
+  }
+
   const LAYOUTS = {
     geral: {
       id: 'geral', nome: 'Processo geral (texto e campos)',
       dadosIniciais: dadosGeral, validar: validarGeral, progresso: progressoGeral,
+    },
+    comunicacao: {
+      id: 'comunicacao', nome: 'Comunicação (CI, ofício ou despacho em papel timbrado)',
+      dadosIniciais: dadosComunicacao, validar: (d) => validarComunicacao(d), progresso: (d) => progressoComunicacao(d),
     },
     retencoes_reinf: {
       id: 'retencoes_reinf', nome: 'Retenções do mês – EFD-Reinf (por UG e competência)',
@@ -240,6 +338,7 @@
   RG.fluxosModelos = {
     LAYOUTS, DECLARACOES, EVENTOS_REINF, TIPOS_PRAZO, TIPOS_DESTINO, TIPOS_CAMPO, COMP_RE,
     rotuloCompetencia, diaDoMesSeguinte, somarDias, somarUteis, calcularPrazo, rotuloPrazo, tituloReinf,
-    assuntoReinf, assuntoGeral, ID_ASSUNTO_GERAL, normalizarAssunto, ROTEIRO_VAZIO, numero,
+    assuntoReinf, assuntoGeral, ID_ASSUNTO_GERAL, assuntoComunicacoes, ID_ASSUNTO_COMUNICACOES, normalizarAssunto, ROTEIRO_VAZIO, numero,
+    TIPOS_COM, SUGESTOES_COM, tituloComunicacao, dataValida,
   };
 })(window.RG = window.RG || {});

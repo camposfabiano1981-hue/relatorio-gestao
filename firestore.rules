@@ -339,7 +339,7 @@ service cloud.firestore {
 
     function assuntoValido(a) {
       return a.nome is string && a.nome.size() > 0 && a.nome.size() <= 160
-        && a.layout in ['geral', 'retencoes_reinf']
+        && a.layout in ['geral', 'retencoes_reinf', 'comunicacao']
         && a.ativo is bool
         && a.roteiro is list && a.roteiro.size() <= 20
         && a.campos is list && a.campos.size() <= 30;
@@ -348,6 +348,40 @@ service cloud.firestore {
     match /assuntos/{aId} {
       allow read: if ativo();
       allow create, update: if master() && assuntoValido(novo());
+      allow delete: if false;
+    }
+
+    // ---------- Timbrados (papel timbrado das comunicações: CI, ofício e despacho) ----------
+    // timbrados/{id}   imagens (data URL PNG/JPEG), linhas de texto do cabeçalho e do rodapé, cores.
+    // Todo usuário ativo lê (quem recebe uma comunicação precisa ver o timbrado de quem a emitiu). O contador
+    // grava qualquer timbrado e marca o padrão; o gerente de GAF grava só os vinculados às suas UGs. Não há exclusão:
+    // o timbrado é desativado, para que as comunicações antigas continuem sendo exibidas.
+
+    function imagemTimbrado(s) {
+      return s is string && s.size() <= 600000 && (s.size() == 0 || s.matches('data:image/(png|jpeg);base64,.*'));
+    }
+
+    function timbradoValido(t) {
+      return t.nome is string && t.nome.size() > 0 && t.nome.size() <= 120
+        && t.ugId is string && t.ugId.size() <= 80
+        && t.padrao is bool && t.ativo is bool
+        && imagemTimbrado(t.cabImg) && imagemTimbrado(t.rodImg)
+        && t.cabLinhas is list && t.cabLinhas.size() <= 8
+        && t.rodLinhas is list && t.rodLinhas.size() <= 8
+        && t.atualizadoPor == request.auth.uid && t.atualizadoEm == request.time;
+    }
+
+    function gerenteDaUG(ugId) {
+      return ugId is string && ugId != ''
+        && request.auth.uid in get(/databases/$(database)/documents/ugs/$(ugId)).data.gerentes;
+    }
+
+    match /timbrados/{tId} {
+      allow read: if ativo();
+      allow create: if ativo() && timbradoValido(novo()) && (master() || (novo().padrao == false && gerenteDaUG(novo().ugId)));
+      allow update: if ativo() && timbradoValido(novo())
+        && (master() || (novo().padrao == false && resource.data.padrao == false
+          && novo().ugId == resource.data.ugId && gerenteDaUG(resource.data.ugId)));
       allow delete: if false;
     }
 
@@ -415,7 +449,7 @@ service cloud.firestore {
         && novo().ano is int && novo().numero is int && novo().numero >= 1
         && fId == string(novo().ano) + '-' + string(novo().numero)
         && getAfter(/databases/$(database)/documents/fluxosNum/$(string(novo().ano))).data.ultimo == novo().numero
-        && novo().layout in ['geral', 'retencoes_reinf']
+        && novo().layout in ['geral', 'retencoes_reinf', 'comunicacao']
         && novo().assuntoId is string
         && get(/databases/$(database)/documents/assuntos/$(novo().assuntoId)).data.ativo == true
         && get(/databases/$(database)/documents/assuntos/$(novo().assuntoId)).data.layout == novo().layout
@@ -720,7 +754,7 @@ service cloud.firestore {
           'relatorio_envio_cancelado', 'relatorio_restaurado', 'relatorio_importado', 'relatorio_exportado',
           'fluxo_criado', 'fluxo_descartado', 'fluxo_envio', 'fluxo_encaminhamento', 'fluxo_resposta', 'fluxo_informacao',
           'fluxo_pausa', 'fluxo_retomada', 'fluxo_arquivamento', 'fluxo_desarquivamento', 'fluxo_cancelamento',
-          'fluxo_interessado', 'fluxo_prazo']);
+          'fluxo_interessado', 'fluxo_prazo', 'timbrado_salvo']);
       allow update, delete: if false;
     }
   }

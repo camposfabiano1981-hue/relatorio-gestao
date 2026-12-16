@@ -499,13 +499,15 @@
     if (!layout) throw new Error('Layout de assunto desconhecido.');
     if (!Sel.disponivel()) throw new Error('Este navegador não oferece a função de hash. Use uma conexão segura (https).');
     const reinf = assunto.layout === 'retencoes_reinf';
+    const comunicacao = assunto.layout === 'comunicacao';
     if (reinf) {
       if (!o.ug) throw new Error('Escolha a unidade gestora.');
       if (!M.COMP_RE.test(o.competencia || '')) throw new Error('Informe a competência no formato mês/ano.');
     }
-    const titulo = String(reinf ? M.tituloReinf(o.ug, o.competencia) : o.titulo || '').trim().slice(0, 200);
+    if (comunicacao && String((o.extra && o.extra.assunto) || '').trim().length < 3) throw new Error('Informe o assunto da comunicação.');
+    const dados = layout.dadosIniciais({ assunto, ug: o.ug, competencia: o.competencia, extra: o.extra });
+    const titulo = String(reinf ? M.tituloReinf(o.ug, o.competencia) : comunicacao ? M.tituloComunicacao(dados) : o.titulo || '').trim().slice(0, 200);
     if (titulo.length < 3) throw new Error('Informe o título do processo.');
-    const dados = layout.dadosIniciais({ assunto, ug: o.ug, competencia: o.competencia });
     const prazo = M.calcularPrazo(assunto.prazoAbertura, { competencia: o.competencia });
     const ano = new Date().getFullYear();
     let id = null;
@@ -739,13 +741,27 @@
     return { jaExistia: false, id: await salvarAssunto(Object.assign(M.assuntoGeral(), { id: M.ID_ASSUNTO_GERAL })) };
   }
 
-  let geralVerificado = false;
-  /** Para o contador: garante, uma vez por sessão, que o assunto "Processo geral" exista (sem avisar nem falhar). */
+  /** Cria o assunto "Comunicações" (CI, ofício e despacho; id fixo, não duplica nem recria se o contador o desativou). */
+  async function instalarAssuntoComunicacoes() {
+    const { db, erro } = I();
+    const ref = db.doc('assuntos/' + M.ID_ASSUNTO_COMUNICACOES);
+    try { if ((await ref.get({ source: 'server' })).exists) return { jaExistia: true, id: ref.id }; } catch (e) { throw erro(e); }
+    return { jaExistia: false, id: await salvarAssunto(Object.assign(M.assuntoComunicacoes(), { id: M.ID_ASSUNTO_COMUNICACOES })) };
+  }
+
+  const padraoVerificado = new Set();
+  /**
+   * Para o contador: garante, uma vez por sessão, que os assuntos padrão ("Processo geral" e "Comunicações") existam,
+   * sem avisar nem falhar. Se o contador os desativou ou editou, não são recriados.
+   */
   function garantirAssuntoGeral(assuntos) {
-    if (geralVerificado || !RG.nuvem.ehMaster() || !assuntos) return;
-    geralVerificado = true;
-    if (assuntos.some((a) => a.id === M.ID_ASSUNTO_GERAL)) return;
-    instalarAssuntoGeral().catch(() => { geralVerificado = false; });
+    if (!RG.nuvem.ehMaster() || !assuntos) return;
+    [[M.ID_ASSUNTO_GERAL, instalarAssuntoGeral], [M.ID_ASSUNTO_COMUNICACOES, instalarAssuntoComunicacoes]].forEach(([id, instalar]) => {
+      if (padraoVerificado.has(id)) return;
+      padraoVerificado.add(id);
+      if (assuntos.some((a) => a.id === id)) return;
+      instalar().catch(() => { padraoVerificado.delete(id); });
+    });
   }
 
   RG.fluxos = {
@@ -758,6 +774,6 @@
     criarProcesso, salvarConteudo, descartarRascunho, tramitar,
     marcarVisto, marcarLido, marcarLidos, favoritar, arquivarParaMim, arquivarNoSetor,
     anexar, removerAnexo, lerAnexo, verificarSelos,
-    salvarSetor, sincronizarSetor, salvarAssunto, instalarAssuntoReinf, instalarAssuntoGeral, garantirAssuntoGeral,
+    salvarSetor, sincronizarSetor, salvarAssunto, instalarAssuntoReinf, instalarAssuntoGeral, instalarAssuntoComunicacoes, garantirAssuntoGeral,
   };
 })(window.RG = window.RG || {});

@@ -1,6 +1,7 @@
 /*
- * Modo online (perfil master): cadastro dos setores (com membros e cargos) e dos assuntos (modelos de processo,
- * com roteiro sugerido e campos) usados pelo módulo Fluxos.
+ * Modo online: cadastro dos setores (com membros e cargos) e dos assuntos (modelos de processo, com roteiro
+ * sugerido e campos) usados pelo módulo Fluxos (perfil master), e dos timbrados das comunicações (o contador cadastra
+ * todos; o gerente de GAF, os da sua UG).
  */
 (function (RG) {
   'use strict';
@@ -264,5 +265,183 @@
     return () => paradas.forEach((p) => p());
   }
 
-  RG.fluxosAdmin = { renderSetores, renderAssuntos };
+  // ---------- Timbrados ----------
+
+  const TT = RG.timbrado;
+  const hoje = () => U.todayISO();
+  const exemploDoc = () => ({
+    tipo: 'oficio', numero: '000/0000', data: hoje(), local: 'Corumbá/MS', assunto: 'Exemplo de papel timbrado',
+    tratamento: 'Ao Senhor', destNome: 'Nome do destinatário', destCargo: 'Cargo', destOrgao: 'Órgão', vocativo: 'Senhor Diretor,',
+    texto: 'Este é um texto de exemplo para conferir o cabeçalho, o rodapé e as margens do papel timbrado.\n\nOs documentos reais usam o texto, o destinatário e a assinatura de cada comunicação.',
+    fecho: 'Atenciosamente,', assNome: 'Nome de quem assina', assCargo: 'Cargo', assComplemento: '',
+  });
+
+  const U = RG.util;
+  /** O contador edita todos; o gerente de GAF, só os vinculados às suas UGs. */
+  const podeEditarTimbrado = (est, t) => N.ehMaster() || !!(t && t.ugId && (est.ugs || []).some((g) => g.id === t.ugId));
+
+  async function dialogoTimbrado(est, original, somenteVer) {
+    const novo = !original || !original.id;
+    const master = N.ehMaster();
+    const t = TT.normalizar(JSON.parse(JSON.stringify(original || {})));
+    t.id = original && original.id;
+    const ugsLivres = (est.ugs || []).filter((g) => g.ativo !== false);
+    if (!master && !t.ugId && ugsLivres[0]) { t.ugId = ugsLivres[0].id; t.ugNome = ugsLivres[0].nome; }
+    const ro = !!somenteVer;
+
+    const inpNome = h('input', { name: 'nome', required: true, maxlength: 120, value: t.nome || '', disabled: ro || null, placeholder: 'Ex.: Padrão da Prefeitura, ou Secretaria de Saúde' });
+    const selUG = h('select', { name: 'ugId', disabled: ro || null }, master ? h('option', { value: '' }, '(geral – oferecido a todos)') : null,
+      ugsLivres.map((g) => h('option', { value: g.id, selected: g.id === t.ugId || null }, g.sigla ? `${g.sigla} – ${g.nome}` : g.nome)));
+    const chkPadrao = h('input', { type: 'checkbox', checked: t.padrao || null, disabled: (ro || !master) || null });
+    const chkAtivo = h('input', { type: 'checkbox', checked: t.ativo !== false || null, disabled: ro || null });
+    const taCab = h('textarea', { rows: 3, value: t.cabLinhas.join('\n'), disabled: ro || null, placeholder: 'SECRETARIA MUNICIPAL DE …\nSuperintendência de …' });
+    const rngAlt = h('input', { type: 'range', min: 30, max: 100, step: 1, value: t.cabAlt, disabled: ro || null, 'aria-label': 'Altura da imagem do cabeçalho' });
+    const inpRodNome = h('input', { maxlength: 200, value: t.rodNome || '', disabled: ro || null, placeholder: 'Ex.: Setor de Contabilidade' });
+    const taRod = h('textarea', { rows: 2, value: t.rodLinhas.join('\n'), disabled: ro || null, placeholder: 'Rua …, nº — Bairro — Cidade/UF — CEP' });
+    const rngOpac = h('input', { type: 'range', min: 5, max: 100, step: 5, value: Math.round(t.rodOpac * 100), disabled: ro || null, 'aria-label': 'Opacidade da imagem do rodapé' });
+    const chkPag = h('input', { type: 'checkbox', checked: t.paginar || null, disabled: ro || null });
+    const corA = h('input', { type: 'color', value: t.corA, disabled: ro || null, 'aria-label': 'Cor principal' });
+    const corB = h('input', { type: 'color', value: t.corB, disabled: ro || null, 'aria-label': 'Cor secundária' });
+    const miniCab = h('div', { class: 'timb-mini' }), miniRod = h('div', { class: 'timb-mini' });
+    const $previa = h('div', { class: 'previa-doc' });
+    let timer = null;
+
+    function miniaturas() {
+      miniCab.innerHTML = ''; miniRod.innerHTML = '';
+      por(miniCab, t.cabImg ? h('img', { src: t.cabImg, alt: 'Imagem do cabeçalho' }) : h('span', { class: 'help' }, 'sem imagem'));
+      por(miniRod, t.rodImg ? h('img', { src: t.rodImg, alt: 'Imagem do rodapé' }) : h('span', { class: 'help' }, 'sem imagem'));
+    }
+    function previa() {
+      clearTimeout(timer);
+      timer = setTimeout(() => { $previa.innerHTML = ''; por($previa, RG.comunicacao.prever(exemploDoc(), t, null)); }, 150);
+    }
+    function refletir() {
+      taCab.value = t.cabLinhas.join('\n'); taRod.value = t.rodLinhas.join('\n'); inpRodNome.value = t.rodNome || '';
+      rngAlt.value = t.cabAlt; rngOpac.value = Math.round(t.rodOpac * 100); chkPag.checked = !!t.paginar; corA.value = t.corA; corB.value = t.corB;
+      if (!inpNome.value && t.nome) inpNome.value = t.nome;
+      miniaturas(); previa();
+    }
+    const linhas = (v) => String(v).split('\n').map((x) => x.trim()).filter(Boolean).slice(0, 8);
+    taCab.addEventListener('input', () => { t.cabLinhas = linhas(taCab.value); previa(); });
+    taRod.addEventListener('input', () => { t.rodLinhas = linhas(taRod.value); previa(); });
+    inpRodNome.addEventListener('input', () => { t.rodNome = inpRodNome.value; previa(); });
+    rngAlt.addEventListener('input', () => { t.cabAlt = +rngAlt.value; previa(); });
+    rngOpac.addEventListener('input', () => { t.rodOpac = +rngOpac.value / 100; previa(); });
+    chkPag.addEventListener('change', () => { t.paginar = chkPag.checked; previa(); });
+    corA.addEventListener('input', () => { t.corA = corA.value; previa(); });
+    corB.addEventListener('input', () => { t.corB = corB.value; previa(); });
+    selUG.addEventListener('change', () => { t.ugId = selUG.value; const g = ugsLivres.find((x) => x.id === t.ugId); t.ugNome = g ? g.nome : ''; if (t.ugId) { t.padrao = false; chkPadrao.checked = false; } });
+
+    const arquivoImagem = (rotulo, aoEscolher, maxW) => {
+      const inp = h('input', { type: 'file', accept: 'image/png,image/jpeg', disabled: ro || null, 'aria-label': rotulo });
+      inp.addEventListener('change', async () => {
+        const f = inp.files[0];
+        if (!f) return;
+        try { aoEscolher(await TT.prepararImagem(f, maxW)); miniaturas(); previa(); } catch (e) { RG.toast(e.message, 'erro'); }
+        inp.value = '';
+      });
+      return inp;
+    };
+
+    const inpDocx = h('input', { type: 'file', accept: '.docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document', disabled: ro || null, 'aria-label': 'Importar de um arquivo do Word' });
+    inpDocx.addEventListener('change', async () => {
+      const f = inpDocx.files[0];
+      if (!f) return;
+      try {
+        const { dados, avisos } = await TT.importarDocx(f);
+        Object.assign(t, dados);
+        if (!String(inpNome.value || '').trim()) { inpNome.value = f.name.replace(/\.docx$/i, '').slice(0, 120); }
+        refletir();
+        RG.toast(avisos.length ? `Importado, com avisos: ${avisos.join(' ')}` : 'Timbrado importado do arquivo. Confira a pré-visualização e ajuste o que precisar.');
+      } catch (e) { RG.toast(e.message, 'erro'); }
+      inpDocx.value = '';
+    });
+
+    const corpo = ro
+      ? [h('p', { class: 'help' }, `${t.nome}${t.ugNome ? ' – ' + t.ugNome : ' (geral)'}. Você não pode editar este timbrado; use “Duplicar” para criar um a partir dele.`), $previa]
+      : [
+        h('div', { class: 'field full' }, h('span', { class: 'lbl' }, 'Importar de um modelo do Word (.docx)'), inpDocx,
+          h('span', { class: 'help' }, 'O arquivo é lido no seu navegador: o cabeçalho (imagem e linhas) e o rodapé (imagem, setor, página e endereço) preenchem o formulário abaixo. O texto do corpo do arquivo é ignorado. Você pode ajustar tudo depois.')),
+        h('div', { class: 'grid' },
+          campo('Nome do timbrado', inpNome, { wide: true, obrigatorio: true }),
+          campo(master ? 'Vinculado à UG' : 'UG', selUG, { wide: true })),
+        master ? h('label', { class: 'check' }, chkPadrao, h('span', {}, 'Padrão da Prefeitura (oferecido a quem não tem timbrado próprio; só vale para timbrados gerais)')) : null,
+        h('label', { class: 'check' }, chkAtivo, h('span', {}, 'Ativo (aparece na escolha do timbrado)')),
+        h('h3', { class: 'sub-titulo' }, 'Cabeçalho'),
+        h('div', { class: 'grid' },
+          campo('Imagem (brasão ou logotipo, PNG ou JPEG)', h('div', {}, arquivoImagem('Imagem do cabeçalho', (u) => { t.cabImg = u; }, 800), miniCab,
+            h('button', { type: 'button', class: 'btn small', onclick: () => { t.cabImg = ''; miniaturas(); previa(); } }, 'Remover imagem')), { wide: true }),
+          campo('Altura da imagem', rngAlt)),
+        campo('Linhas de texto (a primeira em destaque e maiúsculas; uma por linha)', taCab, { full: true }),
+        h('h3', { class: 'sub-titulo' }, 'Rodapé'),
+        h('div', { class: 'grid' },
+          campo('Imagem do rodapé (ocupa a largura da página; PNG ou JPEG)', h('div', {}, arquivoImagem('Imagem do rodapé', (u) => { t.rodImg = u; }, 1600), miniRod,
+            h('button', { type: 'button', class: 'btn small', onclick: () => { t.rodImg = ''; miniaturas(); previa(); } }, 'Remover imagem')), { wide: true }),
+          campo('Opacidade da imagem (%)', rngOpac)),
+        h('div', { class: 'grid' }, campo('Setor (em destaque, antes da numeração)', inpRodNome, { wide: true }), h('label', { class: 'check' }, chkPag, h('span', {}, 'Mostrar “Página X de Y”'))),
+        campo('Endereço e outras linhas (uma por linha)', taRod, { full: true }),
+        h('div', { class: 'grid' }, campo('Cor principal', corA), campo('Cor secundária', corB)),
+        h('h3', { class: 'sub-titulo' }, 'Pré-visualização'), $previa,
+      ];
+
+    const r = await UI.dialogo({
+      titulo: ro ? `Timbrado – ${t.nome}` : novo ? 'Novo timbrado' : `Editar timbrado – ${t.nome}`, largo: true, classe: 'dialog-timbrado',
+      corpo,
+      aoAbrir: () => { miniaturas(); previa(); },
+      botoes: ro ? [{ rotulo: 'Fechar', valor: null }] : [{ rotulo: 'Cancelar', valor: null }, { rotulo: novo ? 'Cadastrar timbrado' : 'Salvar alterações', valor: true, primario: true, enviar: true }],
+      validar: async () => {
+        const g = ugsLivres.find((x) => x.id === selUG.value);
+        if (!master && !g) return 'Você precisa ser gerente de uma UG para cadastrar um timbrado.';
+        Object.assign(t, { nome: inpNome.value, ugId: selUG.value, ugNome: g ? g.nome : '', padrao: !!chkPadrao.checked && !selUG.value, ativo: chkAtivo.checked });
+        try { await TT.salvar(t, est.timbrados || []); } catch (e) { return e.message; }
+        return null;
+      },
+    });
+    if (r && !ro) RG.toast(novo ? 'Timbrado cadastrado.' : 'Timbrado atualizado.');
+  }
+
+  function renderTimbrados($app) {
+    const est = { timbrados: null, ugs: null, erro: null };
+    document.title = 'Timbrados – Fluxos';
+    const master = N.ehMaster();
+    async function alternar(t) {
+      try { await TT.salvar(Object.assign({}, t, { ativo: t.ativo === false }), est.timbrados); RG.toast(t.ativo === false ? 'Timbrado ativado.' : 'Timbrado desativado: as comunicações antigas continuam exibindo-o.'); } catch (e) { RG.toast(e.message, 'erro'); }
+    }
+    function duplicar(t) {
+      const meus = (est.ugs || []).filter((g) => g.ativo !== false);
+      const ug = master ? { id: t.ugId, nome: t.ugNome } : meus[0];
+      dialogoTimbrado(est, Object.assign({}, t, { id: undefined, nome: `${t.nome} (cópia)`, padrao: false, ugId: ug ? ug.id : '', ugNome: ug ? ug.nome || '' : '' }));
+    }
+    function desenhar() {
+      const descricao = 'Papel timbrado das comunicações (CI, ofício e despacho). Há um padrão da Prefeitura e cada UG ou setor pode ter o seu; ao redigir, cada pessoa escolhe qual usar.';
+      if (est.erro) { pagina($app, 'timbrados', 'Timbrados', descricao, null, h('div', { class: 'notice warn' }, est.erro, ' Se as regras do Firestore foram atualizadas, republique-as no console do Firebase.')); return; }
+      if (!est.timbrados || !est.ugs) { pagina($app, 'timbrados', 'Timbrados', descricao, null, UI.carregando()); return; }
+      const podeCriar = master || est.ugs.some((g) => g.ativo !== false);
+      pagina($app, 'timbrados', 'Timbrados', descricao,
+        podeCriar ? h('button', { type: 'button', class: 'btn primary', onclick: () => dialogoTimbrado(est, null) }, '+ Novo timbrado') : null,
+        !podeCriar ? h('div', { class: 'notice info' }, 'Você pode usar os timbrados abaixo nas suas comunicações. Para cadastrar o timbrado da sua UG, é preciso ser gerente de uma UG.') : null,
+        est.timbrados.length ? h('div', { class: 'scroll-x' }, h('table', { class: 'tab-painel' },
+          h('thead', {}, h('tr', {}, ['Timbrado', 'Vinculado a', 'Situação', ''].map((x) => h('th', {}, x)))),
+          h('tbody', {}, est.timbrados.map((t) => h('tr', {},
+            h('td', {}, h('strong', {}, t.nome), t.padrao ? h('span', { class: 'selo sit-ok', style: 'margin-left:8px' }, '★ Padrão') : null,
+              h('div', { class: 'help' }, cat(t.cabLinhas[0] || '', t.rodNome || ''))),
+            h('td', {}, t.ugNome || 'Geral (todos)'),
+            h('td', {}, t.ativo !== false ? h('span', { class: 'selo sit-ok' }, 'Ativo') : h('span', { class: 'selo' }, 'Inativo')),
+            h('td', { class: 'act' },
+              podeEditarTimbrado(est, t) ? h('button', { type: 'button', class: 'btn small', onclick: () => dialogoTimbrado(est, t) }, 'Editar') : h('button', { type: 'button', class: 'btn small', onclick: () => dialogoTimbrado(est, t, true) }, 'Ver'),
+              podeCriar ? h('button', { type: 'button', class: 'btn small', onclick: () => duplicar(t) }, 'Duplicar') : null,
+              podeEditarTimbrado(est, t) ? h('button', { type: 'button', class: 'btn small', onclick: () => alternar(t) }, t.ativo !== false ? 'Desativar' : 'Ativar') : null))))))
+          : h('div', { class: 'empty-state' }, 'Nenhum timbrado cadastrado.',
+            h('div', { class: 'help' }, master ? 'Clique em “+ Novo timbrado” e importe o arquivo do Word com o papel timbrado da Prefeitura; marque-o como padrão.' : 'Peça ao contador que cadastre o timbrado padrão da Prefeitura, ou cadastre o da sua UG.')));
+    }
+    desenhar();
+    const falha = (m) => { est.erro = m; desenhar(); };
+    const paradas = [
+      TT.assinar((l) => { est.timbrados = l; desenhar(); }, falha),
+      N.assinarUGs((l) => { est.ugs = l; desenhar(); }, falha),
+    ];
+    return () => paradas.forEach((p) => p());
+  }
+
+  RG.fluxosAdmin = { renderSetores, renderAssuntos, renderTimbrados };
 })(window.RG = window.RG || {});
