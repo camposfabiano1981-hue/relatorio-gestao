@@ -333,7 +333,7 @@
       F.assinarFluxos((l) => { est.fluxos = l; atualizar(); }, falha),
       N.assinarUGs((l) => { est.ugs = l; atualizar(); }, falha),
       F.assinarSetores((l) => { est.setores = l; atualizar(); }, falha),
-      F.assinarAssuntos((l) => { est.assuntos = l; desenharLista(); }, falha),
+      F.assinarAssuntos((l) => { est.assuntos = l; F.garantirAssuntoGeral(l); desenharLista(); }, falha),
     ];
     return () => paradas.forEach((p) => p());
   }

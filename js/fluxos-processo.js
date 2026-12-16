@@ -167,7 +167,7 @@
       if (a.cancelamento === null) mais.push({ rotulo: 'Cancelar o último trâmite', acao: acaoCancelar, perigo: true });
       if (f.layout === 'retencoes_reinf' && a.informacao === null && f.status === 'tramitando') mais.push({ rotulo: 'Registrar transmissão da EFD-Reinf', acao: acaoTransmissao });
       if (mais.length) mais.push(null);
-      mais.push({ rotulo: 'Conferir selos', acao: acaoConferirSelos }, { rotulo: 'Baixar PDF (conteúdo e tramitação)', acao: acaoPDF });
+      mais.push({ rotulo: 'Conferir selos', acao: acaoConferirSelos }, { rotulo: 'Baixar PDF do processo (com os anexos)', acao: acaoPDF });
       if (meu) {
         mais.push(null, { rotulo: fav ? 'Remover dos favoritos' : 'Marcar como favorito', acao: () => estadoPessoal(() => F.favoritar(f, !fav), fav ? 'Removido dos favoritos.' : 'Marcado como favorito.') });
         mais.push({ rotulo: 'Marcar como não lido', acao: () => estadoPessoal(() => F.marcarLido(f, false), 'Marcado como não lido.') });
@@ -435,7 +435,16 @@
     }
 
     async function acaoPDF() {
-      try { RG.download(await RG.fluxosPDF.gerar(est.f, est.tramites, est.arquivos, { setores: est.setores, ugs: est.ugs, assunto: assunto() }), `processo-${est.f.ano}-${est.f.numero}.pdf`); } catch (e) { RG.toast('Não foi possível gerar o PDF: ' + e.message, 'erro'); }
+      const ctx = { setores: est.setores, ugs: est.ugs, assunto: assunto() };
+      try {
+        const temAnexos = est.arquivos.length > 0;
+        if (temAnexos) estado('Montando o PDF com os anexos…');
+        const blob = await RG.fluxosPDF.gerarCompleto(est.f, est.tramites, est.arquivos, ctx, (m) => estado(m));
+        RG.download(blob, `processo-${est.f.ano}-${est.f.numero}.pdf`);
+        estado(salvoJSON === JSON.stringify(dados) ? 'Salvo' : '');
+        if (blob.problemas && blob.problemas.length) RG.toast(`PDF gerado, mas houve problema ao incorporar: ${blob.problemas.join(', ')}. Veja a folha de aviso no PDF.`, 'erro');
+        else RG.toast(temAnexos ? 'PDF do processo gerado, com os anexos e o carimbo do selo em cada página.' : 'PDF do processo gerado.');
+      } catch (e) { estado(''); RG.toast('Não foi possível gerar o PDF: ' + e.message, 'erro'); }
     }
 
     // --- Conteúdo ---
@@ -587,7 +596,17 @@
         h('p', { class: 'card-desc' }, 'Até 3 MB por arquivo. O SHA-256 de cada arquivo entra no selo do trâmite em que ele é enviado.'),
         est.arquivos.length ? h('ul', { class: 'lista-anexos' }, est.arquivos.map((a) => h('li', {},
           h('div', { class: 'anexo-nome' }, h('strong', {}, a.arquivo), h('div', { class: 'help' }, cat(kb(a.tamanho), `por ${a.nome}`, UI.relativo(a.em)), ' · SHA-256 ', mono(a.sha256))),
-          h('span', { class: 'selo ' + (a.tramite != null ? 'sit-ok' : 'sit-alerta') }, a.tramite != null ? `Selado no trâmite ${a.tramite}` : 'Aguardando selo'),
+          h('span', { class: 'selo ' + (a.tramite != null ? 'sit-ok' : 'sit-alerta') }, a.tramite != null ? `Selado no trâmite ${a.tramite}${seloDoTramite(a.tramite)}` : 'Aguardando selo'),
+          /\.(pdf|png|jpe?g)$/i.test(a.arquivo) ? h('button', { type: 'button', class: 'btn small', onclick: async (e) => {
+            const b = e.currentTarget; b.disabled = true;
+            try {
+              const r = await F.lerAnexo(est.f.id, a);
+              if (!r.confere) RG.toast('ATENÇÃO: o hash do arquivo não confere com o registrado.', 'erro');
+              const url = URL.createObjectURL(r.blob);
+              if (!window.open(url, '_blank')) RG.toast('O navegador bloqueou a janela. Permita pop-ups ou use Baixar.', 'erro');
+              setTimeout(() => URL.revokeObjectURL(url), 120000);
+            } catch (er) { RG.toast(er.message, 'erro'); } finally { b.disabled = false; }
+          } }, 'Abrir') : null,
           h('button', { type: 'button', class: 'btn small', onclick: async (e) => {
             const b = e.currentTarget; b.disabled = true;
             try { const r = await F.lerAnexo(est.f.id, a); if (!r.confere) RG.toast('ATENÇÃO: o hash do arquivo não confere com o registrado.', 'erro'); RG.download(r.blob, a.arquivo); } catch (er) { RG.toast(er.message, 'erro'); } finally { b.disabled = false; }
@@ -600,6 +619,8 @@
           entrada, conferir));
       if (modoEd) atualizarVerificacao();
     }
+
+    const seloDoTramite = (seq) => { const t = est.tramites.find((x) => x.seq === seq); return t ? ` · selo ${Sel.codigo(t.hash)}` : ''; };
 
     // --- Linha do tempo ---
 

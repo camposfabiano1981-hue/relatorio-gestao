@@ -257,7 +257,7 @@
     desenhar();
     const falha = (m) => { est.erro = m; desenhar(); };
     const paradas = [
-      F.assinarAssuntos((l) => { est.assuntos = l; desenhar(); }, falha),
+      F.assinarAssuntos((l) => { est.assuntos = l; F.garantirAssuntoGeral(l); desenhar(); }, falha),
       F.assinarSetores((l) => { est.setores = l; desenhar(); }, falha),
       N.assinarUsuarios((l) => { est.usuarios = l; desenhar(); }, falha),
     ];

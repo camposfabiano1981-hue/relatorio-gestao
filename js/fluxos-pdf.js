@@ -1,7 +1,9 @@
 /*
- * PDF do processo: o conteúdo (comunicação interna das retenções, ou texto e campos do assunto), os
- * anexos e o registro de tramitação com os selos SHA-256 completos. Usa o pdfmake de vendor/ (mesmo do
- * Relatório de Gestão).
+ * PDF do processo: o conteúdo (comunicação interna das retenções, ou texto e campos do assunto), o índice de
+ * anexos e o registro de tramitação com os selos SHA-256 completos (pdfmake). Em seguida, os documentos anexos
+ * são incorporados ao PDF (pdf-lib, de vendor/), cada página com um carimbo: nome, SHA-256 do arquivo e o selo do
+ * trâmite que o selou; todas as folhas recebem a numeração "Fls. n/N". Anexos que não são PDF nem imagem entram
+ * como folha de identificação (nome, tamanho e hash), pois não podem ser convertidos.
  */
 (function (RG) {
   'use strict';
@@ -74,7 +76,7 @@
     const destino = primeiroEnvio ? nomes(primeiroEnvio.para) : '';
     const sit = RG.fluxos.situacao(f).rotulo;
 
-    const anexosSelados = arquivos.filter((a) => a.tramite != null);
+    const anexos = ordenarAnexos(arquivos);
     const conteudo = [
       { text: `PROCESSO ${RG.fluxos.rotuloNumero(f)}`, style: 'titulo' },
       quadro([['Título', f.titulo], ['Assunto', f.assuntoNome || ''], ['Aberto por', `${f.criadoPorNome}${f.criadoEm ? ' em ' + dh(f.criadoEm) : ''}`], ['Situação', sit]]),
@@ -83,10 +85,12 @@
     else conteudo.push(...conteudoGeral(f, dados, ctx.assunto));
 
     conteudo.push({ text: 'Anexos', style: 'sub' });
-    conteudo.push(anexosSelados.length
-      ? tabela(['*', 54, 270], [cab('Arquivo'), cab('Tamanho', 'right'), cab('SHA-256 do arquivo')],
-        anexosSelados.map((a) => [celula(a.arquivo), celula(`${(a.tamanho / 1024).toFixed(0)} KB`, { alignment: 'right' }), celula(a.sha256, { fontSize: 6.5 })]))
-      : { text: 'Nenhum anexo selado.', fontSize: 9, margin: [0, 2, 0, 8] });
+    conteudo.push(anexos.length
+      ? tabela([18, '*', 40, 52, 232], [cab('Nº', 'center'), cab('Arquivo'), cab('Tamanho', 'right'), cab('Selado em'), cab('SHA-256 do arquivo')],
+        anexos.map((a, i) => [celula(i + 1, { alignment: 'center' }), celula(a.arquivo), celula(`${(a.tamanho / 1024).toFixed(0)} KB`, { alignment: 'right' }),
+          celula(a.tramite != null ? `trâmite ${a.tramite}` : 'aguardando selo', { fontSize: 7.5 }), celula(a.sha256, { fontSize: 6.3 })]))
+      : { text: 'Nenhum anexo.', fontSize: 9, margin: [0, 2, 0, 8] });
+    if (anexos.length && ctx.incorporar) conteudo.push({ text: 'Os documentos anexos seguem nas folhas seguintes, cada página com o carimbo do selo.', fontSize: 8.5, color: '#5d6677', margin: [0, 0, 0, 4] });
 
     conteudo.push({ text: 'Registro de tramitação e selos', style: 'sub', pageBreak: 'before' });
     conteudo.push({
@@ -116,11 +120,17 @@
         titulo: { fontSize: 14, bold: true, color: NAVY, alignment: 'center', margin: [0, 0, 0, 4] },
         sub: { fontSize: 11.5, bold: true, color: NAVY, margin: [0, 8, 0, 2] },
       },
-      footer: (pagina, total) => ({ text: `Processo ${RG.fluxos.rotuloNumero(f)} · ${f.titulo} · página ${pagina} de ${total}`, alignment: 'center', fontSize: 8, color: '#5d6677', margin: [0, 12, 0, 0] }),
+      footer: (pagina, total) => ({ text: ctx.incorporar ? `Processo ${RG.fluxos.rotuloNumero(f)} · ${f.titulo}` : `Processo ${RG.fluxos.rotuloNumero(f)} · ${f.titulo} · página ${pagina} de ${total}`, alignment: 'center', fontSize: 8, color: '#5d6677', margin: [0, 12, 0, 0] }),
       content: conteudo,
     };
   }
 
+  /** Anexos na ordem em que foram selados (os ainda sem selo, por último). */
+  function ordenarAnexos(arquivos) {
+    return (arquivos || []).map((a, i) => ({ a, i })).sort((x, y) => (x.a.tramite == null ? 1e9 : x.a.tramite) - (y.a.tramite == null ? 1e9 : y.a.tramite) || x.i - y.i).map((x) => x.a);
+  }
+
+  /** PDF só com o conteúdo, o índice de anexos e o registro de tramitação. */
   function gerar(f, tramites, arquivos, ctx) {
     if (!window.pdfMake) return Promise.reject(new Error('Biblioteca PDF não carregada.'));
     return new Promise((resolve, reject) => {
@@ -128,5 +138,144 @@
     });
   }
 
-  RG.fluxosPDF = { gerar };
+  // ---------- Incorporação dos anexos (pdf-lib) ----------
+
+  const FAIXA = 38; // altura reservada ao carimbo, na parte de baixo de cada página incorporada
+  const AZUL = () => window.PDFLib.rgb(0.12, 0.22, 0.39);
+  /** Só caracteres que as fontes padrão do PDF (WinAnsi) conseguem desenhar. */
+  const seguro = (t) => String(t == null ? '' : t).replace(/[‐‑]/g, '-').replace(/[^\x20-\x7E -ÿ–—‘’“”•…]/g, '?');
+
+  function tipoDe(a) {
+    const nome = String(a.arquivo || '').toLowerCase(), mime = String(a.tipo || '').toLowerCase();
+    if (mime === 'application/pdf' || nome.endsWith('.pdf')) return 'pdf';
+    if (mime === 'image/png' || nome.endsWith('.png')) return 'png';
+    if (mime === 'image/jpeg' || nome.endsWith('.jpg') || nome.endsWith('.jpeg')) return 'jpg';
+    return 'outro';
+  }
+
+  /** Quebra o texto em linhas que caibam na largura. */
+  function quebrar(texto, fonte, tamanho, largura) {
+    const linhas = [];
+    let atual = '';
+    String(texto).split(/\s+/).forEach((p) => {
+      const tent = atual ? `${atual} ${p}` : p;
+      if (fonte.widthOfTextAtSize(tent, tamanho) <= largura || !atual) atual = tent; else { linhas.push(atual); atual = p; }
+    });
+    if (atual) linhas.push(atual);
+    return linhas;
+  }
+
+  /** Carimbo na faixa inferior da página: documento, hash do arquivo e selo do trâmite. */
+  function carimbar(page, ctx, info, pg, npg) {
+    const { fonte, negrito, f, tramites } = ctx;
+    const W = page.getWidth();
+    const t = info.a.tramite != null ? tramites.find((x) => x.seq === info.a.tramite) : null;
+    const linhas = [
+      `Processo ${RG.fluxos.rotuloNumero(f)} · Documento ${info.n} de ${info.total}: ${info.a.arquivo}${npg > 1 ? ` · página ${pg} de ${npg} do documento` : ''}`,
+      `SHA-256 do arquivo: ${info.a.sha256}`,
+      t ? `Selado no trâmite ${t.seq} (${RG.fluxos.TIPOS[t.tipo] || t.tipo}) em ${dh(t.instante)} por ${t.nome} · Selo ${RG.selo.codigo(t.hash)}`
+        : 'AGUARDANDO SELO: este anexo ainda não foi selado por um trâmite.',
+    ].map(seguro);
+    page.drawLine({ start: { x: 28, y: FAIXA - 2 }, end: { x: W - 28, y: FAIXA - 2 }, thickness: 0.6, color: AZUL() });
+    linhas.forEach((ln, i) => {
+      const tam = Math.min(6.6, (W - 120) / Math.max(1, fonte.widthOfTextAtSize(ln, 1)));
+      page.drawText(ln, { x: 28, y: FAIXA - 11 - i * 9, size: tam, font: i === 0 ? negrito : fonte, color: AZUL() });
+    });
+  }
+
+  /** Folha com o texto dado (anexo não incorporável ou com problema). */
+  function folhaAviso(doc, ctx, info, titulo, mensagem) {
+    const { fonte, negrito } = ctx;
+    const page = doc.addPage([595.28, 841.89]);
+    page.drawText(seguro(titulo), { x: 57, y: 770, size: 13, font: negrito, color: AZUL() });
+    let y = 744;
+    const a = info.a;
+    [`Arquivo: ${a.arquivo}`, `Tamanho: ${(a.tamanho / 1024).toFixed(0)} KB · Tipo: ${a.tipo || 'não informado'}`, `SHA-256: ${a.sha256}`, `Enviado por: ${a.nome || '—'}`]
+      .forEach((ln) => { quebrar(seguro(ln), fonte, 9.5, 480).forEach((l) => { page.drawText(l, { x: 57, y, size: 9.5, font: fonte }); y -= 13; }); });
+    y -= 8;
+    quebrar(seguro(mensagem), fonte, 10, 480).forEach((l) => { page.drawText(l, { x: 57, y, size: 10, font: fonte }); y -= 14; });
+    carimbar(page, ctx, info, 1, 1);
+  }
+
+  async function incorporarPdf(doc, ctx, info, bytes) {
+    const { PDFDocument, degrees } = window.PDFLib;
+    const origem = await PDFDocument.load(bytes, { updateMetadata: false });
+    const paginas = origem.getPages();
+    if (!paginas.length) throw new Error('o PDF não tem páginas.');
+    const embutidas = await doc.embedPages(paginas);
+    embutidas.forEach((emb, i) => {
+      const ang = (((paginas[i].getRotation().angle % 360) + 360) % 360);
+      const w0 = emb.width, h0 = emb.height;
+      const W = ang % 180 ? h0 : w0, H = ang % 180 ? w0 : h0;
+      // a página original é desenhada inteira, sem reduzir, e a página ganha uma faixa extra embaixo para o carimbo
+      const page = doc.addPage([W, H + FAIXA]);
+      const op = {};
+      if (ang === 0) page.drawPage(emb, Object.assign(op, { x: 0, y: FAIXA }));
+      else if (ang === 90) page.drawPage(emb, Object.assign(op, { x: 0, y: FAIXA + H, rotate: degrees(-90) }));
+      else if (ang === 180) page.drawPage(emb, Object.assign(op, { x: W, y: FAIXA + H, rotate: degrees(-180) }));
+      else page.drawPage(emb, Object.assign(op, { x: W, y: FAIXA, rotate: degrees(-270) }));
+      carimbar(page, ctx, info, i + 1, embutidas.length);
+    });
+  }
+
+  async function incorporarImagem(doc, ctx, info, bytes, tipo) {
+    const img = tipo === 'png' ? await doc.embedPng(bytes) : await doc.embedJpg(bytes);
+    const paisagem = img.width > img.height * 1.15;
+    const W = paisagem ? 841.89 : 595.28, H = paisagem ? 595.28 : 841.89;
+    const page = doc.addPage([W, H]);
+    const m = 36, areaW = W - 2 * m, areaH = H - FAIXA - 2 * m;
+    const esc = Math.min(areaW / img.width, areaH / img.height, 1.5);
+    const w = img.width * esc, h = img.height * esc;
+    page.drawImage(img, { x: (W - w) / 2, y: FAIXA + m + (areaH - h) / 2, width: w, height: h });
+    carimbar(page, ctx, info, 1, 1);
+  }
+
+  /**
+   * PDF completo do processo: o PDF-resumo (conteúdo, índice de anexos e tramitação) seguido dos documentos
+   * anexos, com o carimbo do selo em cada página e a numeração de folhas.
+   */
+  async function gerarCompleto(f, tramites, arquivos, ctx, aoProgresso) {
+    ctx = Object.assign({}, ctx);
+    const lista = ordenarAnexos(arquivos);
+    if (!lista.length || !window.PDFLib) return gerar(f, tramites, arquivos, ctx);
+    const { PDFDocument, StandardFonts } = window.PDFLib;
+    ctx.incorporar = true;
+    const base = await gerar(f, tramites, arquivos, ctx);
+    const doc = await PDFDocument.load(await base.arrayBuffer());
+    const c = { fonte: await doc.embedFont(StandardFonts.Helvetica), negrito: await doc.embedFont(StandardFonts.HelveticaBold), f, tramites };
+    const problemas = [];
+    for (let i = 0; i < lista.length; i++) {
+      const a = lista[i];
+      const info = { a, n: i + 1, total: lista.length };
+      if (aoProgresso) aoProgresso(`Incorporando o anexo ${i + 1} de ${lista.length}: ${a.arquivo}…`);
+      const antes = doc.getPageCount();
+      try {
+        const r = await RG.fluxos.lerAnexo(f.id, a);
+        if (!r.confere) { folhaAviso(doc, c, info, 'ATENÇÃO: o arquivo não confere com o hash registrado', 'O conteúdo guardado no servidor tem SHA-256 diferente do registrado no selo do processo (arquivo alterado ou corrompido). O conteúdo não foi incorporado a este PDF.'); problemas.push(a.arquivo); continue; }
+        const bytes = new Uint8Array(await r.blob.arrayBuffer());
+        const tipo = tipoDe(a);
+        if (tipo === 'pdf') await incorporarPdf(doc, c, info, bytes);
+        else if (tipo === 'png' || tipo === 'jpg') await incorporarImagem(doc, c, info, bytes, tipo);
+        else folhaAviso(doc, c, info, 'Documento anexo: arquivo não incorporável ao PDF', 'Este tipo de arquivo (planilha, XML, texto ou outro) não pode ser convertido em páginas. Ele está guardado no processo: use o botão Baixar em Anexos. O SHA-256 acima identifica o arquivo e consta do selo do trâmite.');
+      } catch (e) {
+        while (doc.getPageCount() > antes) doc.removePage(doc.getPageCount() - 1);
+        folhaAviso(doc, c, info, 'Documento anexo: não foi possível incorporar ao PDF', `Motivo: ${e.message}. O arquivo continua guardado no processo (botão Baixar em Anexos).`);
+        problemas.push(a.arquivo);
+      }
+    }
+    // numeração de folhas em todas as páginas
+    const n = doc.getPageCount();
+    doc.getPages().forEach((page, k) => {
+      const txt = `Fls. ${k + 1}/${n}`;
+      const w = c.negrito.widthOfTextAtSize(txt, 8);
+      page.drawText(txt, { x: page.getWidth() - 28 - w, y: 8, size: 8, font: c.negrito, color: AZUL() });
+    });
+    doc.setTitle(seguro(`Processo ${RG.fluxos.rotuloNumero(f)} - ${f.titulo}`));
+    const saida = await doc.save();
+    const blob = new Blob([saida], { type: 'application/pdf' });
+    blob.problemas = problemas;
+    return blob;
+  }
+
+  RG.fluxosPDF = { gerar, gerarCompleto };
 })(window.RG = window.RG || {});

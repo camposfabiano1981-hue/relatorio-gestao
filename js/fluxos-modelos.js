@@ -85,6 +85,27 @@
     livre: 'A critério de quem encaminha',
   };
 
+  // ---------- Assunto padrão: processo geral ----------
+
+  const ID_ASSUNTO_GERAL = 'processo-geral';
+
+  /** Assunto instalado sozinho para o contador: processo livre, sem roteiro, para qualquer documento ou despacho. */
+  function assuntoGeral() {
+    return {
+      nome: 'Processo geral (documentos e despachos)',
+      tipo: 'Geral',
+      descricao: 'Processo livre, sem roteiro: descreva o assunto, anexe os documentos e encaminhe a qualquer pessoa ou setor.',
+      layout: 'geral',
+      ativo: true,
+      exigeAnexo: false,
+      permitePular: true,
+      prazoAbertura: { tipo: 'sem', valor: 0 },
+      aberturaSetores: [],
+      campos: [],
+      roteiro: [],
+    };
+  }
+
   // ---------- Assunto padrão: retenções da EFD-Reinf ----------
 
   /** Assunto instalável em "Assuntos": o GAF elabora a CI e envia ao contador da UG, que confere e transmite. */
@@ -219,6 +240,6 @@
   RG.fluxosModelos = {
     LAYOUTS, DECLARACOES, EVENTOS_REINF, TIPOS_PRAZO, TIPOS_DESTINO, TIPOS_CAMPO, COMP_RE,
     rotuloCompetencia, diaDoMesSeguinte, somarDias, somarUteis, calcularPrazo, rotuloPrazo, tituloReinf,
-    assuntoReinf, normalizarAssunto, ROTEIRO_VAZIO, numero,
+    assuntoReinf, assuntoGeral, ID_ASSUNTO_GERAL, normalizarAssunto, ROTEIRO_VAZIO, numero,
   };
 })(window.RG = window.RG || {});

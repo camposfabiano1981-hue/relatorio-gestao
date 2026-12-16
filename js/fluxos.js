@@ -731,6 +731,23 @@
     return { jaExistia: false, id: await salvarAssunto(Object.assign(M.assuntoReinf(), { id: 'retencoes-reinf' })) };
   }
 
+  /** Cria o assunto "Processo geral" (id fixo, não duplica; se o contador o desativou, não o recria). */
+  async function instalarAssuntoGeral() {
+    const { db, erro } = I();
+    const ref = db.doc('assuntos/' + M.ID_ASSUNTO_GERAL);
+    try { if ((await ref.get({ source: 'server' })).exists) return { jaExistia: true, id: ref.id }; } catch (e) { throw erro(e); }
+    return { jaExistia: false, id: await salvarAssunto(Object.assign(M.assuntoGeral(), { id: M.ID_ASSUNTO_GERAL })) };
+  }
+
+  let geralVerificado = false;
+  /** Para o contador: garante, uma vez por sessão, que o assunto "Processo geral" exista (sem avisar nem falhar). */
+  function garantirAssuntoGeral(assuntos) {
+    if (geralVerificado || !RG.nuvem.ehMaster() || !assuntos) return;
+    geralVerificado = true;
+    if (assuntos.some((a) => a.id === M.ID_ASSUNTO_GERAL)) return;
+    instalarAssuntoGeral().catch(() => { geralVerificado = false; });
+  }
+
   RG.fluxos = {
     TIPOS, ACOES, TIPOS_ENCAM,
     situacao, rotuloNumero, avaliar, pode, ultimoEncaminhamento,
@@ -741,6 +758,6 @@
     criarProcesso, salvarConteudo, descartarRascunho, tramitar,
     marcarVisto, marcarLido, marcarLidos, favoritar, arquivarParaMim, arquivarNoSetor,
     anexar, removerAnexo, lerAnexo, verificarSelos,
-    salvarSetor, sincronizarSetor, salvarAssunto, instalarAssuntoReinf,
+    salvarSetor, sincronizarSetor, salvarAssunto, instalarAssuntoReinf, instalarAssuntoGeral, garantirAssuntoGeral,
   };
 })(window.RG = window.RG || {});

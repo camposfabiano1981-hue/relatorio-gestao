@@ -17,6 +17,8 @@ const path = require('path');
 const crypto = require('crypto');
 const os = require('os');
 const { chromium } = require('playwright');
+const { execFileSync } = require('child_process');
+const PDFLIB = require('../../vendor/pdf-lib.min.js');
 
 const RAIZ = path.resolve(__dirname, '../..');
 const SAIDA = path.resolve(process.argv[2] || path.join(__dirname, 'saida'));
@@ -171,7 +173,20 @@ async function baixar(page, acionar) {
 }
 
 const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
-const PDF = Buffer.from('%PDF-1.4\n% relatório de retenções de teste (SCPI)\n1 0 obj << /Type /Catalog >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF\n' + 'linha de dados '.repeat(400));
+/** PDFs reais (para a incorporação ao PDF do processo): dois com 2 páginas e 1 página girada em 90 graus. */
+async function pdfReal(paginas, girar) {
+  const doc = await PDFLIB.PDFDocument.create();
+  const fonte = await doc.embedFont(PDFLIB.StandardFonts.Helvetica);
+  for (let i = 1; i <= paginas; i++) {
+    const p = doc.addPage([595, 842]);
+    p.drawText(`CONTEUDO-ORIGINAL pagina ${i} de ${paginas}`, { x: 60, y: 760, size: 16, font: fonte });
+    p.drawText('RODAPE-ORIGINAL', { x: 60, y: 12, size: 10, font: fonte });
+    if (girar) p.setRotation(PDFLIB.degrees(90));
+  }
+  return Buffer.from(await doc.save());
+}
+const PNG_1X1 = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+let PDF = Buffer.from('%PDF-1.4\n% relatório de retenções de teste (SCPI)\n1 0 obj << /Type /Catalog >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF\n' + 'linha de dados '.repeat(400));
 
 
 // ---------- Auxiliares do roteiro ----------
@@ -211,6 +226,7 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
 
 (async () => {
   fs.mkdirSync(SAIDA, { recursive: true });
+  PDF = await pdfReal(1); // PDF de verdade nos anexos (o PDF completo do processo os incorpora)
   await new Promise((r) => servidor.listen(PORTA, '127.0.0.1', r));
 
   // Semente: contadores, gerentes, UGs e os setores dos GAFs (o setor Contabilidade é cadastrado pela tela)
@@ -294,8 +310,9 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
 
   await bruno.click('button:has-text("+ Novo processo")');
   d = dialogo(bruno);
-  afirmar((await d.locator('select[name=assunto] option').count()) === 2, 'o gerente pode abrir os dois assuntos ativos');
+  afirmar((await d.locator('select[name=assunto] option').count()) === 3 && (await d.locator('select[name=assunto] option', { hasText: 'Processo geral (documentos e despachos)' }).count()) === 1, 'o gerente pode abrir os três assuntos ativos, inclusive o “Processo geral”, que o sistema instala sozinho para o contador');
   await d.locator('select[name=assunto]').selectOption({ label: 'Retenções do mês – EFD-Reinf' });
+  afirmar(!(await d.locator('input[name=titulo]').isVisible()) && (await d.locator('input[name=competencia]').isVisible()), 'ao escolher as retenções, o diálogo esconde o campo “Título” e mostra a competência');
   afirmar((await d.locator('select[name=ug] option').count()) === 1, 'o gerente só pode abrir processo da sua própria UG');
   afirmar((await d.locator('select[name=setor]').inputValue()) === 'gafsaude', 'o processo é aberto, por padrão, em nome do setor do gerente');
   await d.locator('input[name=competencia]').fill(COMP);
@@ -589,6 +606,15 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   await bruno.locator('.proc-grid label.field', { hasText: 'Descrição' }).locator('textarea').fill('Solicito 20 resmas de papel A4 e 10 canetas.');
   await bruno.locator('.proc-grid label.field', { hasText: 'Quantidade' }).locator('input').fill('30');
   await salvo(bruno);
+  const PDF2 = await pdfReal(2), PDFGIRADO = await pdfReal(1, true);
+  const cartaoMat = bruno.locator('section.card:has(h2:text-is("Anexos"))');
+  const lote = [['pedido-2-paginas.pdf', 'application/pdf', PDF2], ['pagina-girada.pdf', 'application/pdf', PDFGIRADO], ['foto.png', 'image/png', PNG_1X1], ['planilha.txt', 'text/plain', Buffer.from('item;qtd\npapel;20\n')]];
+  for (const [i, [nome, mimeType, buffer]] of lote.entries()) {
+    await cartaoMat.locator('input[type=file]').first().setInputFiles({ name: nome, mimeType, buffer });
+    await bruno.locator('.lista-anexos li', { hasText: nome }).waitFor();
+    afirmar((await bruno.locator('.lista-anexos li').count()) === i + 1, `anexo “${nome}” adicionado ao processo`);
+  }
+  afirmar((await bruno.locator('.lista-anexos li', { hasText: 'foto.png' }).locator('button', { hasText: 'Abrir' }).count()) === 1 && (await bruno.locator('.lista-anexos li', { hasText: 'planilha.txt' }).locator('button', { hasText: 'Abrir' }).count()) === 0, 'PDF e imagem têm o botão “Abrir”; outros tipos só “Baixar”');
   await barra(bruno, 'Enviar').click();
   d = dialogo(bruno);
   await d.locator('.sug-roteiro', { hasText: 'Analisar o pedido' }).waitFor();
@@ -600,6 +626,26 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   await bruno.locator('.roteiro .passo.atual', { hasText: 'Analisar o pedido' }).waitFor();
   ok('o painel do roteiro destaca a etapa atual');
 
+  // PDF completo: o resumo do processo + os anexos, cada página carimbada com o selo
+  const li0 = bruno.locator('.lista-anexos li', { hasText: 'pedido-2-paginas.pdf' });
+  await li0.locator('.selo', { hasText: /Selado no trâmite 1 · selo [0-9A-F]{4}-/ }).waitFor();
+  ok('o cartão de anexos mostra o trâmite e o código do selo de cada anexo');
+  const completo = await baixar(bruno, async () => { await bruno.locator('.barra-processo .menu-susp > button', { hasText: 'Mais' }).click(); await bruno.locator('.menu-susp-lista:not([hidden]) button', { hasText: 'Baixar PDF do processo (com os anexos)' }).click(); });
+  fs.writeFileSync(path.join(SAIDA, 'fluxos-processo-completo.pdf'), completo.bytes);
+  const docC = await PDFLIB.PDFDocument.load(completo.bytes);
+  const nPag = docC.getPageCount();
+  let texto = '';
+  try { texto = execFileSync('pdftotext', ['-layout', path.join(SAIDA, 'fluxos-processo-completo.pdf'), '-'], { encoding: 'utf8' }); } catch (e) { texto = ''; }
+  const semBase = nPag - (2 + 1 + 1 + 1); // pedido (2 páginas) + girada + imagem + aviso do .txt
+  afirmar(semBase >= 2 && semBase <= 3, `PDF completo tem ${nPag} páginas: resumo e tramitação (${semBase}) mais as 5 páginas dos anexos`);
+  if (texto) {
+    const hashPedido = sha(PDF2);
+    afirmar(texto.includes('CONTEUDO-ORIGINAL pagina 1 de 2') && texto.includes('CONTEUDO-ORIGINAL pagina 2 de 2') && texto.includes('RODAPE-ORIGINAL'), 'o conteúdo original do PDF anexo aparece no PDF do processo, inteiro (inclusive o rodapé)');
+    afirmar(texto.includes('Documento 1 de 4: pedido-2-paginas.pdf') && texto.includes('SHA-256 do arquivo: ' + hashPedido) && /Selado no trâmite 1 \(Enviou o processo\)|Selado no trâmite 1/.test(texto), 'cada página anexada leva o carimbo: documento, SHA-256 do arquivo e trâmite do selo');
+    afirmar(texto.includes('Documento 4 de 4: planilha.txt') && texto.includes('não incorporável ao PDF'), 'anexo que não é PDF nem imagem entra como folha de identificação, com o hash');
+    afirmar(new RegExp(`Fls\\. 1/${nPag}`).test(texto) && new RegExp(`Fls\\. ${nPag}/${nPag}`).test(texto), 'todas as folhas são numeradas (Fls. n/N)');
+  } else ok('(pdftotext indisponível: conferência do texto do PDF completo dispensada)');
+
   await carla.goto(BASE + '#/fluxos');
   await carla.locator('.caixa-aba', { hasText: 'CONT' }).click();
   const linhaMat = carla.locator('tr.linha-fluxo', { hasText: 'Material de expediente' });
@@ -608,6 +654,34 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   await esperar(async () => (await fluxo(ID2)).arquivadoSetores.includes(CONT));
   await carla.locator('tr.linha-fluxo', { hasText: 'Material de expediente' }).waitFor({ state: 'detached' });
   ok('arquivar no setor tira o processo da caixa de entrada do setor');
+
+  // ===== 7b. Assunto “Processo geral”: tramitação livre, sem roteiro =====
+  console.log('Processo geral sem roteiro');
+  await bruno.goto(BASE + '#/fluxos');
+  await bruno.click('button:has-text("+ Novo processo")');
+  d = dialogo(bruno);
+  await d.locator('select[name=assunto]').selectOption({ label: 'Processo geral (documentos e despachos)' });
+  await d.locator('input[name=titulo]').fill('Ofício avulso para a Educação');
+  await d.locator('button[type=submit]').click();
+  await bruno.locator('h1', { hasText: 'Ofício avulso' }).waitFor();
+  const ID3 = `${ANO}-3`;
+  f = await fluxo(ID3);
+  afirmar(f.assuntoId === 'processo-geral' && f.layout === 'geral' && f.status === 'rascunho', 'o “Processo geral” abre um processo livre (assunto instalado pelo sistema)');
+  await bruno.locator('.proc-grid label.field', { hasText: 'Descrição' }).locator('textarea').fill('Encaminho o ofício anexo para conhecimento da Educação.');
+  await salvo(bruno);
+  await barra(bruno, 'Enviar').click();
+  d = dialogo(bruno);
+  await d.locator('.sel-busca').first().fill('Diego');
+  await d.locator('.sug-item', { hasText: 'Diego Gerente' }).first().click();
+  await d.locator('.sel-destinos').nth(1).locator('.sel-busca').fill('Ana');
+  await d.locator('.sel-destinos').nth(1).locator('.sug-item', { hasText: 'Ana Contadora' }).first().click();
+  await assinar(bruno, BRUNO.senha, 'Assinar e enviar');
+  await toast(bruno, 'Processo enviado');
+  f = await aguardarSeq(ID3, 1);
+  afirmar(f.comUids.join() === DIEGO.uid && f.copiaPara.includes(ANA.uid) && f.etapa === 1, 'sem roteiro, o autor envia a quem quiser (pessoa em “Para” e cópia a outra)');
+  await diego.goto(BASE + '#/fluxos');
+  await diego.locator('tr.linha-fluxo.nao-lido', { hasText: 'Ofício avulso' }).waitFor();
+  ok('o destinatário recebe o processo avulso na caixa de entrada pessoal');
 
   // ===== 8. Adulteração no banco =====
   await ana.goto(BASE + '#/fluxos/' + ID);

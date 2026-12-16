@@ -50,7 +50,8 @@ Módulo para processos que passam de uma pessoa ou setor a outro, com caixas de 
 - **Ações:** Enviar, Encaminhar (com cópia só para ciência), Responder e Responder todos, Adicionar informação, Pausar e Retomar, Arquivar e finalizar, arquivar só para mim ou no setor, Desarquivar, Cancelar o último trâmite, Adicionar interessado (acompanha e pode acrescentar informação, mas não tramita) e Alterar prazo. O botão **?** explica por que uma ação não aparece. Cada processo recebe um número sequencial por ano (ex.: 1/2026).
 - **Selo por hash:** cada ato é assinado com a senha do usuário e recebe um selo SHA-256 que inclui o conteúdo selado, os hashes dos anexos, o autor, o setor e o cargo em que agiu, os destinatários, a hora e o selo anterior. O botão **Conferir selos** refaz a cadeia no navegador e aponta qualquer alteração. O selo garante integridade e rastreabilidade, mas **não é assinatura digital ICP-Brasil**. Para ter valor como assinatura eletrônica, o município deve admiti-la por decreto ou portaria (Lei nº 14.063/2020, art. 5º).
 - **Anexos** de até 3 MB por arquivo ficam no próprio Firestore (sem custo adicional), com o hash calculado no navegador. É possível conferir se um arquivo do computador é idêntico ao anexado.
-- **PDF do processo:** conteúdo, anexos com hash e registro de tramitação com os selos.
+- **PDF do processo (⋮ Mais › Baixar PDF do processo, com os anexos):** resumo do processo, índice de anexos com o hash e registro de tramitação com os selos, **seguidos dos próprios documentos anexos**. Cada página anexada leva um carimbo com o nome do documento, o SHA-256 do arquivo e o trâmite e o selo que o selaram, e todas as folhas são numeradas (Fls. n/N). PDFs e imagens (PNG e JPEG) são incorporados; planilhas, XML, texto e outros tipos entram como folha de identificação com o hash. No cartão Anexos, PDFs e imagens também podem ser abertos na tela (**Abrir**).
+- **Processo geral:** assunto que o sistema instala sozinho para o contador, sem roteiro, para qualquer documento ou despacho: o autor descreve o assunto, anexa os documentos e encaminha a quem quiser.
 
 **Para começar:** o contador cadastra os setores (Setores), instala o assunto das retenções (Assuntos › Instalar modelo) e define o contador de cada UG (UGs). Depois disso o gerente de GAF abre o processo em Fluxos › Novo processo.
 
@@ -121,10 +122,11 @@ Em `dev/firebase/`, com Node.js, Java 11 ou superior e o Playwright com o Chromi
 - `npm install` instala as ferramentas (emuladores do Firebase);
 - `npm run test:regras` executa os testes das regras de segurança no emulador;
 - `npm run test:e2e` executa o roteiro completo no navegador: configuração inicial, cadastros, preenchimento, envio, devolução, edição simultânea, restauração, aprovação, painel e log;
-- `npm run test:e2e-fluxos` executa o roteiro do módulo Fluxos (60 verificações): cadastro de setor e assuntos, abertura e preenchimento do processo, anexo, envio assinado com senha, cancelamento e reenvio, acesso negado a outra UG, caixa do setor e novo membro, resposta, correção e reencaminhamento, pausa, interessado, transmissão, arquivamento, conferência de selos, PDF, acompanhamento, processo geral com roteiro e detecção de adulteração.
+- `npm run test:e2e-fluxos` executa o roteiro do módulo Fluxos (75 verificações): cadastro de setor e assuntos, abertura e preenchimento do processo, anexo, envio assinado com senha, cancelamento e reenvio, acesso negado a outra UG, caixa do setor e novo membro, resposta, correção e reencaminhamento, pausa, interessado, transmissão, arquivamento, conferência de selos, PDF, acompanhamento, processo geral com roteiro e detecção de adulteração.
 
 ## Bibliotecas incluídas
 
 - [docx](https://github.com/dolanmiu/docx) 9.5.1 (licença MIT)
 - [pdfmake](https://github.com/bpampuch/pdfmake) 0.2.12 (licença MIT), com a fonte Roboto (licença Apache 2.0)
+- [pdf-lib](https://github.com/Hopding/pdf-lib) 1.17.1 (licença MIT), usada nos Fluxos para incorporar os anexos ao PDF do processo e carimbá-los
 - [Firebase JS SDK](https://github.com/firebase/firebase-js-sdk) 13.1.0, versões *compat* de app, auth e firestore (licença Apache 2.0); carregado só no modo online
