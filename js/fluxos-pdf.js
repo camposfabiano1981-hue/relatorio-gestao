@@ -1,5 +1,5 @@
 /*
- * PDF do processo: o conteúdo (comunicação interna com o resumo por tributo, ou texto e campos do assunto), os
+ * PDF do processo: o conteúdo (comunicação interna das retenções, ou texto e campos do assunto), os
  * anexos e o registro de tramitação com os selos SHA-256 completos. Usa o pdfmake de vendor/ (mesmo do
  * Relatório de Gestão).
  */
@@ -33,25 +33,9 @@
     margin: [0, 6, 0, 10],
   });
 
-  /** Conteúdo da CI de retenções (resumo por tributo). */
+  /** Conteúdo da CI de retenções (o relatório do SCPI segue em anexo). */
   function conteudoReinf(f, dados, selado, destino) {
-    const lay = M.LAYOUTS.retencoes_reinf;
     const c = dados.ci || {};
-    const linhas = lay.tributos.map((t) => {
-      const l = dados.resumo.linhas[t.id] || {};
-      const mov = l.mov === 'sim';
-      return [
-        celula(t.rotulo), celula(t.evento, { alignment: 'center' }),
-        celula(l.mov === 'sim' ? 'Houve' : l.mov === 'nao' ? 'Sem movimento' : '—', { alignment: 'center' }),
-        celula(mov ? U.int(l.qtd) : '', { alignment: 'right' }), celula(mov ? moeda(l.bruto) : '', { alignment: 'right' }),
-        celula(mov ? moeda(l.base) : '', { alignment: 'right' }), celula(mov ? moeda(l.retido) : '', { alignment: 'right' }),
-      ];
-    });
-    const tot = lay.totais(dados);
-    const f1 = { fillColor: '#D9E2F3' };
-    linhas.push([celula('Total', Object.assign({ bold: true }, f1)), celula('', f1), celula('', f1),
-      celula(U.int(tot.qtd), Object.assign({ bold: true, alignment: 'right' }, f1)), celula(moeda(tot.bruto), Object.assign({ bold: true, alignment: 'right' }, f1)),
-      celula(moeda(tot.base), Object.assign({ bold: true, alignment: 'right' }, f1)), celula(moeda(tot.retido), Object.assign({ bold: true, alignment: 'right' }, f1))]);
     const conteudo = [
       { text: 'COMUNICAÇÃO INTERNA' + (c.numero ? ` Nº ${c.numero}` : ''), style: 'titulo' },
       quadro([
@@ -61,9 +45,7 @@
         ['Assunto', c.assunto || ''],
       ]),
       { text: c.texto || '', alignment: 'justify', margin: [0, 0, 0, 8] },
-      { text: `Competência ${M.rotuloCompetencia(f.competencia)}`, bold: true, color: NAVY, fontSize: 9.5, margin: [0, 4, 0, 0] },
-      tabela(['*', 38, 52, 32, 62, 62, 58],
-        [cab('Tributo retido'), cab('Evento', 'center'), cab('Movimento', 'center'), cab('Qtde', 'right'), cab('Valor bruto', 'right'), cab('Base de cálculo', 'right'), cab('Valor retido', 'right')], linhas),
+      { text: `Competência ${M.rotuloCompetencia(f.competencia)}`, bold: true, color: NAVY, fontSize: 9.5, margin: [0, 0, 0, 6] },
     ];
     if (String((dados.resumo || {}).obs || '').trim()) conteudo.push({ text: [{ text: 'Observações: ', bold: true }, dados.resumo.obs], fontSize: 9.5, margin: [0, 0, 0, 8] });
     conteudo.push({ text: 'Atenciosamente,', margin: [0, 6, 0, 2] });

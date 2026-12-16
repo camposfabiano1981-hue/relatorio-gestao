@@ -187,7 +187,7 @@
       corpo: [
         h('div', { class: 'grid' }, campo('Nome do assunto', nome, { wide: true, obrigatorio: true }), campo('Tipo (agrupamento)', tipo, { wide: true })),
         campo('Descrição (aparece ao abrir o processo)', descricao, { full: true }),
-        campo('Como o conteúdo é preenchido', layout, { full: true, ajuda: '“Retenções do mês – EFD-Reinf” traz a CI e o resumo por tributo; “Processo geral” traz texto livre e os campos abaixo.' }),
+        campo('Como o conteúdo é preenchido', layout, { full: true, ajuda: '“Retenções do mês – EFD-Reinf” traz a CI e exige o relatório do SCPI em anexo; “Processo geral” traz texto livre e os campos abaixo.' }),
         h('div', { class: 'grid' },
           h('label', { class: 'check' }, ativo, h('span', {}, 'Assunto ativo (pode ser aberto)')),
           h('label', { class: 'check' }, exige, h('span', {}, 'Exigir pelo menos um anexo para enviar')),

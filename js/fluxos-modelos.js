@@ -5,7 +5,7 @@
  * prazo), os campos e as exigências de um tipo de processo. O LAYOUT define como o conteúdo do processo é
  * preenchido e conferido:
  *   - "geral": texto livre e campos definidos pelo assunto;
- *   - "retencoes_reinf": relatório mensal de retenções de uma UG (CI + resumo por tributo + relatório do SCPI),
+ *   - "retencoes_reinf": relatório mensal de retenções de uma UG (CI + relatório do SCPI em anexo),
  *     para a apuração e o envio da EFD-Reinf. Cada CNPJ transmite a sua EFD-Reinf; por isso o processo é por UG e
  *     por competência (AAAA-MM).
  * A tramitação (caixas, encaminhar, responder, selos) é igual para todos e fica em fluxos.js.
@@ -128,19 +128,9 @@
 
   // ---------- Layout: retenções da EFD-Reinf ----------
 
-  /** Tributos retidos, agrupados pelo evento da EFD-Reinf em que entram. */
-  const TRIBUTOS = [
-    { id: 'inss_mo', evento: 'R-2010', rotulo: 'INSS retido – cessão de mão de obra e empreitada', ajuda: 'Notas de serviço com retenção de contribuição previdenciária (inclui o prestador da CPRB).' },
-    { id: 'inss_rural', evento: 'R-2055', rotulo: 'Contribuição retida – aquisição de produção rural de pessoa física', ajuda: 'Contribuição previdenciária, RAT e SENAR descontados do produtor rural.' },
-    { id: 'irrf_pf', evento: 'R-4010', rotulo: 'IRRF – pagamentos a pessoa física', ajuda: 'Autônomos e demais beneficiários pessoa física (rendimentos de trabalho com vínculo vão ao eSocial).' },
-    { id: 'irrf_pj', evento: 'R-4020', rotulo: 'IRRF – pagamentos a pessoa jurídica', ajuda: 'Imposto de renda retido na fonte sobre serviços e locações pagos a empresas.' },
-    { id: 'pcc_pj', evento: 'R-4020', rotulo: 'PIS, COFINS e CSLL – pagamentos a pessoa jurídica', ajuda: 'Contribuições retidas em conjunto sobre pagamentos a empresas.' },
-  ];
-
   const DECLARACOES = [
     { id: 'relatorioScpi', texto: 'Anexei o relatório de retenções da competência extraído do SCPI-Fiorilli.' },
     { id: 'notasLiquidadas', texto: 'As notas fiscais com retenção emitidas na competência já foram liquidadas no SCPI (a liquidação deve ocorrer até o dia 15 do mês seguinte, para constarem da apuração).' },
-    { id: 'totaisConferem', texto: 'Os totais informados no resumo conferem com o relatório anexo.' },
   ];
 
   const EVENTOS_REINF = ['R-1000', 'R-2010', 'R-2055', 'R-2099', 'R-4010', 'R-4020', 'R-4099'];
@@ -152,33 +142,20 @@
 
   function textoPadraoCI(ug, competencia) {
     const un = (ug && (ug.nome || ug.ugNome)) || 'esta unidade gestora';
-    return `Encaminho a Vossa Senhoria o relatório das retenções efetuadas por ${un} na competência ${rotuloCompetencia(competencia)}, extraído do SCPI-Fiorilli e anexo a esta comunicação, para a apuração e o envio da EFD-Reinf. O resumo por tributo consta do quadro abaixo.`;
+    return `Encaminho a Vossa Senhoria o relatório das retenções efetuadas por ${un} na competência ${rotuloCompetencia(competencia)}, extraído do SCPI-Fiorilli e anexo a esta comunicação, para a apuração e o envio da EFD-Reinf.`;
   }
 
   function dadosReinf(ctx) {
-    const linhas = {};
-    TRIBUTOS.forEach((t) => { linhas[t.id] = { mov: '', qtd: null, bruto: null, base: null, retido: null }; });
     return {
-      versao: 1,
+      versao: 2,
       ci: {
         numero: '',
         assunto: `Envio do relatório mensal de retenções – competência ${rotuloCompetencia(ctx.competencia)} (EFD-Reinf)`,
         texto: textoPadraoCI(ctx.ug, ctx.competencia),
       },
-      resumo: { linhas, obs: '' },
-      declaracoes: { relatorioScpi: false, notasLiquidadas: false, totaisConferem: false },
+      resumo: { obs: '' },
+      declaracoes: { relatorioScpi: false, notasLiquidadas: false },
     };
-  }
-
-  /** Totais do resumo (apenas das linhas com movimento). */
-  function totaisReinf(dados) {
-    const t = { qtd: 0, bruto: 0, base: 0, retido: 0 };
-    TRIBUTOS.forEach((x) => {
-      const l = dados.resumo.linhas[x.id];
-      if (!l || l.mov !== 'sim') return;
-      ['qtd', 'bruto', 'base', 'retido'].forEach((k) => { t[k] += numero(l[k]) || 0; });
-    });
-    return t;
   }
 
   /** Erros impedem o envio; avisos são exibidos, mas não impedem. nAnexos = quantidade de anexos do processo. */
@@ -188,30 +165,14 @@
     if (vazio(String(ci.numero || '').trim())) erros.push('Informe o número da comunicação interna (CI).');
     if (String(ci.assunto || '').trim().length < 5) erros.push('Informe o assunto da CI.');
     if (String(ci.texto || '').trim().length < 20) erros.push('O texto da CI está muito curto.');
-    TRIBUTOS.forEach((t) => {
-      const l = dados.resumo.linhas[t.id] || {};
-      if (l.mov !== 'sim' && l.mov !== 'nao') { erros.push(`${t.rotulo}: informe se houve movimento na competência.`); return; }
-      if (l.mov === 'nao') return;
-      const qtd = numero(l.qtd), bruto = numero(l.bruto), base = numero(l.base), retido = numero(l.retido);
-      if (vazio(qtd) || qtd < 1) erros.push(`${t.rotulo}: informe a quantidade de notas ou pagamentos.`);
-      if (vazio(bruto) || bruto <= 0) erros.push(`${t.rotulo}: informe o valor bruto.`);
-      if (vazio(base) || base <= 0) erros.push(`${t.rotulo}: informe a base de cálculo.`);
-      if (vazio(retido) || retido < 0) erros.push(`${t.rotulo}: informe o valor retido (use 0,00 se não houve retenção).`);
-      if (!vazio(bruto) && !vazio(base) && base > bruto + 0.005) erros.push(`${t.rotulo}: a base de cálculo não pode ser maior que o valor bruto.`);
-      if (!vazio(base) && !vazio(retido) && retido > base + 0.005) erros.push(`${t.rotulo}: o valor retido não pode ser maior que a base de cálculo.`);
-      if (!vazio(retido) && retido === 0) avisos.push(`${t.rotulo}: há movimento, mas sem retenção. Confirme se está correto.`);
-    });
     if (!nAnexos) erros.push('Anexe o relatório de retenções extraído do SCPI.');
     DECLARACOES.forEach((d) => { if (!(dados.declaracoes || {})[d.id]) erros.push(`Marque a declaração: “${d.texto.replace(/\s*\(.*$/, '')}”.`); });
-    if (!TRIBUTOS.some((t) => dados.resumo.linhas[t.id] && dados.resumo.linhas[t.id].mov === 'sim')) {
-      avisos.push('Nenhum tributo com movimento: a UG não terá evento a transmitir nesta competência (sem movimento, a EFD-Reinf não é enviada).');
-    }
     return { erros, avisos };
   }
 
   function progressoReinf(dados, nAnexos) {
     const { erros } = validarReinf(dados, nAnexos);
-    const total = 1 + 1 + 1 + TRIBUTOS.length + 1 + DECLARACOES.length;
+    const total = 1 + 1 + 1 + 1 + DECLARACOES.length; // número da CI, assunto, texto, anexo e declarações
     return Math.max(0, Math.min(100, Math.round(((total - erros.length) / total) * 100)));
   }
 
@@ -251,12 +212,12 @@
     retencoes_reinf: {
       id: 'retencoes_reinf', nome: 'Retenções do mês – EFD-Reinf (por UG e competência)',
       dadosIniciais: dadosReinf, validar: (d, n) => validarReinf(d, n), progresso: (d, n) => progressoReinf(d, n),
-      tributos: TRIBUTOS, declaracoes: DECLARACOES, totais: totaisReinf, textoPadraoCI,
+      declaracoes: DECLARACOES, textoPadraoCI,
     },
   };
 
   RG.fluxosModelos = {
-    LAYOUTS, TRIBUTOS, DECLARACOES, EVENTOS_REINF, TIPOS_PRAZO, TIPOS_DESTINO, TIPOS_CAMPO, COMP_RE,
+    LAYOUTS, DECLARACOES, EVENTOS_REINF, TIPOS_PRAZO, TIPOS_DESTINO, TIPOS_CAMPO, COMP_RE,
     rotuloCompetencia, diaDoMesSeguinte, somarDias, somarUteis, calcularPrazo, rotuloPrazo, tituloReinf,
     assuntoReinf, normalizarAssunto, ROTEIRO_VAZIO, numero,
   };

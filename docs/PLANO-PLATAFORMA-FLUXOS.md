@@ -4,7 +4,7 @@ Proposta discutida em 27/11/2026. **Em 15/12/2026 a Etapa 1 foi iniciada** pelo 
 
 ## Situação atual (16/12/2026)
 
-Implementado no modo online, dentro da plataforma do Relatório de Gestão (mesmo login, usuários e UGs), com testes de regras (55) e de ponta a ponta (62 verificações) no emulador. **Em 16/12/2026 o módulo foi refeito "igual ao FlowDocs"**, a pedido do usuário; a primeira versão (fluxo fixo gerente de GAF → contador) foi substituída.
+Implementado no modo online, dentro da plataforma do Relatório de Gestão (mesmo login, usuários e UGs), com testes de regras (55) e de ponta a ponta (60 verificações) no emulador. **Em 16/12/2026 o módulo foi refeito "igual ao FlowDocs"**, a pedido do usuário; a primeira versão (fluxo fixo gerente de GAF → contador) foi substituída.
 
 - **Setores e pessoas:** cadastro de setores com membros e cargo (só o contador); funciona como diretório de destinatários. Quem é membro vê a caixa do setor e age em nome dele.
 - **Assuntos com roteiro sugerido:** cada assunto define layout de conteúdo, campos, prazo e etapas; o roteiro só sugere destinatários e prazos, e quem está com o processo encaminha livremente. O assunto das retenções da EFD-Reinf é instalado com um botão; outros são criados na tela.
@@ -12,7 +12,7 @@ Implementado no modo online, dentro da plataforma do Relatório de Gestão (mesm
 - **Caixas:** pessoal e uma por setor, com Caixa de Entrada, Itens Enviados, Rascunhos e Arquivados, filtros, ordenação, favoritos, não lido, lote, "Todos os processos" e acompanhamento por competência (CSV) para o contador.
 - **Selo por hash (versão 2):** SHA-256 encadeado em cada trâmite, agora com setor, cargo e destinatários no selo; ato assinado com a senha; conferência da cadeia e do arquivo no navegador; PDF com o registro de tramitação.
 - **Anexos no Firestore:** até 3 MB por arquivo, em partes, sem custo.
-- **Layouts de conteúdo:** `retencoes_reinf` (CI do gerente de GAF com resumo por tributo, relatório do SCPI em anexo e registro do recibo da transmissão pelo contador) e `geral` (texto e campos definidos no assunto).
+- **Layouts de conteúdo:** `retencoes_reinf` (CI do gerente de GAF com o relatório do SCPI em anexo, sem tabela de resumo por tributo, e registro do recibo da transmissão pelo contador) e `geral` (texto e campos definidos no assunto).
 
 Limitações conhecidas (não implementadas): novo membro de setor só vê os processos que estão na caixa do setor naquele momento; pastas personalizadas, marcadores, menções, notificação por e-mail, apensar, transferir, permissões por grupo e assinatura em lote; verificação pública por código ou QR; propagação de troca de contador para processos em andamento; assinatura ICP-Brasil; feriados não cadastrados no cálculo de dias úteis; a restrição de quem pode abrir um assunto vale só na tela. Ainda não existem os modelos de licitação, contratação direta e despesa. Detalhes técnicos em `CLAUDE.md` (seção "Módulo Fluxos").
 
@@ -89,7 +89,7 @@ Criar, a partir da plataforma do Relatório de Gestão, um sistema de **fluxos d
 
 1. **Onde fica:** ampliar a plataforma atual, com o mesmo login, usuários e UGs, como o módulo "Fluxos".
 2. **PDFs:** no Firestore, sem custo (limite de 3 MB por arquivo e 1 GB no total do plano Spark). Migrar para o Blaze em São Paulo só se o volume crescer.
-3. **Primeiro fluxo:** o gerente de GAF elabora a CI e a envia, com o relatório extraído do SCPI, ao contador responsável pela UG. Conteúdo: resumo por tributo mais anexo. Assinatura por hash.
+3. **Primeiro fluxo:** o gerente de GAF elabora a CI e a envia, com o relatório extraído do SCPI, ao contador responsável pela UG. Conteúdo: CI mais o relatório do SCPI em anexo (a tabela de resumo por tributo foi retirada em 16/12/2026, a pedido do usuário: o relatório e as notas fiscais já comprovam). Assinatura por hash.
 
 **Tomada em 16/12/2026 (não reabrir):**
 

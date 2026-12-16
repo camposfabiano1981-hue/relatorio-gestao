@@ -314,24 +314,12 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
 
   // preenchimento
   await bruno.locator('label.field', { hasText: 'Nº da CI' }).locator('input').fill('045/2026');
-  const linhas = bruno.locator('table.resumo-tab tbody tr');
-  afirmar((await linhas.count()) === 5, 'resumo traz os cinco tributos da EFD-Reinf');
-  await linhas.nth(0).locator('select').selectOption('sim');
-  const campoBruto = linhas.nth(0).locator('input[aria-label=bruto]');
-  afirmar((await campoBruto.getAttribute('placeholder')) === '0,00' && /falta/.test(await campoBruto.getAttribute('class')) && (await campoBruto.evaluate((e) => getComputedStyle(e).borderTopColor)) !== 'rgba(0, 0, 0, 0)', 'ao marcar “Houve”, os campos de valor aparecem com borda, dica (0,00) e destaque de campo vazio');
-  await linhas.nth(0).locator('input[aria-label=qtd]').fill('3');
-  await linhas.nth(0).locator('input[aria-label=bruto]').fill('100.000,00');
-  await linhas.nth(0).locator('input[aria-label=base]').fill('100.000,00');
-  await linhas.nth(0).locator('input[aria-label=retido]').fill('11.000,00');
-  await linhas.nth(0).locator('input[aria-label=retido]').blur();
-  for (let i = 1; i < 5; i++) await linhas.nth(i).locator('select').selectOption('nao');
-  await bruno.locator('table.resumo-tab tfoot').getByText('11.000,00').waitFor();
-  ok('totais do resumo calculados na tela');
+  afirmar((await bruno.locator('table.resumo-tab').count()) === 0 && (await bruno.locator('.proc-grid label.check input[type=checkbox]').count()) === 2, 'a CI das retenções não traz tabela de resumo por tributo: só texto, observações e duas declarações (o relatório do SCPI anexo comprova)');
   for (const c of await bruno.locator('.proc-grid label.check input[type=checkbox]').all()) await c.check();
   await salvo(bruno);
   f = await fluxo(ID);
   const dados1 = JSON.parse(f.dadosJSON);
-  afirmar(dados1.ci.numero === '045/2026' && dados1.resumo.linhas.inss_mo.retido === 11000 && dados1.declaracoes.totaisConferem === true, 'rascunho salvo automaticamente no servidor');
+  afirmar(dados1.ci.numero === '045/2026' && dados1.versao === 2 && !dados1.resumo.linhas && dados1.declaracoes.notasLiquidadas === true, 'rascunho salvo automaticamente no servidor');
 
   // anexo (o hash é calculado no navegador)
   const cartaoAnexos = bruno.locator('section.card:has(h2:text-is("Anexos"))');

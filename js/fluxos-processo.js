@@ -1,5 +1,5 @@
 /*
- * Página do processo (modo online): conteúdo (comunicação interna e resumo das retenções, ou texto e campos do
+ * Página do processo (modo online): conteúdo (comunicação interna das retenções, ou texto e campos do
  * assunto), barra de ações no estilo FlowDocs (encaminhar, responder, informar, pausar, arquivar…), roteiro
  * sugerido, participantes, anexos e linha do tempo com o selo de cada trâmite.
  */
@@ -440,27 +440,6 @@
 
     // --- Conteúdo ---
 
-    function campoNum(linha, chave, fmt, desabilitado) {
-      const v = linha[chave];
-      const inp = h('input', { type: 'text', inputmode: 'decimal', class: 'num', 'aria-label': chave, placeholder: chave === 'qtd' ? '0' : '0,00', disabled: desabilitado || null, value: v == null ? '' : fmt(v) });
-      // Campo habilitado e vazio fica destacado (faltando), para o usuário ver onde precisa digitar.
-      inp._marcar = () => inp.classList.toggle('falta', !inp.disabled && !String(inp.value).trim());
-      inp.addEventListener('input', () => { const n = M.numero(inp.value); linha[chave] = n; inp._marcar(); agendar(); recalcular(); });
-      inp.addEventListener('blur', () => { const n = M.numero(inp.value); inp.value = n == null ? '' : fmt(n); inp._marcar(); });
-      inp._marcar();
-      return inp;
-    }
-
-    let $totais = null;
-    function recalcular() {
-      if ($totais) {
-        const t = M.LAYOUTS.retencoes_reinf.totais(dados);
-        $totais.innerHTML = '';
-        por($totais, h('td', { colspan: 2 }, 'Total'), h('td', { class: 'num' }, U.int(t.qtd)), h('td', { class: 'num' }, U.money(t.bruto)), h('td', { class: 'num' }, U.money(t.base)), h('td', { class: 'num' }, U.money(t.retido)));
-      }
-      atualizarVerificacao();
-    }
-
     let $verif = null;
     function atualizarVerificacao() {
       if (!$verif || !dados) return;
@@ -477,10 +456,10 @@
 
     function desenharConteudo() {
       $conteudo.innerHTML = '';
-      $totais = null; $verif = null;
+      $verif = null;
       const ed = av().editar === null;
       const d = ed ? dados : JSON.parse(est.f.dadosJSON);
-      por($conteudo, h('h2', { class: 'card-title' }, est.f.layout === 'retencoes_reinf' ? 'Comunicação interna (CI) e resumo das retenções' : 'Conteúdo do processo'));
+      por($conteudo, h('h2', { class: 'card-title' }, est.f.layout === 'retencoes_reinf' ? 'Comunicação interna (CI)' : 'Conteúdo do processo'));
       if (est.f.layout === 'retencoes_reinf') (ed ? formReinf(d) : visaoReinf(d));
       else (ed ? formGeral(d) : visaoGeral(d));
     }
@@ -515,34 +494,10 @@
       const m = M.LAYOUTS.retencoes_reinf;
       const contador = F.resolverDestino({ tipo: 'ug_contador' }, est.f, ctxRoteiro())[0];
       por($conteudo,
-        h('p', { class: 'help' }, `Origem: ${est.f.ugNome} · Destino sugerido: ${contador ? contador.nome : 'contador não definido'}. O resumo é conferido pelo contador com o relatório do SCPI anexo.`),
-        h('div', { class: 'grid' }, campo('Nº da CI (ex.: 045/2026)', liga(h('input', { value: d.ci.numero, maxlength: 40 }), d.ci, 'numero'), ''),
-          campo('Assunto', liga(h('input', { value: d.ci.assunto, maxlength: 200 }), d.ci, 'assunto'), 'wide')),
+        h('p', { class: 'help' }, `Origem: ${est.f.ugNome} · Competência ${M.rotuloCompetencia(est.f.competencia)} · Destino sugerido: ${contador ? contador.nome : 'contador não definido'}. O relatório de retenções extraído do SCPI (e, se quiser, as notas fiscais) vai em anexo.`),
+        campo('Nº da CI (ex.: 045/2026)', liga(h('input', { value: d.ci.numero, maxlength: 40 }), d.ci, 'numero')),
+        campo('Assunto', liga(h('input', { value: d.ci.assunto, maxlength: 200 }), d.ci, 'assunto')),
         campo('Texto da CI', liga(h('textarea', { rows: 5, value: d.ci.texto, maxlength: 4000 }), d.ci, 'texto')),
-        h('div', { class: 'lbl' }, 'Resumo por tributo retido na competência ' + M.rotuloCompetencia(est.f.competencia)));
-
-      const linhas = m.tributos.map((t) => {
-        const l = d.resumo.linhas[t.id];
-        const sel = h('select', { 'aria-label': 'Movimento: ' + t.rotulo },
-          h('option', { value: '' }, 'Informe…'), h('option', { value: 'sim', selected: l.mov === 'sim' || null }, 'Houve'), h('option', { value: 'nao', selected: l.mov === 'nao' || null }, 'Sem movimento'));
-        const celulas = [campoNum(l, 'qtd', U.int, l.mov !== 'sim'), campoNum(l, 'bruto', U.money, l.mov !== 'sim'), campoNum(l, 'base', U.money, l.mov !== 'sim'), campoNum(l, 'retido', U.money, l.mov !== 'sim')];
-        sel.addEventListener('change', () => {
-          l.mov = sel.value;
-          celulas.forEach((c) => { c.disabled = l.mov !== 'sim'; });
-          if (l.mov !== 'sim') { ['qtd', 'bruto', 'base', 'retido'].forEach((k) => { l[k] = null; }); celulas.forEach((c) => { c.value = ''; }); }
-          celulas.forEach((c) => c._marcar());
-          if (l.mov === 'sim') celulas[0].focus();
-          agendar(); recalcular();
-        });
-        return h('tr', {}, h('td', {}, h('strong', {}, t.rotulo), h('div', { class: 'help' }, `${t.evento} · ${t.ajuda}`)), h('td', {}, sel), celulas.map((c) => h('td', {}, c)));
-      });
-      $totais = h('tr', { class: 'total' });
-      por($conteudo, h('div', { class: 'scroll-x' }, h('table', { class: 'ed-table resumo-tab' },
-        h('thead', {}, h('tr', {}, h('th', {}, 'Tributo (evento)'), h('th', {}, 'Movimento'), ['Qtde (notas ou pagamentos)', 'Valor bruto', 'Base de cálculo', 'Valor retido'].map((t) => h('th', { class: 'num' }, t)))),
-        h('tbody', {}, linhas), h('tfoot', {}, $totais))),
-        h('p', { class: 'help' }, 'Em “Houve”, preencha os quatro campos de cada tributo (quantidade, valor bruto, base de cálculo e valor retido; use 0,00 se não houve retenção). Em “Sem movimento”, os campos ficam bloqueados.'));
-      recalcular();
-      por($conteudo,
         campo('Observações (opcional)', liga(h('textarea', { rows: 3, value: d.resumo.obs, maxlength: 2000 }), d.resumo, 'obs')),
         h('div', { class: 'lbl' }, 'Declarações do gerente de GAF'),
         m.declaracoes.map((x) => { const c = h('input', { type: 'checkbox', checked: d.declaracoes[x.id] || null }); c.addEventListener('change', () => { d.declaracoes[x.id] = c.checked; agendar(); atualizarVerificacao(); }); return h('label', { class: 'check' }, c, x.texto); }),
@@ -552,22 +507,13 @@
 
     function visaoReinf(d) {
       const m = M.LAYOUTS.retencoes_reinf;
-      const t = m.totais(d);
       const contador = F.resolverDestino({ tipo: 'ug_contador' }, est.f, ctxRoteiro())[0];
       por($conteudo, h('div', { class: 'doc-ci' },
-        h('p', { class: 'help' }, `Origem: ${est.f.ugNome} · Destino: ${contador ? contador.nome : '—'}`),
+        h('p', { class: 'help' }, `Origem: ${est.f.ugNome} · Competência ${M.rotuloCompetencia(est.f.competencia)} · Destino: ${contador ? contador.nome : '—'}`),
         h('p', {}, h('strong', {}, `CI nº ${d.ci.numero || '—'}`), ' · ', d.ci.assunto),
         (d.ci.texto || '').split(/\n+/).map((p) => h('p', {}, p)),
-        h('div', { class: 'scroll-x' }, h('table', { class: 'tab-painel' },
-          h('thead', {}, h('tr', {}, ['Tributo (evento)', 'Movimento', 'Qtde', 'Valor bruto', 'Base de cálculo', 'Valor retido'].map((x, i) => h('th', { class: i > 1 ? 'num' : '' }, x)))),
-          h('tbody', {}, m.tributos.map((x) => {
-            const l = d.resumo.linhas[x.id] || {}, mov = l.mov === 'sim';
-            return h('tr', {}, h('td', {}, x.rotulo, h('div', { class: 'help' }, x.evento)), h('td', {}, mov ? 'Houve' : l.mov === 'nao' ? 'Sem movimento' : '—'),
-              h('td', { class: 'num' }, mov ? U.int(l.qtd) : ''), h('td', { class: 'num' }, mov ? U.money(l.bruto) : ''), h('td', { class: 'num' }, mov ? U.money(l.base) : ''), h('td', { class: 'num' }, mov ? U.money(l.retido) : ''));
-          })),
-          h('tfoot', {}, h('tr', { class: 'total' }, h('td', { colspan: 2 }, 'Total'), h('td', { class: 'num' }, U.int(t.qtd)), h('td', { class: 'num' }, U.money(t.bruto)), h('td', { class: 'num' }, U.money(t.base)), h('td', { class: 'num' }, U.money(t.retido)))))),
-        d.resumo.obs ? h('p', {}, h('strong', {}, 'Observações: '), d.resumo.obs) : null,
-        h('ul', { class: 'lista-simples' }, m.declaracoes.map((x) => h('li', { class: d.declaracoes[x.id] ? 'n-ok' : 'n-erro' }, (d.declaracoes[x.id] ? '✔ ' : '✘ ') + x.texto)))));
+        d.resumo && d.resumo.obs ? h('p', {}, h('strong', {}, 'Observações: '), d.resumo.obs) : null,
+        h('ul', { class: 'lista-simples' }, m.declaracoes.map((x) => h('li', { class: (d.declaracoes || {})[x.id] ? 'n-ok' : 'n-erro' }, ((d.declaracoes || {})[x.id] ? '✔ ' : '✘ ') + x.texto)))));
     }
 
     // --- Roteiro ---

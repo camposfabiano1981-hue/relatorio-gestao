@@ -42,7 +42,7 @@ Funciona de dois modos:
 
 ### Fluxos: processos entre pessoas e setores, no estilo do FlowDocs (modo online)
 
-Módulo para processos que passam de uma pessoa ou setor a outro, com caixas de entrada, anexos e selo por hash em cada trâmite. O primeiro assunto pronto é o **relatório mensal de retenções para a EFD-Reinf**: o gerente de GAF elabora a comunicação interna (CI), preenche o resumo por tributo (INSS R-2010 e R-2055, IRRF R-4010 e R-4020, PIS/COFINS/CSLL R-4020), anexa o relatório extraído do SCPI e o encaminha ao contador. O contador também pode criar outros assuntos (por exemplo, "Solicitação de material") sem programar.
+Módulo para processos que passam de uma pessoa ou setor a outro, com caixas de entrada, anexos e selo por hash em cada trâmite. O primeiro assunto pronto é o **relatório mensal de retenções para a EFD-Reinf**: o gerente de GAF elabora a comunicação interna (CI), anexa o relatório de retenções extraído do SCPI (que comprova os valores, junto com as notas fiscais) e o encaminha ao contador. Não há tabela de resumo por tributo. O contador também pode criar outros assuntos (por exemplo, "Solicitação de material") sem programar.
 
 - **Setores e pessoas (menu Setores, só contador):** cada setor (GAF, Contabilidade, Licitação…) tem nome, sigla e membros com cargo. O cadastro serve de diretório: quem encaminha escolhe uma pessoa ou um setor. Quem é membro de um setor vê a caixa do setor e pode agir em nome dele.
 - **Assuntos (menu Assuntos, só contador):** cada assunto define o tipo de conteúdo (retenções da EFD-Reinf ou processo geral com campos próprios), se exige anexo, o prazo inicial e um **roteiro de etapas**. O roteiro é só uma **sugestão**: quem está com o processo encaminha a qualquer pessoa ou setor e pode pular etapas. O botão **Instalar modelo** cria o assunto das retenções.
@@ -121,7 +121,7 @@ Em `dev/firebase/`, com Node.js, Java 11 ou superior e o Playwright com o Chromi
 - `npm install` instala as ferramentas (emuladores do Firebase);
 - `npm run test:regras` executa os testes das regras de segurança no emulador;
 - `npm run test:e2e` executa o roteiro completo no navegador: configuração inicial, cadastros, preenchimento, envio, devolução, edição simultânea, restauração, aprovação, painel e log;
-- `npm run test:e2e-fluxos` executa o roteiro do módulo Fluxos (62 verificações): cadastro de setor e assuntos, abertura e preenchimento do processo, anexo, envio assinado com senha, cancelamento e reenvio, acesso negado a outra UG, caixa do setor e novo membro, resposta, correção e reencaminhamento, pausa, interessado, transmissão, arquivamento, conferência de selos, PDF, acompanhamento, processo geral com roteiro e detecção de adulteração.
+- `npm run test:e2e-fluxos` executa o roteiro do módulo Fluxos (60 verificações): cadastro de setor e assuntos, abertura e preenchimento do processo, anexo, envio assinado com senha, cancelamento e reenvio, acesso negado a outra UG, caixa do setor e novo membro, resposta, correção e reencaminhamento, pausa, interessado, transmissão, arquivamento, conferência de selos, PDF, acompanhamento, processo geral com roteiro e detecção de adulteração.
 
 ## Bibliotecas incluídas
 

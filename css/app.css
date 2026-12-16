@@ -549,27 +549,11 @@ fieldset.somente-leitura .paste-zone, fieldset.somente-leitura .table-actions, f
 .tramite-cab { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; }
 .tramite-texto { margin: 4px 0; padding: 6px 10px; background: var(--line-soft); border-radius: 6px; white-space: pre-wrap; font-size: 13.5px; }
 .doc-ci p { margin: 0 0 8px; }
-.resumo-tab td, .resumo-tab th { vertical-align: middle; }
-.resumo-tab td:first-child { width: 36%; }
-.resumo-tab select { width: 100%; }
 .verificacao { margin: 10px 0 4px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); background: #fbfcfd; }
 .verificacao summary { cursor: pointer; font-weight: 700; margin: 6px 0; }
 .tab-painel td.num, .tab-painel th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .tab-painel tfoot td { background: var(--navy-soft); font-weight: 700; }
 
-/* Fluxos: tabela do resumo por tributo (cabe no cartão da CI; rola na horizontal só em telas estreitas) */
-.resumo-tab { table-layout: fixed; min-width: 690px; }
-.resumo-tab th:nth-child(1), .resumo-tab td:nth-child(1) { width: 26%; }
-.resumo-tab th:nth-child(2), .resumo-tab td:nth-child(2) { width: 21%; }
-.resumo-tab td select { width: 100%; font-size: 13px; padding: 6px 2px; }
-.resumo-tab td:nth-child(n+3) input { text-align: right; width: 100%; padding: 6px 4px; }
-.resumo-tab th { white-space: normal; line-height: 1.25; }
-/* Campos de valor sempre com borda (o padrão das tabelas editáveis só mostra a borda ao passar o mouse). */
-.resumo-tab td:nth-child(n+3) input:not(:disabled) { border: 1px solid #aab3c2; background: #fff; }
-.resumo-tab td:nth-child(n+3) input:not(:disabled).falta { border-color: #d9a21b; background: #fffbea; }
-.resumo-tab td:nth-child(n+3) input:disabled { border-color: transparent; background: transparent; }
-.resumo-tab td:nth-child(n+3) input::placeholder { color: #9aa3b2; }
-.resumo-tab td:nth-child(n+3) input:disabled::placeholder { color: transparent; }
 
 /* ---------- Fluxos: caixas, seletor de destinatários, roteiro e cadastros ---------- */
 .caixas { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 6px; }
