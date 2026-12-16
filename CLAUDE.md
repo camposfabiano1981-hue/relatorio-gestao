@@ -97,7 +97,7 @@ Plataforma web para elaborar o Relatório de Gestão (Anexo II) da Prestação d
 
 ## Publicar alterações
 
-Faça `git add -A`, `git commit` e `git push`. O GitHub Pages atualiza em 1 a 2 minutos; os usuários podem precisar de Ctrl+F5. Os relatórios salvos no navegador são preservados. Se `firestore.rules` mudar, o usuário precisa publicá-lo de novo no console do Firebase (Firestore › Regras).
+Antes de publicar, troque a versão `?v=` dos scripts e do CSS no `index.html` (por exemplo, `sed -i -E 's/\?v=[0-9a-z]+"/?v=20261217a"/' index.html`): o GitHub Pages deixa o navegador guardar cada arquivo por 10 minutos (`max-age=600`), e sem a versão o usuário via a versão antiga, ou uma mistura de arquivos antigos e novos (2026-12-16, "a nova versão não apareceu ainda"). Faça `git add -A`, `git commit` e `git push`. O GitHub Pages atualiza em 1 a 2 minutos; o `index.html` ainda pode ficar até 10 minutos no navegador, então Ctrl+F5 continua útil. Os relatórios salvos no navegador são preservados. Se `firestore.rules` mudar, o usuário precisa publicá-lo de novo no console do Firebase (Firestore › Regras).
 
 ## Pendências e ideias
 
