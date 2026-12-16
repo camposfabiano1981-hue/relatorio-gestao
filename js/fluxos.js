@@ -1,10 +1,15 @@
 /*
- * Fluxos de trabalho: dados e operações (modo online). As telas ficam em js/fluxos-telas.js.
+ * Fluxos de trabalho: dados e operações (modo online). As telas ficam em fluxos-caixas.js, fluxos-processo.js e
+ * fluxos-admin.js.
  *
- * Um processo (fluxos/{id}) tramita por trâmites numerados (fluxos/{id}/tramites/t-N). Cada trâmite é imutável e
- * leva o selo SHA-256 (js/selo.js) encadeado ao do trâmite anterior. A mudança do controle e o registro do
- * trâmite são gravados no mesmo lote; as regras (firestore.rules) recusam um sem o outro e conferem quem pode
- * fazer cada ação e para qual situação o processo vai.
+ * Modelo (no estilo do FlowDocs):
+ *  - Setores (setores/{id}) têm membros com cargo; o contador os cadastra. São também o diretório de pessoas.
+ *  - Assuntos (assuntos/{id}) são os modelos de processo, com roteiro SUGERIDO de etapas (quem recebe e prazo).
+ *  - Um processo (fluxos/{ano-número}) tramita por trâmites numerados (tramites/t-N), imutáveis, cada um com o
+ *    selo SHA-256 (js/selo.js) encadeado ao anterior. Quem está com o processo (emCaixaDe) o encaminha para
+ *    qualquer pessoa ou setor, responde, pausa, arquiva e cancela o último trâmite; quem tem acesso (acesso)
+ *    lê e acrescenta informação. A mudança do controle e o registro do trâmite vão no mesmo lote; as regras
+ *    (firestore.rules) recusam um sem o outro e conferem quem pode fazer cada ação.
  */
 (function (RG) {
   'use strict';
@@ -13,54 +18,235 @@
   const M = RG.fluxosModelos;
   const I = () => N.interno();
 
-  const STATUS = {
-    rascunho: 'Rascunho',
-    enviado: 'Aguardando conferência',
-    devolvido: 'Devolvido ao GAF',
-    aceito: 'Conferido – a transmitir',
-    transmitido: 'Concluído',
-  };
-
   const TIPOS = {
     abertura: 'Processo aberto',
-    envio: 'Encaminhado ao contador',
-    cancelamento: 'Envio cancelado',
-    devolucao: 'Devolvido ao GAF',
-    aceite: 'Conferido e aceito',
-    transmissao: 'Transmissão registrada',
-    despacho: 'Informação adicional',
-    prazo: 'Prazos ajustados',
+    envio: 'Enviado',
+    encaminhamento: 'Encaminhado',
+    resposta: 'Respondido',
+    informacao: 'Informação adicionada',
+    pausa: 'Processo pausado',
+    retomada: 'Processo retomado',
+    arquivamento: 'Arquivado e finalizado',
+    desarquivamento: 'Desarquivado',
+    cancelamento: 'Trâmite cancelado',
+    interessado: 'Interessado adicionado',
+    prazo: 'Prazo alterado',
   };
 
-  const EVENTOS_REINF = ['R-1000', 'R-2010', 'R-2055', 'R-2099', 'R-4010', 'R-4020', 'R-4099'];
+  const ACOES = {
+    envio: 'Enviar', encaminhamento: 'Encaminhar', resposta: 'Responder', informacao: 'Adicionar informação',
+    pausa: 'Pausar', retomada: 'Retomar', arquivamento: 'Arquivar e finalizar', desarquivamento: 'Desarquivar',
+    cancelamento: 'Cancelar trâmite', interessado: 'Adicionar interessado', prazo: 'Alterar prazo',
+    editar: 'Editar o conteúdo', descartar: 'Descartar rascunho', anexar: 'Anexar arquivo',
+  };
+
+  const LOGS = {
+    envio: 'fluxo_envio', encaminhamento: 'fluxo_encaminhamento', resposta: 'fluxo_resposta', informacao: 'fluxo_informacao',
+    pausa: 'fluxo_pausa', retomada: 'fluxo_retomada', arquivamento: 'fluxo_arquivamento', desarquivamento: 'fluxo_desarquivamento',
+    cancelamento: 'fluxo_cancelamento', interessado: 'fluxo_interessado', prazo: 'fluxo_prazo',
+  };
+
+  const uniq = (l) => [...new Set(l)];
+  const rotuloNumero = (f) => (f && f.numero ? `${f.numero}/${f.ano}` : '');
+
+  /** Situação para exibição (a pausa é um estado à parte do processo em tramitação). */
+  function situacao(f) {
+    if (f.status === 'rascunho') return { id: 'rascunho', rotulo: 'Rascunho' };
+    if (f.status === 'arquivado') return { id: 'arquivado', rotulo: 'Arquivado' };
+    return f.pausado ? { id: 'pausado', rotulo: 'Pausado' } : { id: 'tramitando', rotulo: 'Em tramitação' };
+  }
+
+  // ---------- Setores e diretório de pessoas ----------
+
+  const setoresDoUsuario = (setores, uid) => (setores || []).filter((s) => s.ativo !== false && (s.membrosUids || []).includes(uid));
+
+  /** uid → { uid, nome, cargo, setores[] }, a partir dos setores e, como reforço, das pessoas das UGs. */
+  function montarDiretorio(setores, ugs) {
+    const dir = new Map();
+    const pessoa = (uid, nome) => { if (!dir.has(uid)) dir.set(uid, { uid, nome: nome || '(sem nome)', cargo: '', setores: [] }); return dir.get(uid); };
+    (setores || []).forEach((s) => (s.membros || []).forEach((m) => {
+      const p = pessoa(m.uid, m.nome);
+      if (s.ativo !== false) p.setores.push(s.nome);
+      if (!p.cargo) p.cargo = m.cargo || '';
+    }));
+    (ugs || []).forEach((g) => {
+      if (g.contadorUid) pessoa(g.contadorUid, g.contadorNome);
+      (g.gerentesNomes || []).forEach((x) => pessoa(x.uid, x.nome));
+    });
+    return dir;
+  }
+
+  /** Quem pode receber o processo: setores ativos e pessoas (membros de setores, e contador e gerentes da UG do processo). */
+  function destinosPossiveis(setores, ugs, f) {
+    const dir = montarDiretorio(setores, f && f.ugId ? (ugs || []).filter((g) => g.id === f.ugId) : []);
+    const lista = [];
+    (setores || []).filter((s) => s.ativo !== false).forEach((s) => lista.push({
+      tipo: 'setor', id: s.id, nome: s.nome, detalhe: `${(s.membrosUids || []).length} pessoa(s)`,
+    }));
+    dir.forEach((p) => lista.push({ tipo: 'usuario', id: p.uid, nome: p.nome, detalhe: [p.cargo, p.setores.join(', ')].filter(Boolean).join(' · ') }));
+    return lista;
+  }
+
+  async function lerSetores() {
+    const { db, docDados, erro } = I();
+    try { return (await db.collection('setores').get({ source: 'server' })).docs.map(docDados); } catch (e) { throw erro(e); }
+  }
+
+  /** Pessoas (uids) de cada destino, com os membros dos setores expandidos. */
+  function expandir(destinos, setores) {
+    const porId = Object.fromEntries((setores || []).map((s) => [s.id, s]));
+    const comUids = [], comSetores = [], uids = [];
+    (destinos || []).forEach((d) => {
+      if (d.tipo === 'setor') {
+        const s = porId[d.id];
+        if (!s || s.ativo === false) throw new Error(`O setor “${d.nome}” não existe mais ou está inativo.`);
+        if (!(s.membrosUids || []).length) throw new Error(`O setor “${s.nome}” não tem membros cadastrados.`);
+        comSetores.push(d.id);
+        uids.push(...s.membrosUids);
+      } else { comUids.push(d.id); uids.push(d.id); }
+    });
+    return { comUids: uniq(comUids), comSetores: uniq(comSetores), uids: uniq(uids) };
+  }
+
+  const limpaDestino = (d) => ({ tipo: d.tipo === 'setor' ? 'setor' : 'usuario', id: d.id, nome: String(d.nome || '').slice(0, 120) });
 
   // ---------- Quem pode fazer o quê (espelha as regras do servidor) ----------
 
-  const ehMaster = (u) => u.perfil === 'master';
-  const ehGerente = (f, u) => ehMaster(u) || (f.gerentes || []).includes(u.uid);
+  const TIPOS_ENCAM = ['envio', 'encaminhamento', 'resposta'];
 
-  /** Ações de trâmite que o usuário pode praticar agora no processo. */
-  function acoesDisponiveis(f, u) {
-    if (!f || !u) return [];
-    const master = ehMaster(u), gerente = ehGerente(f, u);
-    const l = [];
-    if (gerente && ['rascunho', 'devolvido'].includes(f.status)) l.push('envio');
-    if (gerente && f.status === 'enviado' && f.contadorUid && (f.naoLidoPor || []).includes(f.contadorUid)) l.push('cancelamento');
-    if (master && f.status === 'enviado') l.push('aceite');
-    if (master && ['enviado', 'aceito'].includes(f.status)) l.push('devolucao');
-    if (master && f.status === 'aceito') l.push('transmissao');
-    if (gerente && f.status !== 'rascunho') l.push('despacho');
-    if (master && f.status !== 'transmitido') l.push('prazo');
-    return l;
+  /** Último trâmite que colocou o processo na caixa de quem o tem (para responder e cancelar). */
+  function ultimoEncaminhamento(tramites) {
+    for (let i = tramites.length - 1; i >= 0; i--) if (TIPOS_ENCAM.includes(tramites[i].tipo)) return tramites[i];
+    return null;
   }
 
-  /** Pode editar o conteúdo (CI e resumo)? */
-  const podeEditar = (f, u) => !!f && ehGerente(f, u) && ['rascunho', 'devolvido'].includes(f.status);
+  /**
+   * Para cada ação: null se o usuário pode praticá-la agora, ou o motivo de não poder (para o ícone
+   * “Por que não vejo uma ação?”). tramites = trâmites do processo, em ordem.
+   */
+  function avaliar(f, u, tramites) {
+    const uid = u.uid, master = u.perfil === 'master';
+    const com = (f.emCaixaDe || []).includes(uid);
+    const acesso = (f.acesso || []).includes(uid);
+    const criador = f.criadoPor === uid;
+    const rasc = f.status === 'rascunho', tram = f.status === 'tramitando', arq = f.status === 'arquivado';
+    const ult = tramites && tramites.length ? tramites[tramites.length - 1] : null;
+    const base = (extra) => (rasc ? 'O processo ainda é um rascunho: use “Enviar”.'
+      : arq ? 'O processo está arquivado: desarquive-o primeiro.'
+        : f.pausado ? 'O processo está pausado: retome-o primeiro.'
+          : extra);
+    const semPosse = 'Só quem está com o processo (na caixa pessoal ou na de um setor seu) pode fazer isso.';
+    const r = {};
+    r.editar = !(rasc || tram) ? 'O processo está arquivado.' : !criador ? 'Só quem abriu o processo edita o conteúdo.'
+      : f.pausado ? 'O processo está pausado.' : (rasc || com) ? null : 'Você só edita o conteúdo enquanto o processo está com você.';
+    r.envio = !rasc ? 'O processo já foi enviado.' : !criador ? 'Só quem abriu o rascunho pode enviá-lo.' : null;
+    r.descartar = !rasc ? 'Só rascunhos podem ser descartados.' : f.seq !== 0 ? 'O rascunho já foi enviado uma vez e não pode mais ser apagado.' : !criador ? 'Só quem abriu o rascunho pode descartá-lo.' : null;
+    r.encaminhamento = base(com ? null : semPosse);
+    const remetente = ultimoEncaminhamento(tramites || []);
+    r.resposta = base(!com ? semPosse : !remetente || remetente.uid === uid ? 'Não há remetente a quem responder: quem abriu o processo ou o recebeu de si mesmo não tem a quem responder.' : null);
+    r.informacao = rasc ? 'O processo ainda é um rascunho.' : arq ? 'O processo está arquivado.' : f.pausado ? 'O processo está pausado.' : acesso ? null : 'Você não tem acesso ao processo.';
+    r.pausa = rasc ? 'O processo ainda é um rascunho.' : arq ? 'O processo está arquivado.' : f.pausado ? 'O processo já está pausado.' : com ? null : semPosse;
+    r.retomada = !tram ? 'O processo não está em tramitação.' : !f.pausado ? 'O processo não está pausado.' : com ? null : semPosse;
+    r.arquivamento = base(com ? null : semPosse);
+    r.desarquivamento = !arq ? 'O processo não está arquivado.' : (com || (f.arquivamento && f.arquivamento.uid === uid)) ? null : 'Só quem estava com o processo ou quem o arquivou pode desarquivá-lo.';
+    r.cancelamento = !tram ? 'O processo não está em tramitação.' : f.pausado ? 'O processo está pausado.'
+      : !ult || !TIPOS_ENCAM.includes(ult.tipo) ? 'Só o último trâmite pode ser cancelado, e apenas se for um envio, encaminhamento ou resposta.'
+        : ult.uid !== uid ? 'Só quem praticou o último trâmite pode cancelá-lo.' : null;
+    r.interessado = base(com ? null : semPosse);
+    r.prazo = rasc ? 'O processo ainda é um rascunho.' : arq ? 'O processo está arquivado.' : (com || master) ? null : semPosse;
+    r.anexar = rasc ? (criador ? null : 'Só quem abriu o rascunho anexa arquivos.') : tram ? (f.pausado ? 'O processo está pausado.' : acesso ? null : 'Você não tem acesso ao processo.') : 'O processo está arquivado.';
+    return r;
+  }
 
-  /** Pode anexar arquivos agora? */
-  function podeAnexar(f, u) {
-    if (!f) return false;
-    return (['rascunho', 'devolvido'].includes(f.status) && ehGerente(f, u)) || (['enviado', 'aceito'].includes(f.status) && ehMaster(u));
+  const pode = (f, u, tramites, acao) => avaliar(f, u, tramites)[acao] === null;
+
+  // ---------- Pastas (caixa pessoal e caixa de cada setor) ----------
+
+  /** Pasta do processo na caixa pessoal: entrada, enviados, rascunhos, arquivados (ou null se não aparece nela). */
+  function pastaPessoal(f, uid) {
+    if (!(f.acesso || []).includes(uid)) return null;
+    if ((f.arquivadoPor || []).includes(uid)) return 'arquivados';
+    if (f.status === 'rascunho') return f.criadoPor === uid ? 'rascunhos' : null;
+    if (f.status === 'arquivado') return 'arquivados';
+    // Endereçado à pessoa (ou em cópia, ou interessado): vai para a caixa de entrada pessoal.
+    if ((f.comUids || []).includes(uid) || (f.copiaPara || []).includes(uid) || (f.interessados || []).includes(uid)) return 'entrada';
+    // Chegou só pela caixa de um setor do usuário: aparece na caixa do setor, não na pessoal (salvo se ele já agiu).
+    if ((f.emCaixaDe || []).includes(uid)) return (f.participou || []).includes(uid) ? 'enviados' : null;
+    return 'enviados';
+  }
+
+  /** Pasta do processo na caixa de um setor (ou null se o setor nunca teve o processo). */
+  function pastaSetor(f, sid) {
+    if (f.status === 'rascunho') return null;
+    const teve = (f.comSetores || []).includes(sid) || (f.participouSetores || []).includes(sid);
+    if (!teve) return null;
+    if (f.status === 'arquivado' || (f.arquivadoSetores || []).includes(sid)) return 'arquivados';
+    if ((f.comSetores || []).includes(sid)) return 'entrada';
+    return 'enviados';
+  }
+
+  /** Prazo vigente do processo, em ISO, enquanto ele tramita ou aguarda envio. */
+  const prazoVigente = (f) => (f.status === 'arquivado' ? null : f.prazo || null);
+
+  // ---------- Roteiro sugerido ----------
+
+  function resolverDestino(d, f, ctx) {
+    if (!d) return [];
+    const dir = montarDiretorio(ctx.setores, ctx.ugs);
+    const nome = (uid, padrao) => (dir.get(uid) ? dir.get(uid).nome : padrao || uid);
+    const ug = (ctx.ugs || []).find((g) => g.id === f.ugId);
+    switch (d.tipo) {
+      case 'usuario': return d.id ? [{ tipo: 'usuario', id: d.id, nome: nome(d.id, d.nome) }] : [];
+      case 'setor': {
+        const s = (ctx.setores || []).find((x) => x.id === d.id && x.ativo !== false);
+        return s ? [{ tipo: 'setor', id: s.id, nome: s.nome }] : [];
+      }
+      case 'ug_contador': return ug && ug.contadorUid ? [{ tipo: 'usuario', id: ug.contadorUid, nome: ug.contadorNome || nome(ug.contadorUid) }] : [];
+      case 'ug_gerentes': return ug ? (ug.gerentesNomes || []).map((x) => ({ tipo: 'usuario', id: x.uid, nome: x.nome })) : [];
+      case 'solicitante': return f.criadoPor ? [{ tipo: 'usuario', id: f.criadoPor, nome: f.criadoPorNome || nome(f.criadoPor) }] : [];
+      case 'anterior': {
+        const t = ultimoEncaminhamento(ctx.tramites || []);
+        return t ? [{ tipo: 'usuario', id: t.uid, nome: t.nome }] : [];
+      }
+      default: return [];
+    }
+  }
+
+  /**
+   * Próxima etapa sugerida pelo roteiro do assunto (apenas sugestão: quem encaminha escolhe livremente).
+   * ctx = { setores, ugs, tramites }; pular = ignora a etapa seguinte.
+   */
+  function sugerirProximo(assunto, f, ctx, pular) {
+    const roteiro = (assunto && assunto.roteiro) || [];
+    const idx = (f.etapa || 0) + (pular ? 1 : 0);
+    const passo = roteiro[idx];
+    const novaEtapa = (f.etapa || 0) + 1 + (pular ? 1 : 0);
+    if (!passo) return { sem: true, novaEtapa, idx, restantes: 0 };
+    return {
+      sem: false, passo, idx, novaEtapa, restantes: roteiro.length - idx - 1,
+      destinos: resolverDestino(passo.destino, f, ctx),
+      prazo: M.calcularPrazo(passo.prazo, { competencia: f.competencia }),
+      arquivar: !!passo.arquivar, descricao: passo.descricao || '',
+    };
+  }
+
+  /** Destinos de uma resposta: o autor do último encaminhamento (e, em “responder todos”, quem mais o recebeu). */
+  function destinosDaResposta(f, tramites, uid, todos) {
+    const t = ultimoEncaminhamento(tramites);
+    if (!t) return [];
+    const l = [{ tipo: 'usuario', id: t.uid, nome: t.nome }];
+    if (todos) (t.para || []).concat(t.copia || []).forEach((d) => l.push(limpaDestino(d)));
+    const vistos = new Set();
+    return l.filter((d) => { const k = d.tipo + ':' + d.id; if (vistos.has(k) || (d.tipo === 'usuario' && d.id === uid)) return false; vistos.add(k); return true; });
+  }
+
+  /** Nomes de quem está com o processo (para as listas, que só têm o controle). */
+  function nomesCom(f, setores, ugs) {
+    const dir = montarDiretorio(setores, ugs);
+    const nomeSetor = (id) => { const s = (setores || []).find((x) => x.id === id); return s ? s.nome : 'setor'; };
+    const dosSetores = (f.comSetores || []).map(nomeSetor);
+    const pessoas = (f.comUids || []).map((u) => (dir.get(u) ? dir.get(u).nome : 'usuário'));
+    return dosSetores.concat(pessoas);
   }
 
   // ---------- Assinaturas em tempo real ----------
@@ -68,7 +254,7 @@
   function assinarFluxos(cb, falha) {
     const { db, usuario, docDados } = I();
     const col = db.collection('fluxos');
-    const q = usuario.perfil === 'master' ? col : col.where('gerentes', 'array-contains', usuario.uid);
+    const q = usuario.perfil === 'master' ? col : col.where('acesso', 'array-contains', usuario.uid);
     return q.onSnapshot((s) => cb(s.docs.map(docDados)), (e) => falha && falha(N.mensagem(e)));
   }
 
@@ -94,6 +280,14 @@
     return db.collection(`fluxos/${id}/vistas`).onSnapshot((s) => cb(s.docs.map(docDados)), (e) => falha && falha(N.mensagem(e)));
   }
 
+  function assinarColecao(nome, cb, falha) {
+    const { db, docDados } = I();
+    return db.collection(nome).onSnapshot((s) => cb(s.docs.map(docDados)), (e) => falha && falha(N.mensagem(e)));
+  }
+
+  const assinarSetores = (cb, falha) => assinarColecao('setores', cb, falha);
+  const assinarAssuntos = (cb, falha) => assinarColecao('assuntos', (l) => cb(l.map(M.normalizarAssunto)), falha);
+
   // ---------- Trâmites selados ----------
 
   /** Monta o trâmite com o selo calculado (o autor e a hora do servidor são carimbados na gravação). */
@@ -101,9 +295,9 @@
     const { usuario } = I();
     const t = {
       fluxoId: o.fluxoId, seq: o.seq, tipo: o.tipo,
-      uid: usuario.uid, nome: usuario.nome, cargo: usuario.cargo || '',
+      uid: usuario.uid, nome: usuario.nome, cargo: o.cargo || '', deSetor: o.deSetor || '',
       instante: new Date(),
-      para: o.para || [], texto: o.texto || '',
+      para: (o.para || []).map(limpaDestino), copia: (o.copia || []).map(limpaDestino), texto: o.texto || '',
       anexos: o.anexos || [], hashAnterior: o.hashAnterior || '',
       confirmacao: o.confirmacao || 'senha',
       dadosHash: '',
@@ -121,72 +315,168 @@
 
   const resumoAnexo = (a) => ({ id: a.id, nome: a.arquivo, tamanho: a.tamanho, sha256: a.sha256 });
 
-  /** Efeito de cada ação no controle do processo (as regras conferem o mesmo). */
-  const EFEITOS = {
-    envio: (f) => ({ status: 'enviado', emCaixaDe: [f.contadorUid], naoLidoPor: [f.contadorUid], enviadoEm: I().ST() }),
-    cancelamento: () => ({ status: 'rascunho', emCaixaDe: [], naoLidoPor: [] }),
-    devolucao: (f) => ({ status: 'devolvido', emCaixaDe: f.gerentes, naoLidoPor: f.gerentes }),
-    aceite: (f) => ({ status: 'aceito', emCaixaDe: f.emCaixaDe || [], naoLidoPor: f.gerentes }),
-    transmissao: (f, o, u) => ({
-      status: 'transmitido', emCaixaDe: [], naoLidoPor: f.gerentes,
-      transmissao: Object.assign({ por: u.nome }, o.transmissao),
-    }),
-    despacho: (f, o, u) => ({
-      status: f.status, emCaixaDe: f.emCaixaDe || [],
-      naoLidoPor: ehMaster(u) ? f.gerentes : (f.contadorUid ? [f.contadorUid] : []),
-    }),
-    prazo: (f, o) => ({ status: f.status, emCaixaDe: f.emCaixaDe || [], naoLidoPor: f.naoLidoPor || [], prazoGAF: o.prazoGAF || null, prazoReinf: o.prazoReinf || null }),
-  };
+  /** Campos do controle que mudam quando o processo passa a estar com outras pessoas. */
+  function efeitoDestino(uid, para, copia, setores, prazo) {
+    const { FV } = I();
+    if (!(para || []).length) throw new Error('Escolha pelo menos um destinatário.');
+    const p = expandir(para, setores), c = expandir(copia, setores);
+    const emCaixaDe = p.uids;
+    const copiaPara = c.uids.filter((x) => !emCaixaDe.includes(x));
+    if (emCaixaDe.length > 120) throw new Error('Há pessoas demais entre os destinatários (máximo de 120, contando os membros dos setores).');
+    if (p.comUids.length > 30 || p.comSetores.length > 10 || para.length > 30) throw new Error('Há destinatários demais: use até 30 itens, sendo no máximo 10 setores.');
+    if (copiaPara.length > 60) throw new Error('Há pessoas demais em cópia (máximo de 60).');
+    return {
+      emCaixaDe, comUids: p.comUids, comSetores: p.comSetores, copiaPara,
+      acesso: FV().arrayUnion(...emCaixaDe, ...copiaPara, uid),
+      naoLidoPor: emCaixaDe.concat(copiaPara).filter((x) => x !== uid),
+      prazo: prazo || null,
+    };
+  }
 
-  const LOGS = {
-    envio: ['fluxo_enviado', (f) => `Encaminhou ao contador o processo ${f.titulo}`],
-    cancelamento: ['fluxo_envio_cancelado', (f) => `Cancelou o envio do processo ${f.titulo}`],
-    devolucao: ['fluxo_devolvido', (f) => `Devolveu ao GAF o processo ${f.titulo}`],
-    aceite: ['fluxo_aceito', (f) => `Conferiu e aceitou o processo ${f.titulo}`],
-    transmissao: ['fluxo_transmitido', (f) => `Registrou a transmissão à EFD-Reinf do processo ${f.titulo}`],
-    despacho: ['fluxo_despacho', (f) => `Registrou informação adicional no processo ${f.titulo}`],
-    prazo: ['fluxo_prazo', (f) => `Ajustou os prazos do processo ${f.titulo}`],
+  const semEu = (lista, uid) => (lista || []).filter((x) => x !== uid);
+
+  /**
+   * Efeito de cada ação no controle do processo (as regras conferem o mesmo). c = { f, u, o, setores, alvo, ST, FV }.
+   * Devolve { campos, para, copia, extra (objeto), dadosJSON, resumo (texto do log) }.
+   */
+  const EFEITOS = {
+    envio: (c) => {
+      const nova = c.o.etapa || 1;
+      return {
+        campos: Object.assign({ status: 'tramitando', enviadoEm: c.ST(), etapa: nova }, efeitoDestino(c.u.uid, c.o.para, c.o.copia, c.setores, c.o.prazo)),
+        para: c.o.para, copia: c.o.copia, dadosJSON: c.f.dadosJSON,
+        extra: { de: c.f.etapa || 0, para: nova, prazoAnterior: c.f.prazo || null },
+        resumo: `Enviou o processo ${c.titulo}`,
+      };
+    },
+    encaminhamento: (c) => {
+      const nova = c.o.etapa != null ? c.o.etapa : (c.f.etapa || 0) + 1;
+      return {
+        campos: Object.assign({ etapa: nova }, efeitoDestino(c.u.uid, c.o.para, c.o.copia, c.setores, c.o.prazo)),
+        para: c.o.para, copia: c.o.copia,
+        dadosJSON: c.o.dadosJSON != null ? c.o.dadosJSON : null,
+        extra: { de: c.f.etapa || 0, para: nova, prazoAnterior: c.f.prazo || null },
+        resumo: `Encaminhou o processo ${c.titulo}`,
+      };
+    },
+    resposta: (c) => {
+      const nova = c.o.etapa != null ? c.o.etapa : Math.max(0, (c.f.etapa || 0) - 1);
+      return {
+        campos: Object.assign({ etapa: nova }, efeitoDestino(c.u.uid, c.o.para, c.o.copia, c.setores, c.o.prazo)),
+        para: c.o.para, copia: c.o.copia,
+        dadosJSON: c.o.dadosJSON != null ? c.o.dadosJSON : null,
+        extra: { de: c.f.etapa || 0, para: nova, prazoAnterior: c.f.prazo || null },
+        resumo: `Respondeu o processo ${c.titulo}`,
+      };
+    },
+    informacao: (c) => ({
+      // avisa quem está com o processo e quem o abriu
+      campos: { naoLidoPor: semEu(uniq((c.f.emCaixaDe || []).concat(c.f.criadoPor || [])), c.u.uid).filter((x) => (c.f.acesso || []).includes(x)) },
+      para: [], copia: [], extra: c.o.extra || null,
+      resumo: `Acrescentou informação ao processo ${c.titulo}`,
+    }),
+    pausa: (c) => ({ campos: { pausado: true, naoLidoPor: semEu(c.f.naoLidoPor, c.u.uid) }, para: [], copia: [], resumo: `Pausou o processo ${c.titulo}` }),
+    retomada: (c) => ({ campos: { pausado: false, naoLidoPor: semEu(c.f.naoLidoPor, c.u.uid) }, para: [], copia: [], resumo: `Retomou o processo ${c.titulo}` }),
+    arquivamento: (c) => ({
+      campos: {
+        status: 'arquivado', naoLidoPor: semEu(c.f.naoLidoPor, c.u.uid),
+        arquivamento: { motivo: String(c.o.texto || '').trim().slice(0, 200), uid: c.u.uid, nome: c.u.nome, em: c.ST() },
+      },
+      para: [], copia: [], resumo: `Arquivou e finalizou o processo ${c.titulo}`,
+    }),
+    desarquivamento: (c) => ({
+      campos: { status: 'tramitando', arquivamento: null, naoLidoPor: semEu(c.f.naoLidoPor, c.u.uid) },
+      para: [], copia: [], resumo: `Desarquivou o processo ${c.titulo}`,
+    }),
+    cancelamento: (c) => {
+      let ex = {};
+      try { ex = JSON.parse(c.alvo.extraJSON || '{}'); } catch (e) { ex = {}; }
+      const campos = {
+        status: c.alvo.tipo === 'envio' ? 'rascunho' : 'tramitando',
+        etapa: Number.isInteger(ex.de) ? ex.de : 0, prazo: ex.prazoAnterior || null,
+        emCaixaDe: [c.u.uid], comUids: [c.u.uid], comSetores: [], copiaPara: [], naoLidoPor: [],
+      };
+      if (c.alvo.tipo === 'envio') campos.acesso = [c.u.uid]; // quem recebeu um primeiro envio cancelado perde o acesso
+      return { campos, para: [], copia: [], extraJSON: `[${c.f.seq}]`, resumo: `Cancelou o último trâmite do processo ${c.titulo}` };
+    },
+    interessado: (c) => {
+      const { FV } = c;
+      const alvo = expandir(c.o.para, c.setores);
+      if (!alvo.uids.length) throw new Error('Escolha quem será adicionado como interessado.');
+      return {
+        campos: {
+          interessados: FV().arrayUnion(...alvo.uids), acesso: FV().arrayUnion(...alvo.uids),
+          naoLidoPor: semEu(uniq((c.f.naoLidoPor || []).concat(alvo.uids)), c.u.uid),
+        },
+        para: c.o.para, copia: [], resumo: `Adicionou interessados ao processo ${c.titulo}`,
+      };
+    },
+    prazo: (c) => ({
+      campos: { prazo: c.o.prazo || null, naoLidoPor: semEu(c.f.naoLidoPor, c.u.uid) },
+      para: [], copia: [], extra: { de: c.f.prazo || null, para: c.o.prazo || null },
+      resumo: `Alterou o prazo do processo ${c.titulo}`,
+    }),
   };
 
   /**
    * Pratica um trâmite assinado: confirma a senha, calcula o selo e grava, num só lote, a mudança do controle,
-   * o trâmite, a vinculação dos anexos e o registro no log. o = { texto, senha, anexos[], transmissao, prazoGAF, prazoReinf }.
+   * o trâmite, a vinculação dos anexos e o registro no log.
+   * o = { texto, senha | senhaConfirmada, anexos[], para[], copia[], etapa, prazo, deSetor, setores, extra, dadosJSON }
    */
   async function tramitar(fluxo, tipo, o) {
     o = o || {};
     const { db, usuario, ST, FV, erro, docDados, novoLog, logDoc } = I();
-    if (!acoesDisponiveis(fluxo, usuario).includes(tipo)) throw new Error('Esta ação não está disponível para o seu perfil na situação atual do processo.');
+    if (!EFEITOS[tipo]) throw new Error('Ação desconhecida.');
     if (!Sel.disponivel()) throw new Error('Este navegador não oferece a função de hash. Use uma conexão segura (https).');
-    if (!o.senha) throw new Error('Informe a sua senha para assinar.');
-    if (!o.senhaConfirmada) await N.confirmarSenha(o.senha);
+    if (!o.senhaConfirmada) {
+      if (!o.senha) throw new Error('Informe a sua senha para assinar.');
+      await N.confirmarSenha(o.senha);
+    }
 
     const ref = db.doc('fluxos/' + fluxo.id);
     let f;
-    try { const s = await ref.get({ source: 'server' }); f = docDados(s); } catch (e) { throw erro(e); }
+    try { f = docDados(await ref.get({ source: 'server' })); } catch (e) { throw erro(e); }
     if (f.seq !== fluxo.seq) throw new Error('O processo foi alterado por outra pessoa enquanto você preenchia. A tela foi atualizada; confira e tente novamente.');
-    if (tipo === 'envio' && !f.contadorUid) throw new Error('A UG ainda não tem contador responsável. Peça ao contador que o defina em UGs.');
 
+    let alvo = null;
+    if (tipo === 'cancelamento') {
+      try { alvo = docDados(await ref.collection('tramites').doc('t-' + f.seq).get({ source: 'server' })); } catch (e) { throw erro(e); }
+      if (!TIPOS_ENCAM.includes(alvo.tipo) || alvo.uid !== usuario.uid) throw new Error('Só o autor do último encaminhamento pode cancelá-lo.');
+    }
+    // Mesma conferência que as regras fazem no servidor (a tela já a fez; aqui é a garantia antes de gravar).
+    const bloqueio = tipo === 'resposta'
+      ? avaliar(f, usuario, [{ tipo: 'encaminhamento', uid: '-' }]).resposta
+      : avaliar(f, usuario, alvo ? [alvo] : [])[tipo];
+    if (bloqueio) throw new Error(bloqueio);
+
+    const usaSetores = (o.para || []).concat(o.copia || []).some((d) => d.tipo === 'setor') || tipo === 'interessado';
+    const setores = o.setores || (usaSetores || o.deSetor ? await lerSetores() : []);
+    const meuSetor = o.deSetor && setoresDoUsuario(setores, usuario.uid).find((s) => s.id === o.deSetor);
+    const cargo = meuSetor ? ((meuSetor.membros || []).find((m) => m.uid === usuario.uid) || {}).cargo || '' : '';
+
+    const c = { f, u: usuario, o, setores, alvo, ST, FV, titulo: f.titulo };
+    const ef = EFEITOS[tipo](c);
     const seq = f.seq + 1;
     const anexos = (o.anexos || []).map(resumoAnexo);
-    let extraJSON = '';
-    if (tipo === 'transmissao') extraJSON = JSON.stringify([o.transmissao.recibo, o.transmissao.data, o.transmissao.eventos]);
-    if (tipo === 'prazo') extraJSON = JSON.stringify([o.prazoGAF || null, o.prazoReinf || null]);
+    const extraJSON = ef.extraJSON || (ef.extra ? JSON.stringify(ef.extra) : '');
     const t = await montarTramite({
-      fluxoId: f.id, seq, tipo, texto: String(o.texto || '').trim(), anexos, extraJSON,
-      para: tipo === 'envio' ? [{ uid: f.contadorUid, nome: f.contadorNome || '' }] : [],
-      hashAnterior: f.ultimoHash, confirmacao: 'senha',
-      dadosJSON: tipo === 'envio' ? f.dadosJSON : null,
+      fluxoId: f.id, seq, tipo, texto: String(o.texto || '').trim(), anexos, extraJSON, cargo,
+      deSetor: meuSetor ? meuSetor.id : '', para: ef.para || [], copia: ef.copia || [],
+      hashAnterior: f.ultimoHash, confirmacao: 'senha', dadosJSON: ef.dadosJSON != null ? ef.dadosJSON : null,
     });
 
-    const b = db.batch();
-    b.update(ref, Object.assign({
+    const campos = Object.assign({
       seq, ultimoHash: t.hash, atualizadoEm: ST(), atualizadoPor: usuario.uid, atualizadoPorNome: usuario.nome,
       participou: FV().arrayUnion(usuario.uid),
-    }, EFEITOS[tipo](f, o, usuario)));
+      naoLidoPor: semEu(f.naoLidoPor, usuario.uid), // quem age já leu o processo
+    }, ef.campos);
+    if (meuSetor) campos.participouSetores = FV().arrayUnion(meuSetor.id);
+
+    const b = db.batch();
+    b.update(ref, campos);
     b.set(ref.collection('tramites').doc('t-' + seq), paraGravar(t));
     (o.anexos || []).forEach((a) => b.update(ref.collection('arquivos').doc(a.id), { tramite: seq }));
-    const [logTipo, logTexto] = LOGS[tipo];
-    b.set(novoLog(), logDoc(logTipo, logTexto(f), { fluxoId: f.id, ugId: f.ugId }));
+    b.set(novoLog(), logDoc(LOGS[tipo], ef.resumo, { fluxoId: f.id, ugId: f.ugId || '' }));
     try { await b.commit(); } catch (e) {
       if (['permission-denied', 'aborted', 'failed-precondition'].includes(e.code)) {
         throw new Error('O servidor recusou o trâmite. O processo pode ter sido alterado por outra pessoa ou a situação mudou; a tela foi atualizada, confira e tente novamente.');
@@ -198,52 +488,60 @@
 
   // ---------- Criação, edição e descarte ----------
 
-  async function criarFluxo(ug, competencia, modeloId) {
+  /**
+   * Abre um processo (rascunho). O número vem do contador do ano, gravado na mesma transação.
+   * o = { assunto, titulo, ug, competencia, deSetor }
+   */
+  async function criarProcesso(o) {
     const { db, usuario, ST, erro, novoLog, logDoc } = I();
-    const modelo = M.MODELOS[modeloId];
-    if (!modelo) throw new Error('Modelo de processo desconhecido.');
-    if (!M.COMP_RE.test(competencia)) throw new Error('Informe a competência no formato mês/ano.');
+    const assunto = o.assunto;
+    const layout = M.LAYOUTS[assunto.layout];
+    if (!layout) throw new Error('Layout de assunto desconhecido.');
     if (!Sel.disponivel()) throw new Error('Este navegador não oferece a função de hash. Use uma conexão segura (https).');
-    const id = `${modeloId}_${ug.id}_${competencia}`;
-    const ref = db.doc('fluxos/' + id);
-    const dados = modelo.dadosIniciais(ug, competencia);
-    const prazos = modelo.prazosPadrao(competencia);
-    const titulo = modelo.tituloProcesso(ug, competencia);
-    const t = await montarTramite({ fluxoId: id, seq: 0, tipo: 'abertura', texto: `Processo aberto: ${titulo}`, hashAnterior: '', confirmacao: 'sessao' });
-    const b = db.batch();
-    b.set(ref, {
-      modelo: modeloId, titulo, ugId: ug.id, ugNome: ug.nome, ugSigla: ug.sigla || '', competencia,
-      gerentes: ug.gerentes || [], gerentesNomes: ug.gerentesNomes || [],
-      contadorUid: ug.contadorUid || '', contadorNome: ug.contadorNome || '',
-      status: 'rascunho', seq: 0, ultimoHash: t.hash,
-      emCaixaDe: [], naoLidoPor: [], arquivadoPor: [], participou: [usuario.uid],
-      prazoGAF: prazos.gaf, prazoReinf: prazos.reinf,
-      dadosJSON: JSON.stringify(dados),
-      criadoEm: ST(), criadoPor: usuario.uid, criadoPorNome: usuario.nome,
-      atualizadoEm: ST(), atualizadoPor: usuario.uid, atualizadoPorNome: usuario.nome,
-    });
-    b.set(ref.collection('tramites').doc('t-0'), paraGravar(t));
-    b.set(novoLog(), logDoc('fluxo_criado', `Abriu o processo ${titulo}`, { fluxoId: id, ugId: ug.id }));
-    try { await b.commit(); } catch (e) {
-      if (e.code === 'permission-denied' && (await existe(id))) throw new Error('Já existe um processo deste modelo para esta UG e competência.');
-      throw erro(e);
+    const reinf = assunto.layout === 'retencoes_reinf';
+    if (reinf) {
+      if (!o.ug) throw new Error('Escolha a unidade gestora.');
+      if (!M.COMP_RE.test(o.competencia || '')) throw new Error('Informe a competência no formato mês/ano.');
     }
+    const titulo = String(reinf ? M.tituloReinf(o.ug, o.competencia) : o.titulo || '').trim().slice(0, 200);
+    if (titulo.length < 3) throw new Error('Informe o título do processo.');
+    const dados = layout.dadosIniciais({ assunto, ug: o.ug, competencia: o.competencia });
+    const prazo = M.calcularPrazo(assunto.prazoAbertura, { competencia: o.competencia });
+    const ano = new Date().getFullYear();
+    let id = null;
+    try {
+      await db.runTransaction(async (tx) => {
+        const nref = db.doc(`fluxosNum/${ano}`);
+        const ns = await tx.get(nref);
+        const numero = (ns.exists ? ns.data().ultimo : 0) + 1;
+        id = `${ano}-${numero}`;
+        const ref = db.doc('fluxos/' + id);
+        const t = await montarTramite({ fluxoId: id, seq: 0, tipo: 'abertura', texto: `Processo aberto: ${titulo}`, hashAnterior: '', confirmacao: 'sessao', deSetor: o.deSetor || '' });
+        if (ns.exists) tx.update(nref, { ultimo: numero }); else tx.set(nref, { ultimo: numero });
+        tx.set(ref, {
+          numero, ano, titulo, assuntoId: assunto.id, assuntoNome: assunto.nome, layout: assunto.layout,
+          ugId: reinf ? o.ug.id : '', ugNome: reinf ? o.ug.nome : '', ugSigla: reinf ? (o.ug.sigla || '') : '', competencia: reinf ? o.competencia : '',
+          status: 'rascunho', pausado: false, etapa: 0, seq: 0, ultimoHash: t.hash,
+          emCaixaDe: [], comUids: [], comSetores: [], copiaPara: [], interessados: [], acesso: [usuario.uid],
+          naoLidoPor: [], arquivadoPor: [], arquivadoSetores: [], favoritoPor: [],
+          participou: [usuario.uid], participouSetores: [],
+          prazo: prazo || null, arquivamento: null, dadosJSON: JSON.stringify(dados),
+          criadoEm: ST(), criadoPor: usuario.uid, criadoPorNome: usuario.nome,
+          atualizadoEm: ST(), atualizadoPor: usuario.uid, atualizadoPorNome: usuario.nome,
+        });
+        tx.set(ref.collection('tramites').doc('t-0'), paraGravar(t));
+        tx.set(novoLog(), logDoc('fluxo_criado', `Abriu o processo ${titulo}`, { fluxoId: id, ugId: reinf ? o.ug.id : '' }));
+      });
+    } catch (e) { throw erro(e); }
     return id;
   }
 
-  async function existe(id) {
-    const { db } = I();
-    try { return (await db.doc('fluxos/' + id).get({ source: 'server' })).exists; } catch (e) { return false; }
-  }
-
-  /** Grava o conteúdo do rascunho (CI e resumo). */
-  async function salvarConteudo(fluxo, dados) {
+  /** Grava o conteúdo (e o título) do processo, sem trâmite: só quem o abriu, enquanto está com ele. */
+  async function salvarConteudo(fluxo, dados, titulo) {
     const { db, usuario, ST, erro } = I();
-    try {
-      await db.doc('fluxos/' + fluxo.id).update({
-        dadosJSON: JSON.stringify(dados), atualizadoEm: ST(), atualizadoPor: usuario.uid, atualizadoPorNome: usuario.nome,
-      });
-    } catch (e) { throw erro(e); }
+    const campos = { dadosJSON: JSON.stringify(dados), atualizadoEm: ST(), atualizadoPor: usuario.uid, atualizadoPorNome: usuario.nome };
+    if (titulo != null && String(titulo).trim()) campos.titulo = String(titulo).trim().slice(0, 200);
+    try { await db.doc('fluxos/' + fluxo.id).update(campos); } catch (e) { throw erro(e); }
   }
 
   /** Descarta um rascunho nunca enviado, com seus anexos. */
@@ -260,15 +558,16 @@
       v.docs.forEach((d) => b.delete(d.ref));
       b.delete(ref.collection('tramites').doc('t-0'));
       b.delete(ref);
-      b.set(novoLog(), logDoc('fluxo_descartado', `Descartou o rascunho do processo ${fluxo.titulo}`, { fluxoId: fluxo.id, ugId: fluxo.ugId }));
+      b.set(novoLog(), logDoc('fluxo_descartado', `Descartou o rascunho do processo ${fluxo.titulo}`, { fluxoId: fluxo.id, ugId: fluxo.ugId || '' }));
       await b.commit();
     } catch (e) { throw erro(e); }
   }
 
-  // ---------- Estado pessoal: lido e arquivado ----------
+  // ---------- Estado pessoal: lido, favorito, arquivar para mim e no setor ----------
 
   async function marcarVisto(fluxo) {
     const { db, usuario, ST, FV } = I();
+    if (!(fluxo.acesso || []).includes(usuario.uid)) return; // contador vendo um processo que não tramitou por ele
     const ref = db.doc('fluxos/' + fluxo.id);
     const b = db.batch();
     if ((fluxo.naoLidoPor || []).includes(usuario.uid)) b.update(ref, { naoLidoPor: FV().arrayRemove(usuario.uid) });
@@ -276,11 +575,29 @@
     try { await b.commit(); } catch (e) { /* o registro de visualização não pode impedir a leitura */ }
   }
 
-  async function arquivarParaMim(fluxo, arquivar) {
+  async function alterarLista(fluxo, campo, ligar, valor) {
     const { db, usuario, FV, erro } = I();
+    const v = valor || usuario.uid;
+    try { await db.doc('fluxos/' + fluxo.id).update({ [campo]: ligar ? FV().arrayUnion(v) : FV().arrayRemove(v) }); } catch (e) { throw erro(e); }
+  }
+
+  const marcarLido = (f, lido) => alterarLista(f, 'naoLidoPor', !lido);
+  const favoritar = (f, sim) => alterarLista(f, 'favoritoPor', sim);
+  const arquivarParaMim = (f, sim) => alterarLista(f, 'arquivadoPor', sim);
+  const arquivarNoSetor = (f, setorId, sim) => alterarLista(f, 'arquivadoSetores', sim, setorId);
+
+  /** Marca vários processos como lidos ou não lidos (em lotes). */
+  async function marcarLidos(lista, lido) {
+    const { db, usuario, FV, erro } = I();
+    const alvos = lista.filter((f) => (f.acesso || []).includes(usuario.uid) && (f.naoLidoPor || []).includes(usuario.uid) === lido);
     try {
-      await db.doc('fluxos/' + fluxo.id).update({ arquivadoPor: arquivar ? FV().arrayUnion(usuario.uid) : FV().arrayRemove(usuario.uid) });
+      for (let i = 0; i < alvos.length; i += 400) {
+        const b = db.batch();
+        alvos.slice(i, i + 400).forEach((f) => b.update(db.doc('fluxos/' + f.id), { naoLidoPor: lido ? FV().arrayRemove(usuario.uid) : FV().arrayUnion(usuario.uid) }));
+        await b.commit();
+      }
     } catch (e) { throw erro(e); }
+    return alvos.length;
   }
 
   // ---------- Anexos (em partes, no próprio Firestore) ----------
@@ -325,27 +642,105 @@
 
   const verificarSelos = (tramites) => Sel.verificarCadeia(tramites);
 
-  /** Pasta de cada processo para o usuário (como as pastas padrão do FlowDocs). */
-  function pastaDe(f, uid) {
-    if ((f.arquivadoPor || []).includes(uid)) return 'arquivados';
-    if (f.status === 'rascunho') return 'rascunhos';
-    if ((f.emCaixaDe || []).includes(uid)) return 'entrada';
-    if ((f.participou || []).includes(uid)) return 'enviados';
-    return 'outros';
+  // ---------- Setores e assuntos (perfil master) ----------
+
+  /**
+   * Quando muda a lista de membros de um setor, atualiza quem está com os processos em tramitação que estão na
+   * caixa do setor (emCaixaDe, acesso e avisos de “não lido”). Quem já teve acesso o mantém.
+   */
+  async function sincronizarSetor(setorId) {
+    const { db, FV, docDados, erro } = I();
+    try {
+      const setores = (await db.collection('setores').get({ source: 'server' })).docs.map(docDados);
+      const porId = Object.fromEntries(setores.map((s) => [s.id, s]));
+      const procs = (await db.collection('fluxos').where('comSetores', 'array-contains', setorId).get()).docs.map(docDados)
+        .filter((f) => f.status === 'tramitando');
+      let n = 0;
+      let b = db.batch(), ops = 0;
+      for (const f of procs) {
+        const novos = uniq((f.comUids || []).concat(...(f.comSetores || []).map((sid) => (porId[sid] ? porId[sid].membrosUids || [] : []))));
+        const antes = f.emCaixaDe || [];
+        if (novos.length === antes.length && novos.every((x) => antes.includes(x))) continue;
+        const entraram = novos.filter((x) => !antes.includes(x));
+        const campos = { emCaixaDe: novos, naoLidoPor: uniq((f.naoLidoPor || []).filter((x) => novos.includes(x) || (f.copiaPara || []).includes(x) || (f.interessados || []).includes(x)).concat(entraram)) };
+        if (entraram.length) campos.acesso = FV().arrayUnion(...entraram);
+        b.update(db.doc('fluxos/' + f.id), campos);
+        n++;
+        if (++ops >= 400) { await b.commit(); b = db.batch(); ops = 0; }
+      }
+      if (ops) await b.commit();
+      return n;
+    } catch (e) { throw erro(e); }
   }
 
-  /** Prazo que vale para a situação atual: o do GAF até o envio, o da EFD-Reinf depois. */
-  function prazoVigente(f) {
-    if (f.status === 'transmitido') return null;
-    return ['rascunho', 'devolvido'].includes(f.status) ? f.prazoGAF : f.prazoReinf;
+  /** Cadastra ou altera um setor. Se a lista de membros mudou, ajusta os processos que estão na caixa do setor. */
+  async function salvarSetor(s, antigo) {
+    const { db, usuario, ST, erro, novoLog, logDoc } = I();
+    const nome = String(s.nome || '').trim();
+    if (!nome) throw new Error('Informe o nome do setor.');
+    const membros = (s.membros || []).map((m) => ({ uid: m.uid, nome: m.nome, cargo: String(m.cargo || '').trim().slice(0, 120) }));
+    if (membros.some((m) => !m.cargo)) throw new Error('Informe o cargo de cada membro do setor.');
+    if (new Set(membros.map((m) => m.uid)).size !== membros.length) throw new Error('Há uma pessoa repetida na lista de membros.');
+    const ref = s.id ? db.doc('setores/' + s.id) : db.collection('setores').doc();
+    const dados = {
+      nome: nome.slice(0, 120), abrev: String(s.abrev || '').trim().slice(0, 30), ativo: s.ativo !== false,
+      superior: s.superior || '', membros, membrosUids: membros.map((m) => m.uid),
+      atualizadoEm: ST(), atualizadoPor: usuario.uid,
+    };
+    const b = db.batch();
+    b.set(ref, dados);
+    b.set(novoLog(), logDoc('setor_salvo', `${s.id ? 'Alterou' : 'Cadastrou'} o setor ${nome}`, { setorId: ref.id }));
+    try { await b.commit(); } catch (e) { throw erro(e); }
+    const mudou = !antigo || JSON.stringify((antigo.membrosUids || []).slice().sort()) !== JSON.stringify(dados.membrosUids.slice().sort());
+    let ajustados = 0;
+    if (mudou && s.id) ajustados = await sincronizarSetor(ref.id);
+    return { id: ref.id, ajustados };
+  }
+
+  async function salvarAssunto(a) {
+    const { db, usuario, ST, erro, novoLog, logDoc } = I();
+    const nome = String(a.nome || '').trim();
+    if (!nome) throw new Error('Informe o nome do assunto.');
+    const ref = a.id ? db.doc('assuntos/' + a.id) : db.collection('assuntos').doc();
+    const dados = {
+      nome: nome.slice(0, 160), tipo: String(a.tipo || '').trim().slice(0, 80), descricao: String(a.descricao || '').trim().slice(0, 600),
+      layout: a.layout || 'geral', ativo: a.ativo !== false, exigeAnexo: !!a.exigeAnexo, permitePular: !!a.permitePular,
+      prazoAbertura: a.prazoAbertura || { tipo: 'sem', valor: 0 }, aberturaSetores: a.aberturaSetores || [],
+      roteiro: (a.roteiro || []).map((e) => ({
+        descricao: String(e.descricao || '').trim().slice(0, 300), destino: e.destino || { tipo: 'livre', id: '', nome: '' },
+        prazo: e.prazo || { tipo: 'sem', valor: 0 }, arquivar: !!e.arquivar,
+      })),
+      campos: (a.campos || []).map((c) => ({
+        id: c.id, rotulo: String(c.rotulo || '').trim().slice(0, 120), tipo: c.tipo || 'texto', obrigatorio: !!c.obrigatorio,
+        opcoes: (c.opcoes || []).map((x) => String(x).trim()).filter(Boolean).slice(0, 30),
+      })),
+      atualizadoEm: ST(), atualizadoPor: usuario.uid,
+    };
+    const b = db.batch();
+    b.set(ref, dados);
+    b.set(novoLog(), logDoc('assunto_salvo', `${a.id ? 'Alterou' : 'Cadastrou'} o assunto ${nome}`, { assuntoId: ref.id }));
+    try { await b.commit(); } catch (e) { throw erro(e); }
+    return ref.id;
+  }
+
+  /** Cria o assunto das retenções da EFD-Reinf, com o roteiro e os prazos padrão (id fixo, não duplica). */
+  async function instalarAssuntoReinf() {
+    const { db, erro } = I();
+    const ref = db.doc('assuntos/retencoes-reinf');
+    try { if ((await ref.get({ source: 'server' })).exists) return { jaExistia: true, id: ref.id }; } catch (e) { throw erro(e); }
+    return { jaExistia: false, id: await salvarAssunto(Object.assign(M.assuntoReinf(), { id: 'retencoes-reinf' })) };
   }
 
   RG.fluxos = {
-    STATUS, TIPOS, EVENTOS_REINF,
-    acoesDisponiveis, podeEditar, podeAnexar, ehGerente,
-    assinarFluxos, assinarFluxo, assinarTramites, assinarArquivos, assinarVistas,
-    criarFluxo, existe, salvarConteudo, descartarRascunho, tramitar,
-    marcarVisto, arquivarParaMim, anexar, removerAnexo, lerAnexo, verificarSelos,
-    pastaDe, prazoVigente,
+    TIPOS, ACOES, TIPOS_ENCAM,
+    situacao, rotuloNumero, avaliar, pode, ultimoEncaminhamento,
+    pastaPessoal, pastaSetor, prazoVigente,
+    setoresDoUsuario, montarDiretorio, destinosPossiveis, expandir, nomesCom,
+    sugerirProximo, destinosDaResposta, resolverDestino,
+    assinarFluxos, assinarFluxo, assinarTramites, assinarArquivos, assinarVistas, assinarSetores, assinarAssuntos,
+    criarProcesso, salvarConteudo, descartarRascunho, tramitar,
+    marcarVisto, marcarLido, marcarLidos, favoritar, arquivarParaMim, arquivarNoSetor,
+    anexar, removerAnexo, lerAnexo, verificarSelos,
+    salvarSetor, sincronizarSetor, salvarAssunto, instalarAssuntoReinf,
   };
 })(window.RG = window.RG || {});

@@ -1,0 +1,131 @@
+/*
+ * Componentes comuns às telas do módulo Fluxos: seletor de destinatários (pessoas e setores), menu suspenso,
+ * selos de situação, prazos e mensagens.
+ */
+(function (RG) {
+  'use strict';
+  const h = RG.h;
+  const U = RG.util;
+  const UI = RG.ui;
+  const F = RG.fluxos;
+  const Sel = RG.selo;
+
+  const EXTENSOES = '.pdf,.xlsx,.xls,.csv,.txt,.xml,.png,.jpg,.jpeg,.docx';
+
+  /** Acrescenta filhos ao elemento: achata listas e ignora null/false (o append() nativo escreveria “null” e “[object …]”). */
+  const por = (el, ...filhos) => { el.append(...filhos.flat(Infinity).filter((x) => x != null && x !== false)); return el; };
+  const cat = (...a) => a.filter(Boolean).join(' · ');
+  const kb = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1).replace('.', ',')} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
+  const mono = (hash, completo) => h('code', { class: 'selo-hash', title: hash }, completo ? hash : Sel.codigo(hash));
+  const semAcento = (s) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+
+  const seloSituacao = (f) => { const s = F.situacao(f); return h('span', { class: 'selo fx-' + s.id }, s.rotulo); };
+
+  /** Texto do prazo, com destaque quando está vencido ou a vencer. */
+  function textoPrazo(f) {
+    const p = F.prazoVigente(f);
+    if (!p) return h('span', { class: 'help' }, '—');
+    const dias = UI.diasAte(p);
+    const txt = U.dateBR(p);
+    if (f.status !== 'rascunho' && f.status !== 'arquivado' && dias != null && dias < 0) return h('span', { class: 'n-erro', title: 'Prazo vencido' }, txt, ' · vencido');
+    if (f.status !== 'arquivado' && dias != null && dias >= 0 && dias <= 2) return h('span', { class: 'n-alerta' }, txt, dias === 0 ? ' · hoje' : ` · ${dias} d`);
+    return h('span', {}, txt);
+  }
+
+  const vencido = (f) => { const p = F.prazoVigente(f); return !!p && f.status === 'tramitando' && UI.diasAte(p) < 0; };
+
+  function erroPagina($app, msg) {
+    $app.innerHTML = '';
+    por($app, RG.acesso.topo('fluxos'), h('main', { class: 'pagina' }, h('div', { class: 'notice warn' }, msg), h('a', { class: 'btn', href: '#/fluxos' }, 'Voltar às caixas')));
+  }
+
+  // ---------- Menu suspenso ----------
+
+  /** Botão que abre uma lista de ações. itens = [{ rotulo, acao, desabilitado, perigo }] ou null (separador). */
+  function menuSuspenso(rotulo, itens, o) {
+    o = o || {};
+    const lista = h('ul', { class: 'menu-susp-lista', role: 'menu', hidden: true });
+    const botao = h('button', { type: 'button', class: 'btn' + (o.primario ? ' primary' : ''), 'aria-haspopup': 'menu', 'aria-expanded': 'false', title: o.titulo || null }, rotulo, ' ▾');
+    const fechar = () => { lista.hidden = true; botao.setAttribute('aria-expanded', 'false'); document.removeEventListener('click', fora, true); };
+    function fora(e) { if (!caixa.contains(e.target)) fechar(); }
+    botao.addEventListener('click', () => {
+      if (!lista.hidden) { fechar(); return; }
+      lista.hidden = false; botao.setAttribute('aria-expanded', 'true');
+      setTimeout(() => document.addEventListener('click', fora, true), 0);
+    });
+    itens.forEach((it) => {
+      if (!it) { por(lista, h('li', { class: 'sep', role: 'separator' })); return; }
+      por(lista, h('li', { role: 'none' }, h('button', {
+        type: 'button', role: 'menuitem', class: it.perigo ? 'perigo' : null, disabled: it.desabilitado || null, title: it.dica || null,
+        onclick: () => { fechar(); it.acao(); },
+      }, it.rotulo)));
+    });
+    const caixa = h('div', { class: 'menu-susp' }, botao, lista);
+    return caixa;
+  }
+
+  // ---------- Seletor de destinatários ----------
+
+  /**
+   * Campo para escolher pessoas e setores: digite para buscar, clique no resultado para adicionar.
+   * opcoes = [{ tipo, id, nome, detalhe }]; inicial = destinos já escolhidos. Devolve { el, valor(), definir(l) }.
+   */
+  function seletorDestinos(opcoes, inicial, o) {
+    o = o || {};
+    let sel = [];
+    const chave = (d) => `${d.tipo}:${d.id}`;
+    const $chips = h('div', { class: 'chips-dest' });
+    const $busca = h('input', { type: 'search', class: 'sel-busca', placeholder: o.dica || 'Digite o nome de uma pessoa ou de um setor…', autocomplete: 'off', 'aria-label': o.rotulo || 'Destinatários' });
+    const $lista = h('ul', { class: 'sug-lista', role: 'listbox', hidden: true });
+    const $raiz = h('div', { class: 'sel-destinos' }, $chips, h('div', { class: 'sel-campo' }, $busca, $lista));
+    const aoMudar = [];
+
+    function nomeDe(d) { const x = opcoes.find((p) => chave(p) === chave(d)); return x ? x.nome : d.nome; }
+
+    function desenharChips() {
+      $chips.innerHTML = '';
+      sel.forEach((d) => por($chips, h('span', { class: 'chip-dest ' + (d.tipo === 'setor' ? 'setor' : 'pessoa'), title: d.tipo === 'setor' ? 'Setor' : 'Pessoa' },
+        h('span', { class: 'chip-ico', 'aria-hidden': 'true' }, d.tipo === 'setor' ? '▦' : '●'), nomeDe(d),
+        h('button', { type: 'button', class: 'chip-x', 'aria-label': `Remover ${nomeDe(d)}`, onclick: () => { sel = sel.filter((x) => chave(x) !== chave(d)); desenharChips(); avisar(); } }, '×'))));
+      if (!sel.length) por($chips, h('span', { class: 'help' }, o.vazio || 'Nenhum escolhido.'));
+    }
+
+    const avisar = () => aoMudar.forEach((fn) => fn(sel.slice()));
+
+    function adicionar(d) {
+      if (o.max && sel.length >= o.max) { RG.toast(`Escolha no máximo ${o.max}.`, 'erro'); return; }
+      if (!sel.some((x) => chave(x) === chave(d))) sel.push({ tipo: d.tipo, id: d.id, nome: d.nome });
+      $busca.value = ''; fecharLista(); desenharChips(); avisar();
+    }
+
+    let achados = [], ativo = -1;
+    function fecharLista() { $lista.hidden = true; ativo = -1; }
+    function abrirLista() {
+      const q = semAcento($busca.value.trim());
+      achados = opcoes.filter((p) => !sel.some((x) => chave(x) === chave(p)) && (!q || semAcento(`${p.nome} ${p.detalhe || ''}`).includes(q))).slice(0, 12);
+      $lista.innerHTML = '';
+      achados.forEach((p, i) => por($lista, h('li', { role: 'option', class: 'sug-item' + (i === ativo ? ' ativo' : ''), onmousedown: (e) => { e.preventDefault(); adicionar(p); } },
+        h('span', { class: 'chip-ico', 'aria-hidden': 'true' }, p.tipo === 'setor' ? '▦' : '●'), h('strong', {}, p.nome),
+        p.detalhe ? h('span', { class: 'help' }, ' ' + p.detalhe) : null)));
+      if (!achados.length) por($lista, h('li', { class: 'sug-vazio' }, 'Nenhuma pessoa ou setor encontrado.'));
+      $lista.hidden = false;
+    }
+
+    $busca.addEventListener('input', abrirLista);
+    $busca.addEventListener('focus', abrirLista);
+    $busca.addEventListener('blur', () => setTimeout(fecharLista, 120));
+    $busca.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); if (achados.length) adicionar(achados[Math.max(0, ativo)]); }
+      else if (e.key === 'ArrowDown') { e.preventDefault(); ativo = Math.min(achados.length - 1, ativo + 1); abrirLista(); }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); ativo = Math.max(0, ativo - 1); abrirLista(); }
+      else if (e.key === 'Escape') { fecharLista(); }
+    });
+
+    function definir(l) { sel = (l || []).map((d) => ({ tipo: d.tipo, id: d.id, nome: d.nome })); desenharChips(); avisar(); }
+    sel = (inicial || []).map((d) => ({ tipo: d.tipo, id: d.id, nome: d.nome }));
+    desenharChips();
+    return { el: $raiz, valor: () => sel.slice(), definir, aoMudar: (fn) => aoMudar.push(fn) };
+  }
+
+  RG.fluxosUI = { EXTENSOES, por, cat, kb, mono, semAcento, seloSituacao, textoPrazo, vencido, erroPagina, menuSuspenso, seletorDestinos };
+})(window.RG = window.RG || {});

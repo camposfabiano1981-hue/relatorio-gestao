@@ -1,17 +1,20 @@
 # Plano – Plataforma de fluxos de processos da administração pública
 
-Proposta discutida em 27/11/2026. **Em 15/12/2026 a Etapa 1 foi iniciada** pelo primeiro fluxo, o envio mensal das retenções para a apuração da EFD-Reinf (veja "Situação atual" logo abaixo). As decisões em aberto e o que falta estão no fim do documento.
+Proposta discutida em 27/11/2026. **Em 15/12/2026 a Etapa 1 foi iniciada** pelo primeiro fluxo, o envio mensal das retenções para a apuração da EFD-Reinf, e **em 16/12/2026 o motor foi refeito no estilo do FlowDocs** (veja "Situação atual" logo abaixo). As decisões em aberto e o que falta estão no fim do documento.
 
-## Situação atual (15/12/2026)
+## Situação atual (16/12/2026)
 
-Implementado no modo online, dentro da plataforma do Relatório de Gestão (mesmo login, usuários e UGs), com testes de regras e de ponta a ponta no emulador:
+Implementado no modo online, dentro da plataforma do Relatório de Gestão (mesmo login, usuários e UGs), com testes de regras (55) e de ponta a ponta (61 verificações) no emulador. **Em 16/12/2026 o módulo foi refeito "igual ao FlowDocs"**, a pedido do usuário; a primeira versão (fluxo fixo gerente de GAF → contador) foi substituída.
 
-- **Motor de tramitação:** processos com estados controlados pelas regras do banco, trâmites imutáveis, caixas de entrada pessoais (Caixa de Entrada, Itens Enviados, Rascunhos, Arquivados), marcador de não lido, prazos, caixa do Setor Contabilidade e acompanhamento por competência.
-- **Selo por hash:** SHA-256 encadeado em cada trâmite, ato assinado com a senha, conferência da cadeia e do arquivo no navegador, PDF com o registro de tramitação.
+- **Setores e pessoas:** cadastro de setores com membros e cargo (só o contador); funciona como diretório de destinatários. Quem é membro vê a caixa do setor e age em nome dele.
+- **Assuntos com roteiro sugerido:** cada assunto define layout de conteúdo, campos, prazo e etapas; o roteiro só sugere destinatários e prazos, e quem está com o processo encaminha livremente. O assunto das retenções da EFD-Reinf é instalado com um botão; outros são criados na tela.
+- **Tramitação livre:** enviar, encaminhar, responder (e responder todos), cópia, adicionar informação, pausar/retomar, arquivar (finalizar, para mim, no setor), desarquivar, cancelar o último trâmite, interessados e alteração de prazo; processos numerados por ano (1/2026). As ações são aplicadas pelas regras do banco.
+- **Caixas:** pessoal e uma por setor, com Caixa de Entrada, Itens Enviados, Rascunhos e Arquivados, filtros, ordenação, favoritos, não lido, lote, "Todos os processos" e acompanhamento por competência (CSV) para o contador.
+- **Selo por hash (versão 2):** SHA-256 encadeado em cada trâmite, agora com setor, cargo e destinatários no selo; ato assinado com a senha; conferência da cadeia e do arquivo no navegador; PDF com o registro de tramitação.
 - **Anexos no Firestore:** até 3 MB por arquivo, em partes, sem custo.
-- **Primeiro modelo:** `retencoes_reinf` (CI do gerente de GAF com resumo por tributo e o relatório do SCPI em anexo, conferência e transmissão pelo contador, com registro do recibo).
+- **Layouts de conteúdo:** `retencoes_reinf` (CI do gerente de GAF com resumo por tributo, relatório do SCPI em anexo e registro do recibo da transmissão pelo contador) e `geral` (texto e campos definidos no assunto).
 
-Ainda não existem: os modelos de licitação, contratação direta e despesa; o setor como destino genérico (por ora o destinatário é o contador da UG); a verificação pública por código ou QR; a propagação de troca de contador para processos em andamento; a assinatura ICP-Brasil. Detalhes técnicos em `CLAUDE.md` (seção "Módulo Fluxos").
+Limitações conhecidas (não implementadas): novo membro de setor só vê os processos que estão na caixa do setor naquele momento; pastas personalizadas, marcadores, menções, notificação por e-mail, apensar, transferir, permissões por grupo e assinatura em lote; verificação pública por código ou QR; propagação de troca de contador para processos em andamento; assinatura ICP-Brasil; feriados não cadastrados no cálculo de dias úteis; a restrição de quem pode abrir um assunto vale só na tela. Ainda não existem os modelos de licitação, contratação direta e despesa. Detalhes técnicos em `CLAUDE.md` (seção "Módulo Fluxos").
 
 ## Objetivo
 
@@ -87,6 +90,10 @@ Criar, a partir da plataforma do Relatório de Gestão, um sistema de **fluxos d
 1. **Onde fica:** ampliar a plataforma atual, com o mesmo login, usuários e UGs, como o módulo "Fluxos".
 2. **PDFs:** no Firestore, sem custo (limite de 3 MB por arquivo e 1 GB no total do plano Spark). Migrar para o Blaze em São Paulo só se o volume crescer.
 3. **Primeiro fluxo:** o gerente de GAF elabora a CI e a envia, com o relatório extraído do SCPI, ao contador responsável pela UG. Conteúdo: resumo por tributo mais anexo. Assinatura por hash.
+
+**Tomada em 16/12/2026 (não reabrir):**
+
+3a. **Modelo "igual ao FlowDocs":** setores cadastrados, destinatário livre (pessoa ou setor), cópia, interessados, responder, pausar, arquivar em três modos e roteiro do assunto apenas sugerido (pergunta do usuário: "Está na filosofia do FlowDocs?"; resposta: "Sim e quero igual FlowDocs"). A retenção da EFD-Reinf virou um assunto instalável dentro desse motor.
 
 **Em aberto:**
 

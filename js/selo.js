@@ -13,7 +13,7 @@
 (function (RG) {
   'use strict';
 
-  const VERSAO = 1;
+  const VERSAO = 2;
   const PARTE_BYTES = 700000; // cada parte de um anexo cabe com folga num documento do Firestore (1 MiB)
   const MAX_BYTES = 3000000; // até 5 partes
   const enc = new TextEncoder();
@@ -37,18 +37,22 @@
   const comoData = (v) => (v instanceof Date ? v : v && typeof v.toDate === 'function' ? v.toDate() : new Date(v));
   const instanteISO = (v) => comoData(v).toISOString();
 
+  /** Identificador estável de um destinatário (usuário ou setor) para o hash: "usuario:<uid>" ou "setor:<id>". */
+  const chaveDestino = (p) => `${p.tipo || 'usuario'}:${p.id || p.uid || ''}`;
+
   /**
    * Texto exato que entra no hash. A ordem e o formato não podem mudar sem trocar VERSAO.
-   * t = trâmite com os campos gravados: fluxoId, seq, tipo, uid, nome, cargo, instante, para[{uid}], texto,
-   * extraJSON, dadosHash, anexos[{sha256}], hashAnterior.
+   * t = trâmite com os campos gravados: fluxoId, seq, tipo, uid, nome, cargo, deSetor, instante, para[], copia[],
+   * texto, extraJSON, dadosHash, anexos[{sha256}], hashAnterior.
    */
   function conteudoDoSelo(t) {
     return JSON.stringify([
       'RG-SELO', VERSAO,
       t.fluxoId, t.seq, t.tipo,
-      t.uid, t.nome, t.cargo || '',
+      t.uid, t.nome, t.cargo || '', t.deSetor || '',
       instanteISO(t.instante),
-      (t.para || []).map((p) => p.uid),
+      (t.para || []).map(chaveDestino),
+      (t.copia || []).map(chaveDestino),
       t.texto || '',
       t.extraJSON || '',
       t.dadosHash || '',
@@ -108,5 +112,5 @@
     return { blob: new Blob([bytes], { type: tipo || 'application/octet-stream' }), sha256: calculado, confere: !esperado || calculado === esperado };
   }
 
-  RG.selo = { VERSAO, PARTE_BYTES, MAX_BYTES, disponivel, sha256, selar, codigo, conteudoDoSelo, instanteISO, verificarCadeia, prepararArquivo, montarArquivo };
+  RG.selo = { VERSAO, PARTE_BYTES, MAX_BYTES, disponivel, sha256, selar, codigo, chaveDestino, conteudoDoSelo, instanteISO, verificarCadeia, prepararArquivo, montarArquivo };
 })(window.RG = window.RG || {});

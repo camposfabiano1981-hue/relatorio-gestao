@@ -1,10 +1,12 @@
 'use strict';
 /*
- * Testes das regras de segurança dos Fluxos (fluxos/{id}, trâmites, anexos e visualizações) no emulador.
+ * Testes das regras de segurança dos Fluxos (setores, assuntos, numeração, processos, trâmites, anexos e
+ * visualizações) no emulador.
  * Uso, nesta pasta:  npm run test:regras   (roda este arquivo e regras.test.js, um de cada vez)
  * As operações reproduzem as gravações feitas por js/fluxos.js.
  */
 const { test, before, after, beforeEach } = require('node:test');
+const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 const { initializeTestEnvironment, assertSucceeds, assertFails } = require('@firebase/rules-unit-testing');
@@ -19,11 +21,22 @@ const MASTER = { uid: 'master1', nome: 'Contador Um', email: 'contador@exemplo.g
 const MASTER2 = { uid: 'master2', nome: 'Contador Dois', email: 'contador2@exemplo.gov.br' };
 const GER = { uid: 'ger1', nome: 'Gerente Um', email: 'gerente1@exemplo.gov.br' };
 const GER2 = { uid: 'ger2', nome: 'Gerente Dois', email: 'gerente2@exemplo.gov.br' };
+const OUTRO = { uid: 'out1', nome: 'Servidor Sem Setor', email: 'outro@exemplo.gov.br' };
 
 const UGS = {
   ugA: { nome: 'Secretaria A', gerentes: ['ger1'], ativo: true, contadorUid: 'master1', contadorNome: 'Contador Um' },
   ugB: { nome: 'Secretaria B', gerentes: ['ger2'], ativo: true, contadorUid: 'master2', contadorNome: 'Contador Dois' },
-  ugSem: { nome: 'Sem contador', gerentes: ['ger1'], ativo: true },
+};
+
+const setor = (nome, membros) => ({
+  nome, abrev: nome.slice(0, 4), ativo: true, superior: '',
+  membros: membros.map((m) => ({ uid: m.uid, nome: m.nome, cargo: 'Cargo' })), membrosUids: membros.map((m) => m.uid),
+});
+
+const ASSUNTOS = {
+  geral: { nome: 'Solicitação geral', tipo: 'Administrativo', layout: 'geral', ativo: true, roteiro: [], campos: [], exigeAnexo: false, permitePular: false },
+  retencoes: { nome: 'Retenções do mês – EFD-Reinf', tipo: 'Contabilidade', layout: 'retencoes_reinf', ativo: true, roteiro: [], campos: [], exigeAnexo: true, permitePular: false },
+  inativo: { nome: 'Assunto encerrado', tipo: 'Administrativo', layout: 'geral', ativo: false, roteiro: [], campos: [], exigeAnexo: false, permitePular: false },
 };
 
 let env;
@@ -42,11 +55,13 @@ beforeEach(async () => {
   await env.clearFirestore();
   await env.withSecurityRulesDisabled(async (ctx) => {
     const d = ctx.firestore();
-    await d.doc('usuarios/master1').set({ nome: MASTER.nome, email: MASTER.email, perfil: 'master', ativo: true });
-    await d.doc('usuarios/master2').set({ nome: MASTER2.nome, email: MASTER2.email, perfil: 'master', ativo: true });
-    await d.doc('usuarios/ger1').set({ nome: GER.nome, email: GER.email, perfil: 'gerente', ativo: true });
-    await d.doc('usuarios/ger2').set({ nome: GER2.nome, email: GER2.email, perfil: 'gerente', ativo: true });
+    for (const u of [MASTER, MASTER2]) await d.doc(`usuarios/${u.uid}`).set({ nome: u.nome, email: u.email, perfil: 'master', ativo: true });
+    for (const u of [GER, GER2, OUTRO]) await d.doc(`usuarios/${u.uid}`).set({ nome: u.nome, email: u.email, perfil: 'gerente', ativo: true });
     for (const [id, ug] of Object.entries(UGS)) await d.doc(`ugs/${id}`).set(ug);
+    await d.doc('setores/cont').set(setor('Contabilidade', [MASTER, MASTER2]));
+    await d.doc('setores/gafa').set(setor('GAF A', [GER]));
+    await d.doc('setores/gafb').set(setor('GAF B', [GER2]));
+    for (const [id, a] of Object.entries(ASSUNTOS)) await d.doc(`assuntos/${id}`).set(a);
   });
 });
 
@@ -59,25 +74,41 @@ const agora = () => TS.fromDate(new Date());
 
 function tramiteBase(fluxoId, seq, tipo, autor, hash, hashAnterior, extra) {
   return Object.assign({
-    fluxoId, seq, tipo, uid: autor.uid, nome: autor.nome, cargo: '', instante: agora(), para: [], texto: '',
+    fluxoId, seq, tipo, uid: autor.uid, nome: autor.nome, cargo: '', deSetor: '', instante: agora(), para: [], copia: [], texto: '',
     anexos: [], hashAnterior, confirmacao: 'senha', dadosHash: '', hash, em: ST(),
   }, extra || {});
 }
 
-/** Abre o processo (controle + trâmite 0), como criarFluxo(). */
+const lerNum = async (ano) => {
+  let n = 0;
+  await env.withSecurityRulesDisabled(async (ctx) => { const s = await ctx.firestore().doc(`fluxosNum/${ano}`).get(); n = s.exists ? s.data().ultimo : 0; });
+  return n;
+};
+
+/** Abre o processo (contador do ano + controle + trâmite 0), como criarProcesso(). */
 async function abrir(d, autor, o = {}) {
-  const ugId = o.ugId || 'ugA', comp = o.comp || '2026-11';
-  const id = o.id || `retencoes_reinf_${ugId}_${comp}`;
-  const ug = UGS[ugId];
+  const ano = o.ano || 2026;
+  const atual = await lerNum(ano);
+  const numero = o.numero != null ? o.numero : atual + 1;
+  const id = o.id || `${ano}-${numero}`;
+  const assuntoId = o.assunto || 'geral';
+  const layout = ASSUNTOS[assuntoId].layout;
   const hash = H();
   const ref = d.doc(`fluxos/${id}`);
   const b = d.batch();
+  if (!o.semNumero) {
+    const nref = d.doc(`fluxosNum/${ano}`);
+    if (atual === 0) b.set(nref, { ultimo: numero }); else b.update(nref, { ultimo: numero });
+  }
   b.set(ref, Object.assign({
-    modelo: 'retencoes_reinf', titulo: `Retenções ${comp} – ${ug.nome}`, ugId, ugNome: ug.nome, competencia: comp,
-    gerentes: ug.gerentes, gerentesNomes: [], contadorUid: ug.contadorUid || '', contadorNome: ug.contadorNome || '',
-    status: 'rascunho', seq: 0, ultimoHash: hash, emCaixaDe: [], naoLidoPor: [], arquivadoPor: [], participou: [autor.uid],
-    prazoGAF: '2026-12-10', prazoReinf: '2026-12-15', dadosJSON: '{"ci":{"numero":"1/2026"}}',
-    criadoEm: ST(), criadoPor: autor.uid, atualizadoEm: ST(), atualizadoPor: autor.uid,
+    numero, ano, titulo: 'Solicitação de teste', assuntoId, assuntoNome: ASSUNTOS[assuntoId].nome, layout,
+    ugId: o.ugId || '', ugNome: o.ugId ? UGS[o.ugId].nome : '', ugSigla: '', competencia: o.comp || '',
+    status: 'rascunho', pausado: false, etapa: 0, seq: 0, ultimoHash: hash,
+    emCaixaDe: [], comUids: [], comSetores: [], copiaPara: [], interessados: [], acesso: [autor.uid],
+    naoLidoPor: [], arquivadoPor: [], arquivadoSetores: [], favoritoPor: [], participou: [autor.uid], participouSetores: [],
+    prazo: null, arquivamento: null, dadosJSON: '{"texto":"x"}',
+    criadoEm: ST(), criadoPor: autor.uid, criadoPorNome: autor.nome,
+    atualizadoEm: ST(), atualizadoPor: autor.uid, atualizadoPorNome: autor.nome,
   }, o.fluxo || {}));
   if (!o.semTramite) b.set(ref.collection('tramites').doc('t-0'), tramiteBase(id, 0, 'abertura', autor, hash, '', o.tramite));
   await b.commit();
@@ -100,30 +131,44 @@ async function passo(d, autor, id, tipo, campos, o = {}) {
   b.update(ref, Object.assign({
     seq, ultimoHash: hash, atualizadoEm: ST(), atualizadoPor: autor.uid, atualizadoPorNome: o.nomeFalso || autor.nome,
     participou: FV.arrayUnion(autor.uid),
+    naoLidoPor: FV.arrayRemove(autor.uid), // quem age já leu o processo (o aplicativo sempre o tira da lista)
   }, campos));
   b.set(ref.collection('tramites').doc('t-' + seq), tramiteBase(id, seq, o.tipoTramite || tipo, autor, hash, o.hashAnterior != null ? o.hashAnterior : antes.ultimoHash, o.tramite));
   (o.anexos || []).forEach((a) => b.update(ref.collection('arquivos').doc(a), { tramite: seq }));
   return b.commit();
 }
 
-const ENVIAR = (f) => ({ status: 'enviado', emCaixaDe: [f.contadorUid], naoLidoPor: [f.contadorUid], enviadoEm: ST() });
-const tramEnvio = (f) => ({ dadosJSON: f.dadosJSON, dadosHash: H(), para: [{ uid: f.contadorUid, nome: f.contadorNome }] });
+const DEST = (uids, setores) => uids.map((u) => ({ tipo: 'usuario', id: u, nome: u })).concat((setores || []).map((s) => ({ tipo: 'setor', id: s, nome: s })));
 
-async function enviar(d, autor, id, o = {}) {
-  const f = await ler(id);
-  return passo(d, autor, id, 'envio', ENVIAR(f), Object.assign({ tramite: tramEnvio(f) }, o));
+/** Efeito de um encaminhamento (ou do primeiro envio) no controle. `para` = pessoas que ficam com o processo. */
+function destinos(autor, para, o = {}) {
+  const copia = o.copia || [];
+  return {
+    emCaixaDe: para, comUids: o.comUids || para, comSetores: o.comSetores || [], copiaPara: copia,
+    acesso: FV.arrayUnion(...para.concat(copia), autor.uid), naoLidoPor: para.concat(copia).filter((x) => x !== autor.uid),
+    prazo: o.prazo === undefined ? '2026-12-15' : o.prazo, etapa: 1,
+  };
 }
 
-async function comoEnviado() {
-  const id = await abrir(db(GER), GER);
-  await enviar(db(GER), GER, id);
-  return id;
+async function enviar(d, autor, id, para, o = {}) {
+  const f = await ler(id);
+  const campos = Object.assign({ status: 'tramitando', enviadoEm: ST() }, destinos(autor, para, o), o.campos || {});
+  return passo(d, autor, id, 'envio', campos, Object.assign({
+    tramite: { dadosJSON: f.dadosJSON, dadosHash: H(), para: DEST(o.comUids || para, o.comSetores), copia: DEST(o.copia || []) },
+  }, o.passo || {}));
 }
 
-async function comoAceito() {
-  const id = await comoEnviado();
-  const f = await ler(id);
-  await passo(db(MASTER), MASTER, id, 'aceite', { status: 'aceito', emCaixaDe: f.emCaixaDe, naoLidoPor: f.gerentes });
+async function encaminhar(d, autor, id, para, o = {}) {
+  const campos = Object.assign(destinos(autor, para, o), o.campos || {});
+  return passo(d, autor, id, o.tipo || 'encaminhamento', campos, Object.assign({
+    tramite: Object.assign({ para: DEST(o.comUids || para, o.comSetores), copia: DEST(o.copia || []), texto: o.texto === undefined ? 'Segue para análise.' : o.texto }, o.tramite || {}),
+  }, o.passo || {}));
+}
+
+/** GER abre e envia ao setor Contabilidade (master1 e master2 recebem). */
+async function comoTramitando(o = {}) {
+  const id = await abrir(db(GER), GER, o.abrir);
+  await enviar(db(GER), GER, id, ['master1', 'master2'], { comUids: [], comSetores: ['cont'] });
   return id;
 }
 
@@ -139,284 +184,440 @@ const anexo = (d, autor, id, o = {}) => {
   return b.commit();
 };
 
+// ---------- Setores, assuntos e numeração ----------
+
+test('setores: o contador cadastra; os demais usuários só leem; setor inválido é recusado', async () => {
+  const novo = setor('Tesouraria', [GER]);
+  await assertSucceeds(db(MASTER).doc('setores/tes').set(novo));
+  await assertSucceeds(db(GER).doc('setores/tes').get());
+  await assertSucceeds(db(GER).collection('setores').get());
+  await assertFails(db(null).doc('setores/tes').get());
+  await assertFails(db(GER).doc('setores/tes2').set(novo));
+  await assertFails(db(GER).doc('setores/tes').update({ nome: 'Outro nome' }));
+  await assertFails(db(MASTER).doc('setores/tes3').set(Object.assign({}, novo, { membrosUids: [] }))); // listas de tamanhos diferentes
+  await assertFails(db(MASTER).doc('setores/tes4').set(Object.assign({}, novo, { nome: '' })));
+  await assertFails(db(MASTER).doc('setores/tes').delete());
+  await assertSucceeds(db(MASTER).doc('setores/tes').update({ ativo: false }));
+});
+
+test('assuntos: o contador cadastra; os demais leem; layout desconhecido e roteiro grande demais são recusados', async () => {
+  const a = Object.assign({}, ASSUNTOS.geral, { nome: 'Licitação' });
+  await assertSucceeds(db(MASTER).doc('assuntos/lic').set(a));
+  await assertSucceeds(db(GER).doc('assuntos/lic').get());
+  await assertFails(db(GER).doc('assuntos/lic2').set(a));
+  await assertFails(db(MASTER).doc('assuntos/lic3').set(Object.assign({}, a, { layout: 'qualquer' })));
+  await assertFails(db(MASTER).doc('assuntos/lic4').set(Object.assign({}, a, { roteiro: new Array(21).fill({ descricao: 'x' }) })));
+  await assertFails(db(MASTER).doc('assuntos/lic').delete());
+});
+
+test('numeração: só avança junto com a criação do processo, de um em um', async () => {
+  await assertFails(db(GER).doc('fluxosNum/2026').set({ ultimo: 1 })); // sem processo
+  const id1 = await abrir(db(GER), GER);
+  assert.equal(id1, '2026-1');
+  await assertFails(db(GER).doc('fluxosNum/2026').update({ ultimo: 2 })); // sem processo
+  await assertFails(abrir(db(GER), GER, { numero: 3 })); // pulando número
+  await assertFails(abrir(db(GER), GER, { numero: 1, id: '2026-1' })); // repetindo número
+  const id2 = await abrir(db(GER2), GER2);
+  assert.equal(id2, '2026-2');
+  await assertSucceeds(db(GER).doc('fluxosNum/2026').get());
+});
+
 // ---------- Abertura ----------
 
-test('o gerente da UG abre o processo; gerente de outra UG, não; só participantes leem', async () => {
+test('abertura: qualquer usuário ativo abre o seu processo; só quem tem acesso lê; o contador lê tudo', async () => {
   const id = await abrir(db(GER), GER);
   await assertSucceeds(db(GER).doc(`fluxos/${id}`).get());
   await assertSucceeds(db(MASTER).doc(`fluxos/${id}`).get());
-  await assertSucceeds(db(MASTER2).doc(`fluxos/${id}`).get()); // contador (master) vê tudo
   await assertFails(db(GER2).doc(`fluxos/${id}`).get());
   await assertFails(db(null).doc(`fluxos/${id}`).get());
-  await assertFails(abrir(db(GER2), GER2, { ugId: 'ugA', comp: '2026-10' }));
-  await assertSucceeds(abrir(db(MASTER), MASTER, { ugId: 'ugA', comp: '2026-09' })); // contador abre em nome do GAF
+  await assertSucceeds(db(GER).collection('fluxos').where('acesso', 'array-contains', 'ger1').get());
+  await assertFails(db(GER2).collection('fluxos').get()); // consulta sem o filtro de acesso é recusada
+  await assertSucceeds(db(MASTER).collection('fluxos').get());
 });
 
-test('abertura recusa dados adulterados: id, competência, vínculos da UG, situação e trâmite 0', async () => {
-  await assertFails(abrir(db(GER), GER, { id: 'retencoes_reinf_ugA_2026-12', comp: '2026-11' })); // id diferente de modelo_ug_competencia
-  await assertFails(abrir(db(GER), GER, { comp: '2026-13' }));
-  await assertFails(abrir(db(GER), GER, { comp: '2026-10', fluxo: { gerentes: ['ger1', 'ger2'] } })); // gerentes diferentes da UG
-  await assertFails(abrir(db(GER), GER, { comp: '2026-10', fluxo: { contadorUid: 'ger1' } })); // outro destinatário
-  await assertFails(abrir(db(GER), GER, { comp: '2026-10', fluxo: { status: 'enviado' } }));
-  await assertFails(abrir(db(GER), GER, { comp: '2026-10', fluxo: { seq: 3 } }));
-  await assertFails(abrir(db(GER), GER, { comp: '2026-10', fluxo: { modelo: 'outro' } }));
-  await assertFails(abrir(db(GER), GER, { comp: '2026-10', semTramite: true }));
-  await assertFails(abrir(db(GER), GER, { comp: '2026-10', tramite: { tipo: 'envio' } })); // o trâmite 0 é sempre abertura
-  await assertFails(abrir(db(GER), GER, { comp: '2026-10', tramite: { nome: 'Outra Pessoa' } }));
-  await assertFails(abrir(db(GER), GER, { comp: '2026-10', tramite: { uid: 'ger2' } }));
-  await assertFails(abrir(db(GER), GER, { comp: '2026-10', tramite: { hash: 'zz' } }));
-  await assertFails(abrir(db(GER), GER, { comp: '2026-10', tramite: { instante: TS.fromDate(new Date(Date.now() - 3600 * 1000)) } })); // hora do cliente muito diferente da do servidor
-  await assertFails(abrir(db(GER), GER, { comp: '2026-10', fluxo: { ultimoHash: H() } })); // último selo diferente do trâmite 0
+test('abertura recusa dados adulterados: id, assunto, situação, acesso, listas e trâmite 0', async () => {
+  await assertFails(abrir(db(GER), GER, { id: '2026-9' })); // id diferente de ano-número
+  await assertFails(abrir(db(GER), GER, { assunto: 'inativo' }));
+  await assertFails(abrir(db(GER), GER, { fluxo: { assuntoId: 'nao_existe' } }));
+  await assertFails(abrir(db(GER), GER, { fluxo: { layout: 'retencoes_reinf' } })); // layout diferente do assunto
+  await assertFails(abrir(db(GER), GER, { fluxo: { status: 'tramitando' } }));
+  await assertFails(abrir(db(GER), GER, { fluxo: { seq: 3 } }));
+  await assertFails(abrir(db(GER), GER, { fluxo: { pausado: true } }));
+  await assertFails(abrir(db(GER), GER, { fluxo: { acesso: ['ger1', 'ger2'] } })); // já nasce dando acesso a outro
+  await assertFails(abrir(db(GER), GER, { fluxo: { emCaixaDe: ['ger2'] } }));
+  await assertFails(abrir(db(GER), GER, { fluxo: { naoLidoPor: ['ger2'] } }));
+  await assertFails(abrir(db(GER), GER, { fluxo: { criadoPor: 'ger2' } }));
+  await assertFails(abrir(db(GER), GER, { fluxo: { participou: ['ger1', 'ger2'] } }));
+  await assertFails(abrir(db(GER), GER, { semTramite: true }));
+  await assertFails(abrir(db(GER), GER, { semNumero: true }));
+  await assertFails(abrir(db(GER), GER, { tramite: { tipo: 'envio' } })); // o trâmite 0 é sempre abertura
+  await assertFails(abrir(db(GER), GER, { tramite: { nome: 'Outra Pessoa' } }));
+  await assertFails(abrir(db(GER), GER, { tramite: { uid: 'ger2' } }));
+  await assertFails(abrir(db(GER), GER, { tramite: { hash: 'zz' } }));
+  await assertFails(abrir(db(GER), GER, { tramite: { instante: TS.fromDate(new Date(Date.now() - 3600 * 1000)) } })); // hora do cliente muito diferente da do servidor
+  await assertFails(abrir(db(GER), GER, { fluxo: { ultimoHash: H() } })); // último selo diferente do trâmite 0
+  await assertSucceeds(abrir(db(GER), GER)); // e o caminho correto continua valendo
 });
 
-test('um processo por UG e competência: a segunda abertura é recusada', async () => {
-  await abrir(db(GER), GER);
-  await assertFails(abrir(db(GER), GER));
+test('retenções da EFD-Reinf: o gerente abre só para a UG que gerencia; o contador abre para qualquer uma', async () => {
+  await assertSucceeds(abrir(db(GER), GER, { assunto: 'retencoes', ugId: 'ugA', comp: '2026-11' }));
+  await assertFails(abrir(db(GER2), GER2, { assunto: 'retencoes', ugId: 'ugA', comp: '2026-10' }));
+  await assertFails(abrir(db(GER), GER, { assunto: 'retencoes', ugId: 'ugA', comp: '2026-13' }));
+  await assertFails(abrir(db(GER), GER, { assunto: 'retencoes', ugId: 'ugA', comp: '' }));
+  await assertSucceeds(abrir(db(MASTER), MASTER, { assunto: 'retencoes', ugId: 'ugB', comp: '2026-10' }));
 });
 
 // ---------- Edição do rascunho ----------
 
-test('conteúdo: o gerente edita o rascunho; outros gerentes e usuários não; depois do envio, ninguém edita', async () => {
+test('conteúdo: só o autor edita, enquanto é rascunho ou o processo está com ele; nunca por outra via', async () => {
   const id = await abrir(db(GER), GER);
-  const edicao = (u, extra) => db(u).doc(`fluxos/${id}`).update(Object.assign({ dadosJSON: '{"ci":{"numero":"2/2026"}}', atualizadoEm: ST(), atualizadoPor: u.uid, atualizadoPorNome: u.nome }, extra));
+  const edicao = (u, extra) => db(u).doc(`fluxos/${id}`).update(Object.assign({ dadosJSON: '{"texto":"y"}', atualizadoEm: ST(), atualizadoPor: u.uid, atualizadoPorNome: u.nome }, extra));
   await assertSucceeds(edicao(GER));
-  await assertSucceeds(edicao(MASTER));
+  await assertFails(edicao(MASTER)); // nem o contador edita o rascunho de outra pessoa
   await assertFails(edicao(GER2));
-  await assertFails(edicao(GER, { status: 'aceito' })); // não muda a situação por fora do trâmite
+  await assertFails(edicao(GER, { status: 'arquivado' }));
   await assertFails(edicao(GER, { atualizadoPorNome: 'Outro Nome' }));
-  await assertFails(edicao(GER, { gerentes: ['ger1', 'ger2'] }));
-  await enviar(db(GER), GER, id);
-  await assertFails(edicao(GER));
-  await assertFails(edicao(MASTER)); // com o contador, só por trâmite
+  await assertFails(edicao(GER, { acesso: ['ger1', 'ger2'] }));
+  await assertFails(edicao(GER, { dadosJSON: 'x'.repeat(60001) }));
+  await enviar(db(GER), GER, id, ['master1']);
+  await assertFails(edicao(GER)); // o processo está com o contador
+  await encaminhar(db(MASTER), MASTER, id, ['ger1'], { tipo: 'resposta' });
+  await assertSucceeds(edicao(GER)); // voltou ao autor: ele corrige
 });
 
-// ---------- Tramitação ----------
+// ---------- Primeiro envio ----------
 
-test('envio: vai para a caixa do contador da UG, com a CI selada; destinatário errado e salto de numeração são recusados', async () => {
+test('envio: o autor envia o rascunho a pessoas e setores; os destinatários passam a ler', async () => {
   const id = await abrir(db(GER), GER);
+  await enviar(db(GER), GER, id, ['master1', 'master2'], { comUids: [], comSetores: ['cont'], copia: ['out1'] });
   const f = await ler(id);
-  await assertFails(passo(db(GER), GER, id, 'envio', Object.assign(ENVIAR(f), { emCaixaDe: ['master2'], naoLidoPor: ['master2'] }), { tramite: tramEnvio(f) }));
-  await assertFails(passo(db(GER), GER, id, 'envio', ENVIAR(f), { tramite: Object.assign(tramEnvio(f), { para: [{ uid: 'master2', nome: 'Contador Dois' }] }) }));
-  await assertFails(passo(db(GER), GER, id, 'envio', ENVIAR(f), { tramite: Object.assign(tramEnvio(f), { dadosJSON: '{"ci":{"numero":"outro"}}' }) })); // CI selada diferente da gravada
-  await assertFails(passo(db(GER), GER, id, 'envio', ENVIAR(f), { tramite: tramEnvio(f), seq: 2 })); // pula o trâmite 1
-  await assertFails(passo(db(GER), GER, id, 'envio', ENVIAR(f), { tramite: tramEnvio(f), hashAnterior: H() })); // cadeia quebrada
-  await assertFails(passo(db(GER), GER, id, 'envio', ENVIAR(f), { tramite: tramEnvio(f), nomeFalso: 'Outro' }));
-  await assertFails(passo(db(GER), GER, id, 'envio', ENVIAR(f), { tramite: Object.assign(tramEnvio(f), { nome: 'Outro' }) }));
-  await assertFails(passo(db(GER2), GER2, id, 'envio', ENVIAR(f), { tramite: tramEnvio(f) }));
-  await assertSucceeds(enviar(db(GER), GER, id));
-  const depois = await ler(id);
-  if (depois.status !== 'enviado' || depois.emCaixaDe[0] !== 'master1' || depois.seq !== 1) throw new Error('estado inesperado após o envio');
+  assert.equal(f.status, 'tramitando');
+  assert.deepEqual(f.emCaixaDe, ['master1', 'master2']);
+  assert.deepEqual(f.naoLidoPor.sort(), ['master1', 'master2', 'out1']);
+  await assertSucceeds(db(MASTER).doc(`fluxos/${id}`).get());
+  await assertSucceeds(db(OUTRO).doc(`fluxos/${id}`).get()); // cópia lê
+  await assertSucceeds(db(MASTER2).collection(`fluxos/${id}/tramites`).get());
+  await assertFails(db(GER2).doc(`fluxos/${id}`).get());
 });
 
-test('UG sem contador responsável não consegue enviar', async () => {
-  const id = await abrir(db(GER), GER, { ugId: 'ugSem' });
-  const f = await ler(id);
-  await assertFails(passo(db(GER), GER, id, 'envio', ENVIAR(f), { tramite: tramEnvio(f) }));
-});
-
-test('o trâmite tem de combinar com a mudança: o gerente não aceita, devolve nem transmite o próprio processo', async () => {
-  const id = await comoEnviado();
-  const f = await ler(id);
-  await assertFails(passo(db(GER), GER, id, 'aceite', { status: 'aceito', emCaixaDe: f.emCaixaDe, naoLidoPor: f.gerentes }));
-  await assertFails(passo(db(GER), GER, id, 'devolucao', { status: 'devolvido', emCaixaDe: f.gerentes, naoLidoPor: f.gerentes }, { tramite: { texto: 'devolvendo para mim' } }));
-  await assertFails(passo(db(GER), GER, id, 'prazo', { status: 'enviado', emCaixaDe: f.emCaixaDe, naoLidoPor: f.naoLidoPor, prazoReinf: '2030-01-01' }));
-  // trâmite de um tipo com mudança de outro
-  await assertFails(passo(db(MASTER), MASTER, id, 'aceite', { status: 'transmitido', emCaixaDe: [], naoLidoPor: f.gerentes, transmissao: { recibo: 'X' } }));
-  await assertFails(passo(db(MASTER), MASTER, id, 'aceite', { status: 'aceito', emCaixaDe: f.emCaixaDe, naoLidoPor: f.gerentes }, { tipoTramite: 'devolucao' }));
-});
-
-test('cancelar o envio só é possível enquanto o contador não abriu o processo', async () => {
-  const id = await comoEnviado();
-  const cancelar = (u) => passo(db(u), u, id, 'cancelamento', { status: 'rascunho', emCaixaDe: [], naoLidoPor: [] });
-  await assertFails(cancelar(GER2));
-  // o contador abre (marca como lido)
-  await assertSucceeds(db(MASTER).doc(`fluxos/${id}`).update({ naoLidoPor: FV.arrayRemove('master1') }));
-  await assertFails(cancelar(GER));
-  const outro = await comoEnviadoOutro();
-  await assertSucceeds(passo(db(GER), GER, outro, 'cancelamento', { status: 'rascunho', emCaixaDe: [], naoLidoPor: [] }));
-  // depois de cancelado, volta a ser editável e pode ser reenviado
-  await assertSucceeds(db(GER).doc(`fluxos/${outro}`).update({ dadosJSON: '{"x":1}', atualizadoEm: ST(), atualizadoPor: GER.uid, atualizadoPorNome: GER.nome }));
-  await assertSucceeds(enviar(db(GER), GER, outro));
-});
-
-async function comoEnviadoOutro() {
-  const id = await abrir(db(GER), GER, { comp: '2026-10' });
-  await enviar(db(GER), GER, id);
-  return id;
-}
-
-test('devolução: só o contador, com motivo; volta para o GAF, que corrige e reenvia', async () => {
-  const id = await comoEnviado();
-  const f = await ler(id);
-  const dev = (u, texto) => passo(db(u), u, id, 'devolucao', { status: 'devolvido', emCaixaDe: f.gerentes, naoLidoPor: f.gerentes }, { tramite: { texto } });
-  await assertFails(dev(MASTER, 'curt'));
-  await assertFails(dev(GER, 'Motivo suficientemente longo'));
-  await assertSucceeds(dev(MASTER, 'Faltou a retenção do IRRF da nota 123.'));
-  const d = await ler(id);
-  if (d.status !== 'devolvido' || d.emCaixaDe[0] !== 'ger1') throw new Error('a devolução não foi para a caixa do GAF');
-  await assertSucceeds(db(GER).doc(`fluxos/${id}`).update({ dadosJSON: '{"corrigido":true}', atualizadoEm: ST(), atualizadoPor: GER.uid, atualizadoPorNome: GER.nome }));
-  await assertSucceeds(enviar(db(GER), GER, id));
-});
-
-test('aceite e transmissão: só o contador, na ordem; depois de concluído nada muda o fluxo', async () => {
-  const id = await comoEnviado();
-  const f = await ler(id);
-  const transmitir = (u, o) => passo(db(u), u, id, 'transmissao', Object.assign({ status: 'transmitido', emCaixaDe: [], naoLidoPor: f.gerentes, transmissao: { recibo: '1.2.3-ABC', data: '2026-12-15', eventos: ['R-2010'], por: 'Contador Um' } }, o));
-  await assertFails(transmitir(MASTER)); // ainda não foi aceito
-  await assertSucceeds(passo(db(MASTER), MASTER, id, 'aceite', { status: 'aceito', emCaixaDe: f.emCaixaDe, naoLidoPor: f.gerentes }));
-  await assertFails(transmitir(GER));
-  await assertFails(transmitir(MASTER, { transmissao: { recibo: 'x'.repeat(200) } }));
-  await assertFails(transmitir(MASTER, { transmissao: 'texto' }));
-  await assertSucceeds(transmitir(MASTER));
-  const e = await ler(id);
-  if (e.status !== 'transmitido' || e.emCaixaDe.length) throw new Error('estado inesperado após a transmissão');
-  await assertFails(enviar(db(GER), GER, id));
-  await assertFails(passo(db(MASTER), MASTER, id, 'aceite', { status: 'aceito', emCaixaDe: [], naoLidoPor: [] }));
-  await assertFails(passo(db(MASTER), MASTER, id, 'devolucao', { status: 'devolvido', emCaixaDe: f.gerentes, naoLidoPor: f.gerentes }, { tramite: { texto: 'reabrindo depois de concluído' } }));
-});
-
-test('informação adicional e ajuste de prazos', async () => {
-  const id = await comoEnviado();
-  const f = await ler(id);
-  const info = (u, texto) => passo(db(u), u, id, 'despacho', { status: 'enviado', emCaixaDe: f.emCaixaDe, naoLidoPor: u.uid === 'master1' ? f.gerentes : [f.contadorUid] }, { tramite: { texto } });
-  await assertFails(info(GER, ''));
-  await assertFails(info(GER2, 'intruso'));
-  await assertSucceeds(info(GER, 'Segue observação sobre a nota 123.'));
-  await assertSucceeds(info(MASTER, 'Recebido, estou conferindo.'));
-  const atual = await ler(id);
-  await assertFails(passo(db(GER), GER, id, 'prazo', { status: 'enviado', emCaixaDe: atual.emCaixaDe, naoLidoPor: atual.naoLidoPor, prazoReinf: '2030-01-01' }));
-  await assertSucceeds(passo(db(MASTER), MASTER, id, 'prazo', { status: 'enviado', emCaixaDe: atual.emCaixaDe, naoLidoPor: atual.naoLidoPor, prazoReinf: '2026-12-14' }));
-  // informação adicional não vale em rascunho
-  const r = await abrir(db(GER), GER, { comp: '2026-08' });
-  await assertFails(passo(db(GER), GER, r, 'despacho', { status: 'rascunho', emCaixaDe: [], naoLidoPor: [] }, { tramite: { texto: 'em rascunho' } }));
-});
-
-test('trâmites são imutáveis e só os participantes os leem', async () => {
-  const id = await comoEnviado();
-  const ref = (u) => db(u).doc(`fluxos/${id}/tramites/t-1`);
-  await assertSucceeds(ref(GER).get());
-  await assertSucceeds(ref(MASTER).get());
-  await assertFails(ref(GER2).get());
-  await assertFails(ref(GER).update({ texto: 'alterado' }));
-  await assertFails(ref(MASTER).update({ hash: H() }));
-  await assertFails(ref(GER).delete());
-  await assertFails(ref(MASTER).delete());
-});
-
-test('um trâmite não existe sem a mudança do controle, nem a mudança sem o trâmite', async () => {
+test('envio recusa: quem não é o autor, sem destinatário, conteúdo diferente do selado e avisos indevidos', async () => {
   const id = await abrir(db(GER), GER);
+  await assertFails(enviar(db(MASTER), MASTER, id, ['master2']));
+  await assertFails(enviar(db(GER), GER, id, [])); // ninguém recebe
+  await assertFails(enviar(db(GER), GER, id, ['master1'], { passo: { tramite: { dadosJSON: '{"texto":"adulterado"}', dadosHash: H(), para: DEST(['master1']), copia: [] } } }));
+  await assertFails(enviar(db(GER), GER, id, ['master1'], { passo: { tramite: { dadosJSON: '{"texto":"x"}', dadosHash: H(), para: [], copia: [] } } })); // trâmite sem destinatário
+  await assertFails(enviar(db(GER), GER, id, ['master1'], { campos: { naoLidoPor: ['master1', 'ger2'] } })); // aviso a quem não tem acesso
+  await assertFails(enviar(db(GER), GER, id, ['master1'], { campos: { naoLidoPor: ['ger1'] } })); // o autor não se avisa
+  await assertFails(enviar(db(GER), GER, id, ['master1'], { campos: { acesso: ['ger1'] } })); // destinatário sem acesso
+  await assertFails(enviar(db(GER), GER, id, ['master1'], { campos: { status: 'arquivado' } }));
+  await assertFails(enviar(db(GER), GER, id, ['master1'], { campos: { criadoPor: 'master1' } })); // chave fora da lista
+  await assertSucceeds(enviar(db(GER), GER, id, ['master1']));
+});
+
+// ---------- Encaminhar e responder ----------
+
+test('encaminhar: quem está com o processo envia a qualquer pessoa ou setor; quem só tem acesso, não', async () => {
+  const id = await comoTramitando();
+  await assertFails(encaminhar(db(GER), GER, id, ['ger2'])); // remetente original já não está com o processo
+  await encaminhar(db(MASTER), MASTER, id, ['ger2'], { copia: ['out1'] });
   const f = await ler(id);
-  // só o trâmite
-  await assertFails(db(GER).doc(`fluxos/${id}/tramites/t-1`).set(tramiteBase(id, 1, 'despacho', GER, H(), f.ultimoHash, { texto: 'x' })));
-  // só o controle
-  await assertFails(db(GER).doc(`fluxos/${id}`).update(Object.assign(ENVIAR(f), { seq: 1, ultimoHash: H(), atualizadoEm: ST(), atualizadoPor: GER.uid, atualizadoPorNome: GER.nome, participou: FV.arrayUnion(GER.uid) })));
-  // trâmite com o selo diferente do gravado no controle
-  const dg = db(GER);
-  const b = dg.batch();
-  const h1 = H();
-  b.update(dg.doc(`fluxos/${id}`), Object.assign(ENVIAR(f), { seq: 1, ultimoHash: h1, atualizadoEm: ST(), atualizadoPor: GER.uid, atualizadoPorNome: GER.nome, participou: FV.arrayUnion(GER.uid) }));
-  b.set(dg.doc(`fluxos/${id}/tramites/t-1`), tramiteBase(id, 1, 'envio', GER, H(), f.ultimoHash, tramEnvio(f)));
-  await assertFails(b.commit());
+  assert.deepEqual(f.emCaixaDe, ['ger2']);
+  assert.ok(f.acesso.includes('out1') && f.acesso.includes('master2'));
+  await assertSucceeds(db(GER2).doc(`fluxos/${id}`).get());
+  await assertFails(encaminhar(db(MASTER2), MASTER2, id, ['ger1'])); // master2 tinha o processo no setor, mas agora só tem acesso
+  await assertFails(encaminhar(db(OUTRO), OUTRO, id, ['ger1'])); // cópia não encaminha
+  await assertSucceeds(encaminhar(db(GER2), GER2, id, ['master1']));
+});
+
+test('encaminhar recusa: pausado, arquivado, sem destinatário, perda de acesso e campos fora da lista', async () => {
+  const id = await comoTramitando();
+  await assertFails(encaminhar(db(MASTER), MASTER, id, []));
+  await assertFails(encaminhar(db(MASTER), MASTER, id, ['ger2'], { campos: { acesso: ['master1', 'ger2'] } })); // retira o acesso de quem já tinha
+  await assertFails(encaminhar(db(MASTER), MASTER, id, ['ger2'], { campos: { status: 'arquivado' } }));
+  await assertFails(encaminhar(db(MASTER), MASTER, id, ['ger2'], { campos: { pausado: true } }));
+  await assertFails(encaminhar(db(MASTER), MASTER, id, ['ger2'], { passo: { tramite: { dadosJSON: '{"texto":"outro"}', dadosHash: H(), para: DEST(['ger2']) } } }));
+  await assertFails(encaminhar(db(MASTER), MASTER, id, ['ger2'], { tipo: 'resposta', texto: '' })); // responder exige texto
+  await assertSucceeds(encaminhar(db(MASTER), MASTER, id, ['ger2'], { tipo: 'resposta', texto: 'Corrigir a CI.' }));
+});
+
+test('responder devolve ao remetente e o processo volta à caixa dele', async () => {
+  const id = await comoTramitando();
+  await encaminhar(db(MASTER2), MASTER2, id, ['ger1'], { tipo: 'resposta', texto: 'Faltou o anexo.' });
+  const f = await ler(id);
+  assert.deepEqual(f.emCaixaDe, ['ger1']);
+  assert.deepEqual(f.naoLidoPor, ['ger1']);
+  assert.equal(f.status, 'tramitando');
+});
+
+// ---------- Adicionar informação ----------
+
+test('informação: qualquer pessoa com acesso acrescenta, sem mudar com quem está o processo', async () => {
+  const id = await comoTramitando();
+  const info = (d, autor, extra) => passo(d, autor, id, 'informacao', { naoLidoPor: ['master1', 'master2', 'ger1'].filter((x) => x !== autor.uid) }, Object.assign({ tramite: { texto: 'Anexei o relatório.' } }, extra));
+  await assertSucceeds(info(db(GER), GER)); // o remetente, que não está mais com o processo
+  await assertSucceeds(info(db(MASTER2), MASTER2));
+  await assertFails(info(db(GER2), GER2)); // sem acesso
+  await assertFails(passo(db(GER), GER, id, 'informacao', { naoLidoPor: ['master1'], emCaixaDe: ['ger1'] }, { tramite: { texto: 'x' } })); // não pega o processo para si
+  await assertFails(passo(db(GER), GER, id, 'informacao', { naoLidoPor: ['master1'] }, { tramite: { texto: '' } })); // sem texto
+  await assertFails(passo(db(GER), GER, id, 'informacao', { naoLidoPor: ['master1', 'ger2'] }, { tramite: { texto: 'x' } })); // avisa quem não tem acesso
+  const f = await ler(id);
+  assert.deepEqual(f.emCaixaDe, ['master1', 'master2']);
+  assert.equal(f.seq, 3);
+});
+
+// ---------- Pausar ----------
+
+test('pausar e retomar: só quem está com o processo; pausado não aceita encaminhar, informação nem anexo', async () => {
+  const id = await comoTramitando();
+  const pausa = (d, autor) => passo(d, autor, id, 'pausa', { pausado: true }, { tramite: { texto: 'Aguardando documento.' } });
+  await assertFails(pausa(db(GER), GER));
+  await assertSucceeds(pausa(db(MASTER), MASTER));
+  await assertFails(pausa(db(MASTER2), MASTER2)); // já está pausado
+  await assertFails(encaminhar(db(MASTER2), MASTER2, id, ['ger2']));
+  await assertFails(passo(db(GER), GER, id, 'informacao', { naoLidoPor: ['master1'] }, { tramite: { texto: 'x' } }));
+  await assertFails(anexo(db(MASTER), MASTER, id));
+  await assertFails(passo(db(GER), GER, id, 'retomada', { pausado: false }, {})); // quem não está com ele não retoma
+  await assertSucceeds(passo(db(MASTER2), MASTER2, id, 'retomada', { pausado: false }, { tramite: { texto: 'Documento recebido.' } }));
+  await assertSucceeds(encaminhar(db(MASTER2), MASTER2, id, ['ger2']));
+});
+
+// ---------- Arquivar ----------
+
+const arquivar = (d, autor, id, motivo) => passo(d, autor, id, 'arquivamento', {
+  status: 'arquivado', arquivamento: { motivo, uid: autor.uid, nome: autor.nome, em: ST() },
+}, { tramite: { texto: motivo || '' } });
+
+test('arquivar e finalizar: só quem está com o processo, com o motivo; arquivado não tramita até ser desarquivado', async () => {
+  const id = await comoTramitando();
+  await assertFails(arquivar(db(GER), GER, id, 'Concluído'));
+  await assertFails(arquivar(db(MASTER), MASTER, id, ''));
+  await assertFails(passo(db(MASTER), MASTER, id, 'arquivamento', { status: 'arquivado', arquivamento: { motivo: 'x', uid: 'ger1', em: ST() } }, {})); // em nome de outro
+  await assertFails(passo(db(MASTER), MASTER, id, 'arquivamento', { status: 'arquivado', arquivamento: { motivo: 'x', uid: 'master1', em: agora() } }, {})); // hora do cliente
+  await assertSucceeds(arquivar(db(MASTER), MASTER, id, 'Concluído'));
+  assert.equal((await ler(id)).status, 'arquivado');
+  await assertFails(encaminhar(db(MASTER), MASTER, id, ['ger2']));
+  await assertFails(passo(db(GER), GER, id, 'informacao', { naoLidoPor: [] }, { tramite: { texto: 'x' } }));
+  await assertFails(anexo(db(GER), GER, id));
+  await assertFails(passo(db(GER), GER, id, 'desarquivamento', { status: 'tramitando', arquivamento: null }, {})); // sem a posse
+  await assertSucceeds(passo(db(MASTER), MASTER, id, 'desarquivamento', { status: 'tramitando', arquivamento: null }, { tramite: { texto: 'Reaberto.' } }));
+  await assertSucceeds(encaminhar(db(MASTER), MASTER, id, ['ger2']));
+});
+
+test('desarquivar: quem está com o processo ou quem arquivou; os demais não', async () => {
+  const id = await comoTramitando();
+  await encaminhar(db(MASTER), MASTER, id, ['ger2']);
+  await arquivar(db(GER2), GER2, id, 'Sem objeto');
+  await assertFails(passo(db(MASTER2), MASTER2, id, 'desarquivamento', { status: 'tramitando', arquivamento: null }, {}));
+  // quem arquivou continua podendo desarquivar mesmo que o processo já não esteja com ele
+  await env.withSecurityRulesDisabled(async (ctx) => { await ctx.firestore().doc(`fluxos/${id}`).update({ emCaixaDe: ['master1'] }); });
+  await assertSucceeds(passo(db(GER2), GER2, id, 'desarquivamento', { status: 'tramitando', arquivamento: null }, {}));
+});
+
+// ---------- Cancelar trâmite ----------
+
+test('cancelar trâmite: só o autor do último encaminhamento; o processo volta para ele', async () => {
+  const id = await comoTramitando();
+  await encaminhar(db(MASTER), MASTER, id, ['ger2']);
+  const volta = (d, autor, extra, tram) => passo(d, autor, id, 'cancelamento', Object.assign({
+    emCaixaDe: [autor.uid], comUids: [autor.uid], comSetores: [], copiaPara: [], naoLidoPor: [], prazo: null, etapa: 1,
+  }, extra), { tramite: Object.assign({ extraJSON: '[2]', texto: 'Enviado ao destinatário errado.' }, tram || {}) });
+  await assertFails(volta(db(MASTER2), MASTER2)); // não foi quem encaminhou
+  await assertFails(volta(db(GER2), GER2)); // recebeu, não enviou
+  await assertFails(volta(db(MASTER), MASTER, {}, { extraJSON: '[1]' })); // a referência precisa ser o último trâmite
+  await assertFails(volta(db(MASTER), MASTER, { emCaixaDe: ['master1', 'ger2'] }));
+  await assertFails(volta(db(MASTER), MASTER, { naoLidoPor: ['ger2'] }));
+  await assertFails(volta(db(MASTER), MASTER, { status: 'rascunho' })); // só o primeiro envio volta a rascunho
+  await assertSucceeds(volta(db(MASTER), MASTER));
+  const f = await ler(id);
+  assert.deepEqual(f.emCaixaDe, ['master1']);
+  assert.equal(f.status, 'tramitando');
+  assert.ok(f.acesso.includes('ger2')); // quem recebeu continua vendo o que foi feito
+});
+
+test('cancelar trâmite: depois de uma informação o último trâmite já não é o encaminhamento', async () => {
+  const id = await comoTramitando();
+  await passo(db(MASTER2), MASTER2, id, 'informacao', { naoLidoPor: ['ger1'] }, { tramite: { texto: 'Estou analisando.' } });
+  await assertFails(passo(db(GER), GER, id, 'cancelamento', { emCaixaDe: ['ger1'], comUids: ['ger1'], comSetores: [], copiaPara: [], naoLidoPor: [], prazo: null, etapa: 0 }, { tramite: { extraJSON: '[1]', texto: 'x' } }));
+});
+
+test('cancelar o primeiro envio devolve o processo a rascunho e retira o acesso dos destinatários', async () => {
+  const id = await abrir(db(GER), GER);
+  await enviar(db(GER), GER, id, ['out1']);
+  await assertSucceeds(db(OUTRO).doc(`fluxos/${id}`).get());
+  const volta = (acesso) => passo(db(GER), GER, id, 'cancelamento', {
+    status: 'rascunho', emCaixaDe: ['ger1'], comUids: ['ger1'], comSetores: [], copiaPara: [], naoLidoPor: [], prazo: null, etapa: 0, acesso,
+  }, { tramite: { extraJSON: '[1]', texto: 'Enviado por engano.' } });
+  await assertFails(volta(['ger1', 'out1'])); // o destinatário não pode continuar com acesso a um rascunho
+  await assertSucceeds(volta(['ger1']));
+  assert.equal((await ler(id)).status, 'rascunho');
+  await assertFails(db(OUTRO).doc(`fluxos/${id}`).get());
+  await assertFails(db(GER).doc(`fluxos/${id}`).delete()); // já houve trâmite: não é mais descartável
+  await assertSucceeds(db(GER).doc(`fluxos/${id}`).update({ dadosJSON: '{"texto":"corrigido"}', atualizadoEm: ST(), atualizadoPor: 'ger1', atualizadoPorNome: GER.nome }));
+  await assertSucceeds(enviar(db(GER), GER, id, ['master1'])); // e pode ser enviado de novo
+});
+
+// ---------- Interessados e prazo ----------
+
+test('interessado: quem está com o processo dá acesso a mais uma pessoa', async () => {
+  const id = await comoTramitando();
+  const add = (d, autor) => passo(d, autor, id, 'interessado', { interessados: FV.arrayUnion('out1'), acesso: FV.arrayUnion('out1'), naoLidoPor: ['out1'] }, { tramite: { para: DEST(['out1']), texto: 'Para ciência.' } });
+  await assertFails(add(db(GER), GER)); // não está com o processo
+  await assertSucceeds(add(db(MASTER), MASTER));
+  await assertSucceeds(db(OUTRO).doc(`fluxos/${id}`).get());
+  await assertFails(encaminhar(db(OUTRO), OUTRO, id, ['ger2'])); // interessado não tramita
+  await assertSucceeds(passo(db(OUTRO), OUTRO, id, 'informacao', { naoLidoPor: ['master1'] }, { tramite: { texto: 'Tenho um dado a acrescentar.' } }));
+});
+
+test('prazo: quem está com o processo ou o contador ajusta; os demais não', async () => {
+  const id = await comoTramitando();
+  const prazo = (d, autor, v) => passo(d, autor, id, 'prazo', { prazo: v }, { tramite: { texto: 'Prorrogado.' } });
+  await assertFails(prazo(db(GER), GER, '2026-12-30'));
+  await assertSucceeds(prazo(db(MASTER), MASTER, '2026-12-20'));
+  await encaminhar(db(MASTER), MASTER, id, ['ger2']);
+  await assertSucceeds(prazo(db(MASTER2), MASTER2, '2026-12-28')); // contador, mesmo sem estar com o processo
+  await assertSucceeds(prazo(db(GER2), GER2, '2026-12-29'));
 });
 
 // ---------- Estado pessoal ----------
 
-test('lido e arquivado: cada usuário mexe só no próprio estado', async () => {
-  const id = await comoEnviado();
-  await env.withSecurityRulesDisabled(async (ctx) => { await ctx.firestore().doc(`fluxos/${id}`).update({ naoLidoPor: ['master1', 'ger1'] }); });
-  const upd = (u, campos) => db(u).doc(`fluxos/${id}`).update(campos);
-  await assertFails(upd(MASTER, { naoLidoPor: [] })); // tira também o ger1
-  await assertFails(upd(MASTER, { naoLidoPor: ['master1', 'ger1', 'ger2'] })); // não adiciona ninguém
-  await assertFails(upd(GER2, { naoLidoPor: FV.arrayRemove('ger1') }));
-  await assertSucceeds(upd(MASTER, { naoLidoPor: FV.arrayRemove('master1') }));
-  await assertSucceeds(upd(GER, { arquivadoPor: FV.arrayUnion('ger1') }));
-  await assertSucceeds(upd(GER, { arquivadoPor: FV.arrayRemove('ger1') }));
-  await assertFails(upd(GER, { arquivadoPor: FV.arrayUnion('master1') })); // não arquiva para outra pessoa
-  await assertFails(upd(GER, { arquivadoPor: FV.arrayUnion('ger1'), status: 'aceito' }));
+test('estado pessoal: lido, favorito e arquivar para si; cada um mexe só no próprio uid', async () => {
+  const id = await abrir(db(GER), GER);
+  await enviar(db(GER), GER, id, ['out1', 'ger2']);
+  const ref = (u) => db(u).doc(`fluxos/${id}`);
+  await assertSucceeds(ref(OUTRO).update({ naoLidoPor: FV.arrayRemove('out1') }));
+  await assertSucceeds(ref(OUTRO).update({ naoLidoPor: FV.arrayUnion('out1') })); // marcar como não lido
+  await assertFails(ref(OUTRO).update({ naoLidoPor: FV.arrayRemove('ger2') })); // tirar o aviso de outro
+  await assertFails(ref(OUTRO).update({ naoLidoPor: FV.arrayUnion('master1') }));
+  await assertSucceeds(ref(OUTRO).update({ favoritoPor: FV.arrayUnion('out1') }));
+  await assertFails(ref(OUTRO).update({ favoritoPor: FV.arrayUnion('ger2') }));
+  await assertSucceeds(ref(OUTRO).update({ arquivadoPor: FV.arrayUnion('out1') }));
+  await assertSucceeds(ref(OUTRO).update({ arquivadoPor: FV.arrayRemove('out1') }));
+  await assertFails(ref(OUTRO).update({ arquivadoPor: FV.arrayUnion('out1'), naoLidoPor: FV.arrayRemove('out1') })); // duas listas de uma vez
+  await assertFails(ref(OUTRO).update({ status: 'arquivado' })); // outros campos não
+  await assertFails(ref(MASTER2).update({ favoritoPor: FV.arrayUnion('master2') })); // sem acesso ao processo
 });
 
-test('visualizações: cada um registra a própria', async () => {
-  const id = await comoEnviado();
-  const vista = (u, uid) => db(u).doc(`fluxos/${id}/vistas/${uid}`).set({ uid, nome: u.nome, em: ST() });
-  await assertSucceeds(vista(MASTER, 'master1'));
-  await assertSucceeds(vista(MASTER, 'master1'));
-  await assertFails(vista(MASTER, 'ger1'));
-  await assertFails(vista(GER2, 'ger2'));
-  await assertSucceeds(db(GER).doc(`fluxos/${id}/vistas/master1`).get());
-  await assertFails(db(GER2).doc(`fluxos/${id}/vistas/master1`).get());
+test('arquivar no setor: só quem pertence ao setor', async () => {
+  const id = await comoTramitando();
+  await assertSucceeds(db(MASTER).doc(`fluxos/${id}`).update({ arquivadoSetores: FV.arrayUnion('cont') }));
+  await assertFails(db(MASTER2).doc(`fluxos/${id}`).update({ arquivadoSetores: FV.arrayUnion('gafb') })); // não é do setor GAF B
+  await assertFails(db(MASTER2).doc(`fluxos/${id}`).update({ arquivadoSetores: FV.arrayUnion('cont', 'gafa') })); // dois de uma vez
+  await assertSucceeds(db(MASTER2).doc(`fluxos/${id}`).update({ arquivadoSetores: FV.arrayRemove('cont') })); // desarquivar no setor
+});
+
+test('sincronia: o contador ajusta quem tem o processo quando muda a lista de membros do setor; o gerente não', async () => {
+  const id = await comoTramitando();
+  const campos = { emCaixaDe: ['master1', 'master2', 'out1'], acesso: FV.arrayUnion('out1'), naoLidoPor: ['master1', 'master2', 'out1'] };
+  await assertFails(db(GER).doc(`fluxos/${id}`).update(campos));
+  await assertSucceeds(db(MASTER).doc(`fluxos/${id}`).update(campos));
+  await assertSucceeds(db(OUTRO).doc(`fluxos/${id}`).get());
+  await assertFails(db(MASTER).doc(`fluxos/${id}`).update({ emCaixaDe: ['master1'], status: 'rascunho' })); // só as listas
+});
+
+// ---------- Integridade dos trâmites ----------
+
+test('trâmite: numeração contínua, autor, hora, selo ligado ao anterior e tipos válidos', async () => {
+  const id = await abrir(db(GER), GER);
+  await assertFails(enviar(db(GER), GER, id, ['master1'], { passo: { seq: 2 } })); // pulando a numeração
+  await assertFails(enviar(db(GER), GER, id, ['master1'], { passo: { hashAnterior: H() } })); // não está ligado ao selo anterior
+  await assertFails(enviar(db(GER), GER, id, ['master1'], { passo: { nomeFalso: 'Outra Pessoa' } }));
+  await assertFails(enviar(db(GER), GER, id, ['master1'], { passo: { hash: 'curto' } }));
+  await assertFails(enviar(db(GER), GER, id, ['master1'], { passo: { tipoTramite: 'abertura' } }));
+  await assertFails(enviar(db(GER), GER, id, ['master1'], { passo: { tipoTramite: 'qualquer' } }));
+  await assertFails(enviar(db(GER), GER, id, ['master1'], { passo: { tramite: { dadosJSON: '{"texto":"x"}', dadosHash: H(), para: DEST(['master1']), copia: [], uid: 'master1' } } }));
+  await assertFails(enviar(db(GER), GER, id, ['master1'], { passo: { tramite: { dadosJSON: '{"texto":"x"}', dadosHash: H(), para: DEST(['master1']), copia: [], confirmacao: 'nenhuma' } } }));
+  await assertFails(enviar(db(GER), GER, id, ['master1'], { passo: { tramite: { dadosJSON: '{"texto":"x"}', dadosHash: H(), para: DEST(['master1']), copia: [], instante: TS.fromDate(new Date(Date.now() + 3600 * 1000)) } } }));
+  await assertSucceeds(enviar(db(GER), GER, id, ['master1']));
+});
+
+test('trâmite: não pode ser alterado nem apagado, e o controle não muda sem o trâmite correspondente', async () => {
+  const id = await comoTramitando();
+  await assertFails(db(GER).doc(`fluxos/${id}/tramites/t-1`).update({ texto: 'outro' }));
+  await assertFails(db(MASTER).doc(`fluxos/${id}/tramites/t-1`).update({ texto: 'outro' }));
+  await assertFails(db(GER).doc(`fluxos/${id}/tramites/t-1`).delete());
+  await assertFails(db(MASTER).doc(`fluxos/${id}/tramites/t-0`).delete());
+  // sem o registro do trâmite, nenhuma mudança de situação ou de posse é aceita
+  await assertFails(db(MASTER).doc(`fluxos/${id}`).update({ seq: 2, ultimoHash: H(), emCaixaDe: ['master1'], atualizadoEm: ST(), atualizadoPor: 'master1', atualizadoPorNome: MASTER.nome }));
+  await assertFails(db(MASTER).doc(`fluxos/${id}`).update({ status: 'arquivado' }));
+  await assertFails(db(MASTER).doc(`fluxos/${id}`).update({ pausado: true }));
+  // trâmite criado solto, sem a mudança do controle
+  await assertFails(db(MASTER).doc(`fluxos/${id}/tramites/t-2`).set(tramiteBase(id, 2, 'informacao', MASTER, H(), (await ler(id)).ultimoHash)));
 });
 
 // ---------- Anexos ----------
 
-test('anexos: o gerente anexa no rascunho; o contador, enquanto confere; limites de tamanho e de partes', async () => {
+test('anexos: o autor anexa ao rascunho; quem tem acesso anexa enquanto tramita; selado não se remove', async () => {
   const id = await abrir(db(GER), GER);
-  await assertSucceeds(anexo(db(GER), GER, id, { id: 'a1' }));
-  await assertFails(anexo(db(GER2), GER2, id, { id: 'x' }));
-  await assertFails(anexo(db(GER), GER, id, { id: 'x', meta: { uid: 'master1' } })); // autor falso
-  await assertFails(anexo(db(GER), GER, id, { id: 'x', meta: { tamanho: 3000001 } }));
-  await assertFails(anexo(db(GER), GER, id, { id: 'x', meta: { sha256: 'abc' } }));
-  await assertFails(anexo(db(GER), GER, id, { id: 'x', meta: { tramite: 1 } })); // já nasce sem selo
-  await assertFails(anexo(db(GER), GER, id, { id: 'x', bytes: 800001 })); // parte maior que o permitido
-  await assertSucceeds(anexo(db(GER), GER, id, { id: 'a2', partes: 3, meta: { tamanho: 2000000 } }));
-  // parte além do informado nos metadados
-  await assertFails(db(GER).doc(`fluxos/${id}/arquivos/a1/partes/p1`).set({ dados: firebase.firestore.Blob.fromUint8Array(new Uint8Array(10)) }));
-  await enviar(db(GER), GER, id);
-  await assertFails(anexo(db(GER), GER, id, { id: 'a3' })); // com o contador, o gerente não anexa
-  await assertSucceeds(anexo(db(MASTER), MASTER, id, { id: 'a4' })); // o contador, sim (ex.: recibo)
-  await assertSucceeds(db(GER).doc(`fluxos/${id}/arquivos/a1/partes/p0`).get());
+  await assertSucceeds(anexo(db(GER), GER, id));
+  await assertFails(anexo(db(MASTER), MASTER, id, { id: 'a2' })); // rascunho é só do autor
+  await assertFails(anexo(db(GER), GER, id, { id: 'a3', meta: { tamanho: 3000001 } }));
+  await assertFails(anexo(db(GER), GER, id, { id: 'a4', meta: { sha256: 'abc' } }));
+  await assertFails(anexo(db(GER), GER, id, { id: 'a5', partes: 6 }));
+  await assertFails(anexo(db(GER), GER, id, { id: 'a6', bytes: 800001 }));
+  await assertFails(anexo(db(GER), GER, id, { id: 'a7', meta: { nome: 'Outro' } }));
+  await assertFails(anexo(db(GER), GER, id, { id: 'a8', meta: { tramite: 1 } })); // nasce sem selo
+  await enviar(db(GER), GER, id, ['master1'], { passo: { anexos: ['a1'] } });
+  await assertFails(db(GER).doc(`fluxos/${id}/arquivos/a1`).delete()); // selado
+  await assertSucceeds(anexo(db(MASTER), MASTER, id, { id: 'b1' })); // quem recebeu anexa
+  await assertSucceeds(anexo(db(GER), GER, id, { id: 'a9' })); // quem enviou e tem acesso também pode acrescentar
+  const d = db(MASTER);
+  const ref = d.doc(`fluxos/${id}/arquivos/b1`);
+  const b = d.batch();
+  b.delete(ref.collection('partes').doc('p0'));
+  b.delete(ref);
+  await assertSucceeds(b.commit()); // o anexo ainda sem selo pode ser removido por quem o enviou
+  await assertFails(anexo(db(GER2), GER2, id, { id: 'c1' }));
+  await assertSucceeds(db(MASTER2).doc(`fluxos/${id}/arquivos/a1`).get());
+  await assertSucceeds(db(MASTER2).doc(`fluxos/${id}/arquivos/a1/partes/p0`).get());
   await assertFails(db(GER2).doc(`fluxos/${id}/arquivos/a1/partes/p0`).get());
 });
 
-test('anexo é selado pelo trâmite que o referencia e, depois disso, não pode mais ser removido', async () => {
+test('anexos: o selo só é aplicado pelo trâmite que está sendo gravado', async () => {
   const id = await abrir(db(GER), GER);
-  await anexo(db(GER), GER, id, { id: 'a1' });
-  await anexo(db(GER), GER, id, { id: 'a2' });
-  // remover um anexo ainda sem selo: permitido ao autor
-  const rem = (u, a) => { const d = db(u); const b = d.batch(); const r = d.doc(`fluxos/${id}/arquivos/${a}`); b.delete(r.collection('partes').doc('p0')); b.delete(r); return b.commit(); };
-  await assertFails(rem(GER2, 'a2'));
-  await assertSucceeds(rem(GER, 'a2'));
-  // selar: o envio atualiza "tramite" do anexo com o número do trâmite
-  const f = await ler(id);
-  await assertFails(db(GER).doc(`fluxos/${id}/arquivos/a1`).update({ tramite: 1 })); // sozinho, sem o trâmite
-  await assertSucceeds(passo(db(GER), GER, id, 'envio', ENVIAR(f), { tramite: Object.assign(tramEnvio(f), { anexos: [{ id: 'a1', nome: 'retencoes.pdf', tamanho: 1000, sha256: H() }] }), anexos: ['a1'] }));
-  await assertFails(rem(GER, 'a1'));
-  await assertFails(rem(MASTER, 'a1'));
-  await assertFails(db(MASTER).doc(`fluxos/${id}/arquivos/a1`).update({ tramite: null, sha256: H() }));
+  await anexo(db(GER), GER, id);
+  await assertFails(db(GER).doc(`fluxos/${id}/arquivos/a1`).update({ tramite: 1 })); // fora de um trâmite
+  await assertFails(db(GER).doc(`fluxos/${id}/arquivos/a1`).update({ arquivo: 'outro.pdf' }));
+  await assertSucceeds(enviar(db(GER), GER, id, ['master1'], { passo: { anexos: ['a1'] } }));
+  await assertFails(db(MASTER).doc(`fluxos/${id}/arquivos/a1`).update({ tramite: 5 }));
 });
 
-// ---------- Descarte ----------
+// ---------- Visualizações e descarte ----------
 
-test('rascunho nunca enviado pode ser descartado com anexos; depois de enviado, não', async () => {
+test('vistas: cada pessoa registra só a própria visualização, e só quem tem acesso', async () => {
+  const id = await comoTramitando();
+  const vista = (d, uid, nome) => d.doc(`fluxos/${id}/vistas/${uid}`).set({ uid, nome, em: ST() });
+  await assertSucceeds(vista(db(MASTER), 'master1', MASTER.nome));
+  await assertFails(vista(db(MASTER), 'master2', MASTER2.nome));
+  await assertFails(vista(db(GER2), 'ger2', GER2.nome));
+  await assertFails(vista(db(MASTER), 'master1', 'Outro Nome'));
+  await assertSucceeds(db(GER).doc(`fluxos/${id}/vistas/master1`).get());
+  await assertFails(db(GER2).doc(`fluxos/${id}/vistas/master1`).get());
+});
+
+test('descartar: só o autor, só o rascunho nunca enviado; leva os anexos junto', async () => {
   const id = await abrir(db(GER), GER);
-  await anexo(db(GER), GER, id, { id: 'a1' });
-  await db(GER).doc(`fluxos/${id}/vistas/ger1`).set({ uid: 'ger1', nome: GER.nome, em: ST() });
-  const descartar = (u) => {
-    const d = db(u);
-    const b = d.batch();
-    const ref = d.doc(`fluxos/${id}`);
-    b.delete(ref.collection('arquivos').doc('a1').collection('partes').doc('p0'));
-    b.delete(ref.collection('arquivos').doc('a1'));
-    b.delete(ref.collection('vistas').doc('ger1'));
-    b.delete(ref.collection('tramites').doc('t-0'));
-    b.delete(ref);
-    return b.commit();
-  };
-  await assertFails(descartar(GER2));
-  await assertSucceeds(descartar(GER));
-  const enviado = await comoEnviadoOutro();
-  await assertFails(db(GER).doc(`fluxos/${enviado}`).delete());
-  await assertFails(db(MASTER).doc(`fluxos/${enviado}`).delete());
-  await assertFails(db(GER).doc(`fluxos/${enviado}/tramites/t-0`).delete());
+  await anexo(db(GER), GER, id);
+  await assertFails(db(MASTER).doc(`fluxos/${id}`).delete());
+  const d = db(GER);
+  const ref = d.doc(`fluxos/${id}`);
+  const b = d.batch();
+  b.delete(ref.collection('arquivos').doc('a1').collection('partes').doc('p0'));
+  b.delete(ref.collection('arquivos').doc('a1'));
+  b.delete(ref.collection('tramites').doc('t-0'));
+  b.delete(ref);
+  await assertSucceeds(b.commit());
+  const id2 = await comoTramitando();
+  await assertFails(db(GER).doc(`fluxos/${id2}`).delete());
 });
 
 // ---------- Log de auditoria ----------
 
-test('log dos fluxos: o gerente registra o que lhe cabe; o contador, qualquer evento', async () => {
-  const log = (u, tipo) => db(u).collection('logs').add({ tipo, resumo: 'x', uid: u.uid, nome: u.nome, perfil: u === MASTER ? 'master' : 'gerente', em: ST() });
-  await assertSucceeds(log(GER, 'fluxo_enviado'));
-  await assertSucceeds(log(GER, 'fluxo_criado'));
-  await assertFails(log(GER, 'fluxo_devolvido'));
-  await assertFails(log(GER, 'fluxo_transmitido'));
-  await assertSucceeds(log(MASTER, 'fluxo_devolvido'));
-  await assertSucceeds(log(MASTER, 'fluxo_transmitido'));
+test('log: o gerente registra as ações de fluxo; tipos desconhecidos só o contador', async () => {
+  const log = (u, tipo) => db(u).collection('logs').doc().set({ tipo, texto: 'x', uid: u.uid, nome: u.nome, perfil: u.uid.startsWith('master') ? 'master' : 'gerente', em: ST() });
+  for (const tipo of ['fluxo_criado', 'fluxo_envio', 'fluxo_encaminhamento', 'fluxo_resposta', 'fluxo_informacao', 'fluxo_pausa', 'fluxo_retomada',
+    'fluxo_arquivamento', 'fluxo_desarquivamento', 'fluxo_cancelamento', 'fluxo_interessado', 'fluxo_prazo', 'fluxo_descartado']) {
+    await assertSucceeds(log(GER, tipo));
+  }
+  await assertFails(log(GER, 'setor_alterado'));
+  await assertSucceeds(log(MASTER, 'setor_alterado'));
 });

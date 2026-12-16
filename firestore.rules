@@ -318,16 +318,60 @@ service cloud.firestore {
       }
     }
 
-    // ---------- Fluxos de trabalho (tramitação de processos) ----------
-    // fluxos/{id}                      controle: situação, caixas de entrada, participantes e último selo
+    // ---------- Setores, assuntos (modelos de processo) e numeração dos fluxos ----------
+    // setores/{id}     setor com seus membros (nome, cargo): é também o diretório de pessoas dos fluxos
+    // assuntos/{id}    modelo de processo: roteiro de etapas, campos e quem pode abrir
+    // fluxosNum/{ano}  último número de processo do ano (só avança junto com a criação do processo)
+
+    function setorValido(s) {
+      return s.nome is string && s.nome.size() > 0 && s.nome.size() <= 120
+        && s.abrev is string && s.abrev.size() <= 30
+        && s.ativo is bool
+        && s.membros is list && s.membros.size() <= 200
+        && s.membrosUids is list && s.membrosUids.size() == s.membros.size();
+    }
+
+    match /setores/{sId} {
+      allow read: if ativo();
+      allow create, update: if master() && setorValido(novo());
+      allow delete: if false;
+    }
+
+    function assuntoValido(a) {
+      return a.nome is string && a.nome.size() > 0 && a.nome.size() <= 160
+        && a.layout in ['geral', 'retencoes_reinf']
+        && a.ativo is bool
+        && a.roteiro is list && a.roteiro.size() <= 20
+        && a.campos is list && a.campos.size() <= 30;
+    }
+
+    match /assuntos/{aId} {
+      allow read: if ativo();
+      allow create, update: if master() && assuntoValido(novo());
+      allow delete: if false;
+    }
+
+    match /fluxosNum/{ano} {
+      allow read: if ativo();
+      allow create: if ativo() && ano.matches('[0-9]{4}') && novo().ultimo == 1
+        && existsAfter(/databases/$(database)/documents/fluxos/$(ano + '-1'));
+      allow update: if ativo() && novo().ultimo == resource.data.ultimo + 1
+        && existsAfter(/databases/$(database)/documents/fluxos/$(ano + '-' + string(novo().ultimo)));
+      allow delete: if false;
+    }
+
+    // ---------- Fluxos de trabalho (tramitação de processos, no estilo do FlowDocs) ----------
+    // fluxos/{id}                      controle do processo: situação, quem está com ele, quem tem acesso, último selo
     // fluxos/{id}/tramites/t-N         trâmite N (imutável) com o selo SHA-256 encadeado ao anterior
     // fluxos/{id}/arquivos/{id}        anexo (metadados); os bytes ficam em arquivos/{id}/partes/pN
     // fluxos/{id}/vistas/{uid}         última visualização de cada participante
     //
-    // O servidor garante a máquina de situações (quem pode fazer o quê e para onde o processo vai),
-    // a numeração contínua dos trâmites, o autor e a hora do servidor de cada trâmite e o encadeamento
-    // dos selos (cada trâmite carrega o selo do anterior). O cálculo do hash é conferido no navegador
-    // (js/selo.js), a qualquer momento, por quem abre o processo.
+    // Situações: rascunho → tramitando → arquivado (e "pausado" à parte). O processo está "com" quem consta em
+    // emCaixaDe (pessoas, já com os membros dos setores destinatários expandidos); só quem está com o processo
+    // encaminha, responde, pausa, arquiva e cancela. Quem consta em "acesso" lê o processo e pode acrescentar
+    // informação. Cada ação é um trâmite numerado, gravado no mesmo lote que a mudança do controle, com o autor e a
+    // hora do servidor e o selo ligado ao anterior. O cálculo do hash é conferido no navegador (js/selo.js).
+    // Os destinatários escolhidos são livres (como no FlowDocs): o roteiro do assunto apenas sugere.
 
     match /fluxos/{fId} {
 
@@ -339,48 +383,51 @@ service cloud.firestore {
         return /databases/$(database)/documents/fluxos/$(fId)/tramites/$('t-' + string(seq));
       }
 
-      function gerenteF(meta) {
-        return ativo() && request.auth.uid in meta.gerentes;
-      }
-
-      // Contador (master) ou gerente de GAF da UG do processo.
-      function atorF(meta) {
-        return master() || gerenteF(meta);
+      // Contador (master) ou quem tem acesso ao processo.
+      function veF(meta) {
+        return ativo() && (master() || request.auth.uid in meta.acesso);
       }
 
       function participanteF() {
-        return atorF(get(caminhoF()).data);
+        return veF(get(caminhoF()).data);
       }
 
       function nomeDoAutor() {
         return perfilDe(request.auth.uid).nome;
       }
 
-      // O gerente só anexa enquanto elabora (rascunho ou devolvido); o contador, enquanto confere.
+      // Anexa quem elabora o rascunho ou quem tem acesso enquanto o processo tramita (e não está pausado).
       function podeAnexar() {
         let m = get(caminhoF()).data;
-        return (m.status in ['rascunho', 'devolvido'] && atorF(m)) || (m.status in ['enviado', 'aceito'] && master());
+        return ativo() && (
+          (m.status == 'rascunho' && m.criadoPor == request.auth.uid)
+          || (m.status == 'tramitando' && m.pausado == false && request.auth.uid in m.acesso));
       }
 
-      function ugDoFluxo() {
-        return get(/databases/$(database)/documents/ugs/$(novo().ugId)).data;
+      function rascunhoDoAutor(m) {
+        return m.seq == 0 && m.status == 'rascunho' && m.criadoPor == request.auth.uid;
       }
 
-      allow read: if master() || gerenteF(resource.data);
+      allow read: if veF(resource.data);
 
-      // Um processo por modelo, UG e competência: o id é "<modelo>_<ugId>_<AAAA-MM>".
-      allow create: if novo().modelo in ['retencoes_reinf']
-        && fId == novo().modelo + '_' + novo().ugId + '_' + novo().competencia
-        && novo().competencia.matches('[0-9]{4}-(0[1-9]|1[0-2])')
-        && (master() || (ativo() && request.auth.uid in ugDoFluxo().gerentes))
-        && novo().gerentes == ugDoFluxo().gerentes
-        && novo().contadorUid == ugDoFluxo().get('contadorUid', '')
-        && novo().seq == 0
-        && novo().status == 'rascunho'
-        && novo().emCaixaDe == []
-        && novo().naoLidoPor == []
-        && novo().arquivadoPor == []
-        && novo().participou == [request.auth.uid]
+      // O número do processo vem do contador do ano (fluxosNum), gravado na mesma operação; o id é "<ano>-<número>".
+      allow create: if ativo()
+        && novo().ano is int && novo().numero is int && novo().numero >= 1
+        && fId == string(novo().ano) + '-' + string(novo().numero)
+        && getAfter(/databases/$(database)/documents/fluxosNum/$(string(novo().ano))).data.ultimo == novo().numero
+        && novo().layout in ['geral', 'retencoes_reinf']
+        && novo().assuntoId is string
+        && get(/databases/$(database)/documents/assuntos/$(novo().assuntoId)).data.ativo == true
+        && get(/databases/$(database)/documents/assuntos/$(novo().assuntoId)).data.layout == novo().layout
+        && (novo().layout != 'retencoes_reinf' || (
+              novo().competencia.matches('[0-9]{4}-(0[1-9]|1[0-2])')
+              && (master() || request.auth.uid in get(/databases/$(database)/documents/ugs/$(novo().ugId)).data.gerentes)))
+        && novo().status == 'rascunho' && novo().seq == 0 && novo().pausado == false && novo().etapa == 0
+        && novo().emCaixaDe == [] && novo().comUids == [] && novo().comSetores == []
+        && novo().copiaPara == [] && novo().interessados == []
+        && novo().acesso == [request.auth.uid]
+        && novo().naoLidoPor == [] && novo().arquivadoPor == [] && novo().arquivadoSetores == [] && novo().favoritoPor == []
+        && novo().participou == [request.auth.uid] && novo().participouSetores == []
         && textoAte(novo().titulo, 200)
         && textoAte(novo().dadosJSON, 60000)
         && novo().criadoPor == request.auth.uid && novo().criadoEm == request.time
@@ -390,103 +437,190 @@ service cloud.firestore {
         && novo().ultimoHash == getAfter(caminhoT(0)).data.hash;
 
       // Descartar o rascunho de um processo que nunca foi enviado.
-      allow delete: if atorF(resource.data) && resource.data.seq == 0 && resource.data.status == 'rascunho';
+      allow delete: if ativo() && rascunhoDoAutor(resource.data);
 
       // O diff do documento inteiro é caro (as regras têm limite de 1000 expressões por avaliação):
       // é calculado uma única vez e repassado, e o número do trâmite escolhe o caminho.
       function atualizacao() {
         let mudou = alterados();
         return novo().seq == resource.data.seq
-          ? (modoConteudo(mudou) || modoPessoal(mudou))
+          ? (modoConteudo(mudou) || modoPessoal(mudou) || modoSincronia(mudou))
           : modoTramite(mudou);
       }
 
       allow update: if atualizacao();
 
-      // (a) Edição do conteúdo, sem trâmite: só enquanto o processo está com o gerente.
+      // (a) Edição do conteúdo, sem trâmite: o autor, enquanto é rascunho ou o processo está com ele.
       function modoConteudo(mudou) {
+        let a = resource.data;
         return mudou.hasOnly(['dadosJSON', 'titulo', 'atualizadoEm', 'atualizadoPor', 'atualizadoPorNome'])
-          && atorF(resource.data)
-          && resource.data.status in ['rascunho', 'devolvido']
+          && ativo() && a.criadoPor == request.auth.uid && a.pausado == false
+          && (a.status == 'rascunho' || (a.status == 'tramitando' && request.auth.uid in a.emCaixaDe))
           && textoAte(novo().dadosJSON, 60000)
           && textoAte(novo().titulo, 200)
           && novo().atualizadoPor == request.auth.uid && novo().atualizadoEm == request.time
           && novo().atualizadoPorNome == nomeDoAutor();
       }
 
-      // (b) Estado pessoal: marcar como lido (só retira o próprio uid) e arquivar para si.
-      function modoPessoal(mudou) {
+      // (b) Estado pessoal: lido/não lido, favorito, arquivar para si e arquivar no setor (só o próprio uid
+      // entra ou sai das listas).
+      function alterna(novaLista, antiga) {
         let eu = [request.auth.uid].toSet();
-        return atorF(resource.data) && (
-          (mudou.hasOnly(['naoLidoPor'])
-            && novo().naoLidoPor.toSet() == resource.data.naoLidoPor.toSet().difference(eu))
-          || (mudou.hasOnly(['arquivadoPor'])
-            && (novo().arquivadoPor.toSet() == resource.data.arquivadoPor.toSet().union(eu)
-              || novo().arquivadoPor.toSet() == resource.data.arquivadoPor.toSet().difference(eu))));
+        return novaLista.toSet() == antiga.toSet().union(eu) || novaLista.toSet() == antiga.toSet().difference(eu);
       }
 
-      // (c) Trâmite: a numeração é contínua e o trâmite N é gravado junto com a mudança do controle.
+      function setorDoUsuario(sid) {
+        return request.auth.uid in get(/databases/$(database)/documents/setores/$(sid)).data.membrosUids;
+      }
+
+      function setorAlternado(novaLista, antiga) {
+        let mais = novaLista.removeAll(antiga);
+        let menos = antiga.removeAll(novaLista);
+        return (mais.size() == 1 && menos.size() == 0 && novaLista.size() == antiga.size() + 1 && setorDoUsuario(mais[0]))
+          || (menos.size() == 1 && mais.size() == 0 && novaLista.size() == antiga.size() - 1 && setorDoUsuario(menos[0]));
+      }
+
+      function modoPessoal(mudou) {
+        let a = resource.data;
+        return ativo() && request.auth.uid in a.acesso && (
+          (mudou.hasOnly(['naoLidoPor']) && alterna(novo().naoLidoPor, a.naoLidoPor))
+          || (mudou.hasOnly(['arquivadoPor']) && alterna(novo().arquivadoPor, a.arquivadoPor))
+          || (mudou.hasOnly(['favoritoPor']) && alterna(novo().favoritoPor, a.favoritoPor))
+          || (mudou.hasOnly(['arquivadoSetores']) && setorAlternado(novo().arquivadoSetores, a.arquivadoSetores)));
+      }
+
+      // (c) O contador (master) mantém as caixas dos setores quando muda a lista de membros.
+      function modoSincronia(mudou) {
+        return master() && mudou.hasOnly(['emCaixaDe', 'acesso', 'naoLidoPor'])
+          && novo().emCaixaDe.size() <= 120 && novo().acesso.size() <= 300;
+      }
+
+      // (d) Trâmite: a numeração é contínua e o trâmite N é gravado junto com a mudança do controle.
+      function chavesComuns() {
+        return ['seq', 'ultimoHash', 'naoLidoPor', 'participou', 'participouSetores',
+          'atualizadoEm', 'atualizadoPor', 'atualizadoPorNome'];
+      }
+
       function modoTramite(mudou) {
         let t = getAfter(caminhoT(novo().seq)).data;
-        let antes = resource.data;
-        return novo().seq == antes.seq + 1
+        let a = resource.data;
+        return novo().seq == a.seq + 1
           && existsAfter(caminhoT(novo().seq))
           && novo().ultimoHash == t.hash
-          && mudou.hasOnly(['seq', 'status', 'ultimoHash', 'emCaixaDe', 'naoLidoPor', 'participou',
-            'atualizadoEm', 'atualizadoPor', 'atualizadoPorNome', 'enviadoEm', 'transmissao', 'prazoGAF', 'prazoReinf'])
+          && ativo()
           && novo().atualizadoPor == request.auth.uid && novo().atualizadoEm == request.time
           && novo().atualizadoPorNome == nomeDoAutor()
-          && novo().participou.hasAll([request.auth.uid])
-          && regraDoTramite(t, antes);
+          && novo().participou.hasAll(a.participou.concat([request.auth.uid]))
+          && novo().participou.size() <= 100
+          && novo().acesso.size() <= 300
+          && novo().naoLidoPor.toSet().difference(novo().acesso.toSet()).size() == 0
+          && !(request.auth.uid in novo().naoLidoPor)
+          && regraDoTramite(t, a, mudou);
       }
 
-      function regraDoTramite(t, antes) {
-        return (
-          // gerente envia ao contador da UG (a primeira vez ou depois de devolvido)
-          (t.tipo == 'envio' && atorF(antes) && antes.status in ['rascunho', 'devolvido']
-            && novo().status == 'enviado'
-            && antes.contadorUid != ''
-            && novo().emCaixaDe == [antes.contadorUid]
-            && novo().naoLidoPor == [antes.contadorUid]
-            && novo().enviadoEm == request.time
-            && t.dadosJSON == antes.dadosJSON
-            && t.para == [{ 'uid': antes.contadorUid, 'nome': antes.contadorNome }])
-          // gerente cancela o envio, antes de o contador abrir o processo
-          || (t.tipo == 'cancelamento' && atorF(antes) && antes.status == 'enviado'
-            && antes.contadorUid in antes.naoLidoPor
-            && novo().status == 'rascunho'
-            && novo().emCaixaDe == []
-            && novo().naoLidoPor == [])
-          // contador devolve ao GAF com o motivo
-          || (t.tipo == 'devolucao' && master() && antes.status in ['enviado', 'aceito']
-            && novo().status == 'devolvido'
-            && novo().emCaixaDe == antes.gerentes
-            && novo().naoLidoPor == antes.gerentes
-            && t.texto.size() >= 5)
-          // contador conclui a conferência
-          || (t.tipo == 'aceite' && master() && antes.status == 'enviado'
-            && novo().status == 'aceito'
-            && novo().emCaixaDe == antes.emCaixaDe
-            && novo().naoLidoPor == antes.gerentes)
-          // contador registra a transmissão à EFD-Reinf e conclui o processo
-          || (t.tipo == 'transmissao' && master() && antes.status == 'aceito'
-            && novo().status == 'transmitido'
-            && novo().emCaixaDe == []
-            && novo().naoLidoPor == antes.gerentes
-            && novo().transmissao is map
-            && textoAte(novo().transmissao.recibo, 120))
-          // informação adicional, sem mudar a situação
-          || (t.tipo == 'despacho' && atorF(antes) && antes.status != 'rascunho'
-            && novo().status == antes.status
-            && novo().emCaixaDe == antes.emCaixaDe
-            && novo().naoLidoPor.hasOnly(antes.gerentes.concat([antes.contadorUid]))
-            && t.texto.size() >= 1)
-          // contador ajusta os prazos
-          || (t.tipo == 'prazo' && master()
-            && novo().status == antes.status
-            && novo().emCaixaDe == antes.emCaixaDe
-            && novo().naoLidoPor == antes.naoLidoPor)
-        );
+      function regraDoTramite(t, a, mudou) {
+        return t.tipo == 'envio' ? tEnvio(t, a, mudou)
+          : t.tipo in ['encaminhamento', 'resposta'] ? tEncaminha(t, a, mudou)
+          : t.tipo == 'informacao' ? tInformacao(t, a, mudou)
+          : t.tipo in ['pausa', 'retomada'] ? tPausa(t, a, mudou)
+          : t.tipo == 'arquivamento' ? tArquiva(t, a, mudou)
+          : t.tipo == 'desarquivamento' ? tDesarquiva(t, a, mudou)
+          : t.tipo == 'cancelamento' ? tCancela(t, a, mudou)
+          : t.tipo == 'interessado' ? tInteressado(t, a, mudou)
+          : t.tipo == 'prazo' ? tPrazo(t, a, mudou)
+          : false;
+      }
+
+      // Quem recebe o processo: pessoas já expandidas dos setores, com acesso e aviso de "não lido".
+      function destinosOk(t) {
+        return novo().emCaixaDe.size() >= 1 && novo().emCaixaDe.size() <= 120
+          && novo().comUids.size() <= 30 && novo().comSetores.size() <= 10 && novo().copiaPara.size() <= 60
+          && novo().acesso.hasAll(novo().emCaixaDe)
+          && novo().acesso.hasAll(novo().copiaPara)
+          && novo().acesso.hasAll(novo().comUids)
+          && novo().naoLidoPor.toSet().difference(novo().emCaixaDe.toSet().union(novo().copiaPara.toSet())).size() == 0
+          && t.para is list && t.para.size() >= 1 && t.para.size() <= 30;
+      }
+
+      // Primeiro envio: só o autor, a partir do rascunho; sela o conteúdo atual.
+      function tEnvio(t, a, mudou) {
+        return a.status == 'rascunho' && a.criadoPor == request.auth.uid
+          && mudou.hasOnly(chavesComuns().concat(['status', 'etapa', 'emCaixaDe', 'comUids', 'comSetores',
+            'copiaPara', 'acesso', 'prazo', 'enviadoEm']))
+          && novo().status == 'tramitando'
+          && novo().enviadoEm == request.time
+          && t.dadosJSON == a.dadosJSON
+          && novo().acesso.hasAll(a.acesso)
+          && destinosOk(t);
+      }
+
+      // Encaminhar e responder: quem está com o processo, para quem quiser (pessoas e setores).
+      function tEncaminha(t, a, mudou) {
+        return a.status == 'tramitando' && a.pausado == false && request.auth.uid in a.emCaixaDe
+          && mudou.hasOnly(chavesComuns().concat(['etapa', 'emCaixaDe', 'comUids', 'comSetores', 'copiaPara', 'acesso', 'prazo']))
+          && novo().acesso.hasAll(a.acesso)
+          && (!('dadosJSON' in t) || t.dadosJSON == a.dadosJSON)
+          && (t.tipo != 'resposta' || t.texto.size() >= 1)
+          && destinosOk(t);
+      }
+
+      // Adicionar informação: qualquer pessoa com acesso, enquanto o processo tramita e não está pausado.
+      function tInformacao(t, a, mudou) {
+        return a.status == 'tramitando' && a.pausado == false && request.auth.uid in a.acesso
+          && mudou.hasOnly(chavesComuns())
+          && t.texto.size() >= 1;
+      }
+
+      function tPausa(t, a, mudou) {
+        return a.status == 'tramitando' && request.auth.uid in a.emCaixaDe
+          && mudou.hasOnly(chavesComuns().concat(['pausado']))
+          && (t.tipo == 'pausa'
+            ? (a.pausado == false && novo().pausado == true)
+            : (a.pausado == true && novo().pausado == false));
+      }
+
+      // Arquivar e finalizar: encerra para todos, com o motivo.
+      function tArquiva(t, a, mudou) {
+        return a.status == 'tramitando' && a.pausado == false && request.auth.uid in a.emCaixaDe
+          && mudou.hasOnly(chavesComuns().concat(['status', 'arquivamento']))
+          && novo().status == 'arquivado'
+          && novo().arquivamento.uid == request.auth.uid
+          && textoAte(novo().arquivamento.motivo, 200) && novo().arquivamento.motivo.size() >= 1
+          && novo().arquivamento.em == request.time;
+      }
+
+      function tDesarquiva(t, a, mudou) {
+        return a.status == 'arquivado'
+          && (request.auth.uid in a.emCaixaDe || request.auth.uid == a.arquivamento.uid)
+          && mudou.hasOnly(chavesComuns().concat(['status', 'arquivamento']))
+          && novo().status == 'tramitando' && novo().arquivamento == null;
+      }
+
+      // Cancelar o último trâmite de encaminhamento: só quem o praticou; o processo volta para ele.
+      function tCancela(t, a, mudou) {
+        let alvo = get(caminhoT(a.seq)).data;
+        return a.status == 'tramitando' && a.pausado == false
+          && alvo.tipo in ['envio', 'encaminhamento', 'resposta'] && alvo.uid == request.auth.uid
+          && mudou.hasOnly(chavesComuns().concat(['status', 'etapa', 'emCaixaDe', 'comUids', 'comSetores',
+            'copiaPara', 'acesso', 'prazo']))
+          && novo().status == (alvo.tipo == 'envio' ? 'rascunho' : 'tramitando')
+          && novo().emCaixaDe == [request.auth.uid] && novo().comUids == [request.auth.uid]
+          && novo().comSetores == [] && novo().copiaPara == [] && novo().naoLidoPor == []
+          && (alvo.tipo == 'envio' ? novo().acesso == [request.auth.uid] : novo().acesso.hasAll(a.acesso))
+          && t.extraJSON == '[' + string(a.seq) + ']';
+      }
+
+      function tInteressado(t, a, mudou) {
+        return a.status == 'tramitando' && a.pausado == false && request.auth.uid in a.emCaixaDe
+          && mudou.hasOnly(chavesComuns().concat(['interessados', 'acesso']))
+          && novo().interessados.hasAll(a.interessados) && novo().interessados.size() <= 50
+          && novo().acesso.hasAll(a.acesso) && novo().acesso.hasAll(novo().interessados)
+          && t.para is list && t.para.size() >= 1;
+      }
+
+      function tPrazo(t, a, mudou) {
+        return a.status == 'tramitando' && (request.auth.uid in a.emCaixaDe || master())
+          && mudou.hasOnly(chavesComuns().concat(['prazo']));
       }
 
       match /tramites/{tId} {
@@ -497,13 +631,14 @@ service cloud.firestore {
           && novo().fluxoId == fId
           && carimbado(novo())
           && novo().nome == nomeDoAutor()
-          && novo().tipo in ['abertura', 'envio', 'cancelamento', 'devolucao', 'aceite', 'transmissao', 'despacho', 'prazo']
+          && novo().tipo in ['abertura', 'envio', 'encaminhamento', 'resposta', 'informacao', 'pausa', 'retomada',
+            'arquivamento', 'desarquivamento', 'cancelamento', 'interessado', 'prazo']
           && (novo().seq == 0 ? novo().tipo == 'abertura' : novo().tipo != 'abertura')
           && novo().hash is string && novo().hash.matches('[0-9a-f]{64}')
           && novo().hashAnterior == (novo().seq == 0 ? '' : get(caminhoF()).data.ultimoHash)
           && getAfter(caminhoF()).data.seq == novo().seq
           && getAfter(caminhoF()).data.ultimoHash == novo().hash
-          && atorF(getAfter(caminhoF()).data)
+          && ativo() && request.auth.uid in getAfter(caminhoF()).data.acesso
           && novo().instante is timestamp
           && novo().instante > request.time - duration.value(10, 'm')
           && novo().instante < request.time + duration.value(10, 'm')
@@ -512,10 +647,11 @@ service cloud.firestore {
           && (!('dadosJSON' in novo()) || textoAte(novo().dadosJSON, 60000))
           && (!('extraJSON' in novo()) || textoAte(novo().extraJSON, 2000))
           && novo().anexos is list && novo().anexos.size() <= 10
-          && novo().para is list && novo().para.size() <= 30;
+          && novo().para is list && novo().para.size() <= 30
+          && (!('copia' in novo()) || (novo().copia is list && novo().copia.size() <= 60));
 
         allow update: if false;
-        allow delete: if get(caminhoF()).data.seq == 0 && get(caminhoF()).data.status == 'rascunho' && participanteF();
+        allow delete: if ativo() && rascunhoDoAutor(get(caminhoF()).data);
       }
 
       match /arquivos/{aId} {
@@ -542,7 +678,7 @@ service cloud.firestore {
           && getAfter(caminhoF()).data.seq == get(caminhoF()).data.seq + 1;
 
         allow delete: if resource.data.tramite == null && (resource.data.uid == request.auth.uid || master())
-          && (podeAnexar() || (get(caminhoF()).data.seq == 0 && get(caminhoF()).data.status == 'rascunho'));
+          && podeAnexar();
 
         match /partes/{pId} {
           allow read: if participanteF();
@@ -556,7 +692,7 @@ service cloud.firestore {
 
           allow update: if false;
           allow delete: if get(caminhoA()).data.tramite == null && (get(caminhoA()).data.uid == request.auth.uid || master())
-            && (podeAnexar() || (get(caminhoF()).data.seq == 0 && get(caminhoF()).data.status == 'rascunho'));
+            && podeAnexar();
         }
       }
 
@@ -564,7 +700,7 @@ service cloud.firestore {
         allow read: if participanteF();
         allow create, update: if request.auth.uid == uid && participanteF()
           && novo().uid == uid && novo().nome == nomeDoAutor() && novo().em == request.time;
-        allow delete: if get(caminhoF()).data.seq == 0 && get(caminhoF()).data.status == 'rascunho' && participanteF();
+        allow delete: if ativo() && rascunhoDoAutor(get(caminhoF()).data);
       }
     }
 
@@ -582,7 +718,9 @@ service cloud.firestore {
         && novo().nome == autor().nome
         && (autor().perfil == 'master' || novo().tipo in ['login', 'logout', 'senha_alterada', 'relatorio_enviado',
           'relatorio_envio_cancelado', 'relatorio_restaurado', 'relatorio_importado', 'relatorio_exportado',
-          'fluxo_criado', 'fluxo_enviado', 'fluxo_envio_cancelado', 'fluxo_despacho', 'fluxo_descartado']);
+          'fluxo_criado', 'fluxo_descartado', 'fluxo_envio', 'fluxo_encaminhamento', 'fluxo_resposta', 'fluxo_informacao',
+          'fluxo_pausa', 'fluxo_retomada', 'fluxo_arquivamento', 'fluxo_desarquivamento', 'fluxo_cancelamento',
+          'fluxo_interessado', 'fluxo_prazo']);
       allow update, delete: if false;
     }
   }

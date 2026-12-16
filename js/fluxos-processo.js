@@ -1,0 +1,695 @@
+/*
+ * Página do processo (modo online): conteúdo (comunicação interna e resumo das retenções, ou texto e campos do
+ * assunto), barra de ações no estilo FlowDocs (encaminhar, responder, informar, pausar, arquivar…), roteiro
+ * sugerido, participantes, anexos e linha do tempo com o selo de cada trâmite.
+ */
+(function (RG) {
+  'use strict';
+  const h = RG.h;
+  const U = RG.util;
+  const N = RG.nuvem;
+  const F = RG.fluxos;
+  const M = RG.fluxosModelos;
+  const UI = RG.ui;
+  const Sel = RG.selo;
+  const X = RG.fluxosUI;
+  const { por, cat, kb, mono, EXTENSOES } = X;
+
+  function renderProcesso($app, id) {
+    const u = N.usuario();
+    const est = { f: null, tramites: [], arquivos: [], vistas: [], setores: null, ugs: null, assuntos: null };
+    const carregou = { f: false, t: false, a: false, s: false, g: false, as: false };
+    let dados = null; // conteúdo em edição
+    let tituloEd = ''; // título em edição (assuntos de layout geral)
+    let salvoJSON = null; // último conteúdo gravado ou recebido do servidor
+    const meus = new Set(); // conteúdos que esta tela gravou (para ignorar o eco do servidor)
+    let timer = null, salvando = null, modoEd = null, jsonExibido = null, marcado = false, fechada = false;
+    document.title = 'Processo – Fluxos';
+
+    const $cab = h('div'), $aviso = h('div'), $barra = h('div', { class: 'pag-acoes acoes-fluxo barra-processo' });
+    const $conteudo = h('section', { class: 'card' }), $roteiro = h('section', { class: 'card' }), $partic = h('section', { class: 'card' });
+    const $anexos = h('section', { class: 'card' }), $linha = h('section', { class: 'card' });
+    const $estado = h('span', { class: 'help', role: 'status' });
+    $app.innerHTML = '';
+    por($app, RG.acesso.topo('fluxos'), h('main', { class: 'pagina larga' },
+      h('p', {}, h('a', { href: '#/fluxos' }, '← Caixas de entrada')), $cab, $aviso, $barra,
+      h('div', { class: 'proc-grid' }, h('div', {}, $conteudo, $roteiro), h('div', {}, $partic, $anexos, $linha))));
+    por($conteudo, UI.carregando('Abrindo o processo…'));
+
+    // --- Consultas ---
+
+    const av = () => F.avaliar(est.f, u, est.tramites);
+    const layout = () => M.LAYOUTS[est.f.layout] || M.LAYOUTS.geral;
+    const assunto = () => (est.assuntos || []).find((a) => a.id === est.f.assuntoId) || M.normalizarAssunto({ nome: est.f.assuntoNome, layout: est.f.layout });
+    const ctxModelo = () => ({ assunto: assunto() });
+    const nAnexos = () => est.arquivos.length;
+    const pendentes = () => est.arquivos.filter((a) => a.tramite == null);
+    const ctxRoteiro = () => ({ setores: est.setores, ugs: est.ugs, tramites: est.tramites });
+    const diretorio = () => F.montarDiretorio(est.setores, est.ugs);
+    function nomeDe(uid) {
+      const p = diretorio().get(uid);
+      if (p) return p.nome;
+      const t = est.tramites.find((x) => x.uid === uid);
+      return t ? t.nome : 'usuário';
+    }
+    const ultimoSelado = () => { for (let i = est.tramites.length - 1; i >= 0; i--) if (est.tramites[i].dadosJSON != null) return est.tramites[i].dadosJSON; return null; };
+
+    // --- Salvamento do conteúdo ---
+
+    function estado(txt, erro) { $estado.textContent = txt; $estado.className = 'help' + (erro ? ' n-erro' : ''); }
+
+    function agendar() {
+      estado('Alterações não salvas…');
+      clearTimeout(timer);
+      timer = setTimeout(salvarAgora, 1200);
+    }
+
+    async function salvarAgora() {
+      clearTimeout(timer);
+      timer = null;
+      if (salvando) await salvando;
+      if (!est.f || av().editar !== null || !dados) return;
+      const json = JSON.stringify(dados);
+      const tituloMudou = est.f.layout === 'geral' && tituloEd.trim() && tituloEd.trim() !== est.f.titulo;
+      if (json === salvoJSON && !tituloMudou) { estado('Salvo'); return; }
+      meus.add(json);
+      estado('Salvando…');
+      // Se o usuário mexeu durante a gravação, continua “não salvo” até o próximo ciclo.
+      salvando = F.salvarConteudo(est.f, dados, est.f.layout === 'geral' ? tituloEd : null)
+        .then(() => { salvoJSON = json; estado(timer ? 'Alterações não salvas…' : 'Salvo'); }, (e) => { meus.delete(json); estado('Não foi possível salvar: ' + e.message, true); });
+      await salvando;
+      salvando = null;
+    }
+
+    // --- Atualização a cada mudança no servidor ---
+
+    function atualizar() {
+      if (fechada || !Object.values(carregou).every(Boolean)) return;
+      if (!est.f) { X.erroPagina($app, 'Processo não encontrado ou sem permissão de acesso.'); return; }
+      if (!marcado) { marcado = true; F.marcarVisto(est.f); }
+      desenharCab(); desenharAvisos(); desenharBarra(); desenharRoteiro(); desenharPartic(); desenharAnexos(); desenharLinha();
+      const ed = av().editar === null;
+      const remoto = est.f.dadosJSON !== salvoJSON && !meus.has(est.f.dadosJSON);
+      if (ed !== modoEd || (ed && remoto && !timer && !salvando) || (!ed && est.f.dadosJSON !== jsonExibido)) {
+        if (ed) { dados = JSON.parse(est.f.dadosJSON); salvoJSON = est.f.dadosJSON; tituloEd = est.f.titulo; estado('Salvo'); }
+        modoEd = ed; jsonExibido = est.f.dadosJSON;
+        desenharConteudo();
+      } else if (ed) { atualizarVerificacao(); }
+    }
+
+    function desenharCab() {
+      const f = est.f;
+      const com = F.nomesCom(f, est.setores, est.ugs);
+      $cab.innerHTML = '';
+      por($cab,
+        h('div', { class: 'pag-cab' },
+          h('div', {},
+            h('div', { class: 'help num-proc-cab' }, `Processo ${F.rotuloNumero(f)}`),
+            h('h1', {}, f.titulo),
+            h('p', { class: 'help' }, cat(f.assuntoNome, f.ugNome ? `UG: ${f.ugNome}` : '', f.competencia ? `Competência ${M.rotuloCompetencia(f.competencia)}` : '',
+              `Aberto por ${f.criadoPorNome}`, f.status === 'tramitando' ? `Com: ${com.join(', ') || '—'}` : ''))),
+          h('div', { class: 'cab-selos' }, X.seloSituacao(f), h('div', {}, X.textoPrazo(f)),
+            est.tramites.length ? h('div', { class: 'help' }, 'Selo atual: ', mono(est.tramites[est.tramites.length - 1].hash)) : null)));
+    }
+
+    function desenharAvisos() {
+      const f = est.f;
+      $aviso.innerHTML = '';
+      if (f.status === 'arquivado' && f.arquivamento) por($aviso, h('div', { class: 'notice info' }, h('strong', {}, `Arquivado por ${f.arquivamento.nome}`, f.arquivamento.em ? ` em ${UI.dataHora(f.arquivamento.em)}` : '', ': '), f.arquivamento.motivo));
+      if (f.pausado && f.status === 'tramitando') {
+        const p = est.tramites.filter((t) => t.tipo === 'pausa').pop();
+        por($aviso, h('div', { class: 'notice warn' }, h('strong', {}, 'Processo pausado'), p ? ` por ${p.nome}${p.texto ? ': ' + p.texto : '.'}` : '.', ' Nada tramita até que seja retomado.'));
+      }
+      if (f.status === 'rascunho' && f.seq > 0) por($aviso, h('div', { class: 'notice warn' }, 'Este processo voltou a ser rascunho porque o envio foi cancelado. Revise e envie novamente.'));
+      if (f.status === 'rascunho' && f.layout === 'retencoes_reinf' && est.ugs && !F.resolverDestino({ tipo: 'ug_contador' }, f, ctxRoteiro()).length) {
+        por($aviso, h('div', { class: 'notice warn' }, 'Esta UG ainda não tem contador responsável (definido em UGs): o roteiro não tem destinatário sugerido, mas você pode escolher o destinatário ao enviar.'));
+      }
+      const selado = ultimoSelado();
+      if (f.status !== 'rascunho' && selado != null && selado !== f.dadosJSON) {
+        por($aviso, h('div', { class: 'notice info' }, 'O conteúdo foi alterado pelo autor depois do último selo de conteúdo. O próximo encaminhamento do autor selará a versão atual.'));
+      }
+    }
+
+    // --- Barra de ações ---
+
+    function desenharBarra() {
+      const f = est.f;
+      const a = av();
+      const botao = (rotulo, fn, cls) => h('button', { type: 'button', class: 'btn' + (cls ? ' ' + cls : ''), onclick: fn }, rotulo);
+      const fav = (f.favoritoPor || []).includes(u.uid);
+      const meu = (f.acesso || []).includes(u.uid);
+      const arqMim = (f.arquivadoPor || []).includes(u.uid);
+      const meusSetores = F.setoresDoUsuario(est.setores || [], u.uid).filter((s) => (f.comSetores || []).includes(s.id) || (f.participouSetores || []).includes(s.id));
+      $barra.innerHTML = '';
+      if (a.envio === null) por($barra, botao('Enviar', acaoEnviar, 'primary'));
+      if (a.encaminhamento === null) por($barra, botao('Encaminhar', () => acaoDestino('encaminhamento'), 'primary'));
+      if (a.resposta === null) por($barra, X.menuSuspenso('Responder', [
+        { rotulo: 'Responder', acao: () => acaoDestino('resposta', { todos: false }) },
+        { rotulo: 'Responder todos', acao: () => acaoDestino('resposta', { todos: true }) }]));
+      if (a.informacao === null) por($barra, botao('Adicionar informação', acaoInformacao));
+      if (a.retomada === null) por($barra, botao('Retomar', acaoPausaRetomada('retomada')));
+      else if (a.pausa === null) por($barra, botao('Pausar', acaoPausaRetomada('pausa')));
+      if (a.desarquivamento === null) por($barra, botao('Desarquivar', acaoDesarquivar));
+      const itensArq = [];
+      if (a.arquivamento === null) itensArq.push({ rotulo: 'Arquivar e finalizar', acao: acaoArquivar });
+      if (meu && f.status !== 'rascunho') {
+        itensArq.push({ rotulo: arqMim ? 'Desarquivar para mim' : 'Arquivar para mim', acao: () => estadoPessoal(() => F.arquivarParaMim(f, !arqMim), arqMim ? 'Processo devolvido à sua caixa.' : 'Processo arquivado só para você.') });
+        meusSetores.forEach((s) => {
+          const no = (f.arquivadoSetores || []).includes(s.id);
+          itensArq.push({ rotulo: `${no ? 'Desarquivar' : 'Arquivar'} no setor ${s.abrev || s.nome}`, acao: () => estadoPessoal(() => F.arquivarNoSetor(f, s.id, !no), no ? 'Processo devolvido à caixa do setor.' : 'Processo arquivado no setor.') });
+        });
+      }
+      if (itensArq.length) por($barra, X.menuSuspenso('Arquivar', itensArq));
+
+      const mais = [];
+      if (a.interessado === null) mais.push({ rotulo: 'Adicionar interessado', acao: acaoInteressado });
+      if (a.prazo === null) mais.push({ rotulo: 'Alterar prazo', acao: acaoPrazo });
+      if (a.cancelamento === null) mais.push({ rotulo: 'Cancelar o último trâmite', acao: acaoCancelar, perigo: true });
+      if (f.layout === 'retencoes_reinf' && a.informacao === null && f.status === 'tramitando') mais.push({ rotulo: 'Registrar transmissão da EFD-Reinf', acao: acaoTransmissao });
+      if (mais.length) mais.push(null);
+      mais.push({ rotulo: 'Conferir selos', acao: acaoConferirSelos }, { rotulo: 'Baixar PDF (conteúdo e tramitação)', acao: acaoPDF });
+      if (meu) {
+        mais.push(null, { rotulo: fav ? 'Remover dos favoritos' : 'Marcar como favorito', acao: () => estadoPessoal(() => F.favoritar(f, !fav), fav ? 'Removido dos favoritos.' : 'Marcado como favorito.') });
+        mais.push({ rotulo: 'Marcar como não lido', acao: () => estadoPessoal(() => F.marcarLido(f, false), 'Marcado como não lido.') });
+      }
+      if (a.descartar === null) mais.push(null, { rotulo: 'Descartar rascunho', acao: acaoDescartar, perigo: true });
+      por($barra, X.menuSuspenso('⋮ Mais', mais, { titulo: 'Mais ações' }),
+        h('button', { type: 'button', class: 'btn small ajuda-acoes', title: 'Por que não vejo uma ação?', 'aria-label': 'Por que não vejo uma ação?', onclick: acaoPorQue }, '?'), $estado);
+    }
+
+    async function estadoPessoal(fn, msg) {
+      try { await fn(); RG.toast(msg); } catch (e) { RG.toast(e.message, 'erro'); }
+    }
+
+    function acaoPorQue() {
+      const a = av();
+      const ordem = ['envio', 'encaminhamento', 'resposta', 'informacao', 'pausa', 'retomada', 'arquivamento', 'desarquivamento', 'cancelamento', 'interessado', 'prazo', 'editar', 'anexar', 'descartar'];
+      return UI.dialogo({
+        titulo: 'Por que não vejo uma ação?', largo: true,
+        corpo: [h('p', { class: 'help' }, 'Cada ação depende da situação do processo e de você estar com ele (na sua caixa ou na de um setor seu).'),
+          h('table', { class: 'tab-painel' }, h('thead', {}, h('tr', {}, h('th', {}, 'Ação'), h('th', {}, 'Situação'))),
+            h('tbody', {}, ordem.map((k) => h('tr', {}, h('td', {}, F.ACOES[k]), h('td', {}, a[k] === null ? h('span', { class: 'n-ok' }, 'Disponível para você') : a[k])))))],
+      });
+    }
+
+    // --- Diálogos assinados ---
+
+    /** Campo de senha + explicação do selo, comuns às ações assinadas. */
+    function blocoSenha() {
+      return [
+        h('div', { class: 'notice info' }, 'Ao confirmar, o sistema registra o trâmite com o seu nome, a data e a hora e calcula o selo SHA-256 (impressão digital), encadeado ao do trâmite anterior. Confirme com a senha da sua conta.'),
+        h('label', { class: 'field full' }, h('span', { class: 'lbl' }, 'Sua senha'), h('input', { type: 'password', name: 'senha', required: true, autocomplete: 'current-password' })),
+      ];
+    }
+
+    const listaPendentes = () => (pendentes().length
+      ? h('div', {}, h('div', { class: 'lbl' }, 'Anexos que serão selados neste trâmite'),
+        h('ul', { class: 'lista-simples' }, pendentes().map((a) => h('li', {}, a.arquivo, ' ', h('span', { class: 'help' }, `${kb(a.tamanho)} · SHA-256 ${Sel.codigo(a.sha256)}`)))))
+      : null);
+
+    const campoTexto = (rotulo, o) => h('label', { class: 'field full' }, h('span', { class: 'lbl' }, rotulo),
+      h('textarea', { name: 'texto', rows: 3, required: o && o.obrigatorio ? true : null, minlength: o && o.min ? o.min : null, maxlength: 4000, placeholder: (o && o.dica) || '' }));
+
+    const campoArquivo = (nome, rotulo) => h('label', { class: 'field full' }, h('span', { class: 'lbl' }, rotulo || 'Anexo (opcional)'), h('input', { type: 'file', name: nome, accept: EXTENSOES }));
+
+    /**
+     * Abre o diálogo de uma ação assinada e executa o trâmite quando confirmado.
+     * o = { titulo, corpo, botao, pronto, conferir(d, form) → mensagem, extra(d, form) → opções do trâmite, semAnexos, perigo, largo }
+     */
+    async function acaoAssinada(tipo, o) {
+      const base = est.f; // se o processo mudar enquanto o diálogo está aberto, o servidor recusa por numeração
+      let selo = null;
+      const r = await UI.dialogo({
+        titulo: o.titulo, largo: !!o.largo,
+        corpo: [].concat(o.corpo || [], blocoSenha()),
+        botoes: [{ rotulo: 'Cancelar', valor: null }, { rotulo: o.botao, valor: 'ok', primario: !o.perigo, perigo: o.perigo, enviar: true }],
+        aoAbrir: o.aoAbrir,
+        validar: async (d, form) => {
+          try {
+            const msg = o.conferir ? o.conferir(d, form) : null;
+            if (msg) return msg;
+            // Com preparo antes do trâmite (anexos), confirma a senha primeiro para não deixar anexos soltos.
+            if (o.extra) await N.confirmarSenha(d.senha);
+            const extra = o.extra ? await o.extra(d, form) : {};
+            // O anexo novo pode já ter chegado pelo ouvinte em tempo real (então já está em pendentes()): conta uma vez só.
+            const anexos = o.semAnexos ? [] : pendentes().concat((extra.anexosNovos || []).filter((n) => !pendentes().some((p) => p.id === n.id)));
+            selo = await F.tramitar(base, tipo, Object.assign({ texto: d.texto, senha: d.senha, senhaConfirmada: !!o.extra, anexos, setores: est.setores }, extra));
+          } catch (e) { return e.message; }
+          return null;
+        },
+      });
+      if (r && selo) RG.toast(`${o.pronto || 'Trâmite registrado'}. Selo ${Sel.codigo(selo.hash)}.`);
+      return !!(r && selo);
+    }
+
+    /** Anexa o arquivo escolhido no diálogo (se houver) e devolve os anexos novos. */
+    async function anexoDoDialogo(form, nome) {
+      const file = form.querySelector(`[name="${nome}"]`).files[0];
+      return file ? [await F.anexar(est.f.id, file)] : [];
+    }
+
+    // Enviar / Encaminhar / Responder: escolha de destinatários, cópia, prazo e etapa do roteiro.
+    async function acaoDestino(tipo, o) {
+      o = o || {};
+      const f = est.f;
+      const a = assunto();
+      const ctx = ctxRoteiro();
+      const opcoes = F.destinosPossiveis(est.setores, est.ugs, f);
+      const meusSetores = F.setoresDoUsuario(est.setores, u.uid);
+      const padraoSetor = (meusSetores.find((s) => (f.comSetores || []).includes(s.id)) || meusSetores[0] || {}).id || '';
+      const resp = tipo === 'resposta';
+      let sug = resp ? null : F.sugerirProximo(a, f, ctx, false);
+      const pre = resp ? F.destinosDaResposta(f, est.tramites, u.uid, !!o.todos) : (sug && !sug.sem ? sug.destinos : []);
+      const sdest = X.seletorDestinos(opcoes, pre, { rotulo: 'Destinatários', max: 30, vazio: 'Escolha para quem enviar.' });
+      const scopia = X.seletorDestinos(opcoes, [], { rotulo: 'Cópia', dica: 'Pessoa ou setor em cópia (só ciência)…', vazio: 'Ninguém em cópia.' });
+      const prazo = h('input', { type: 'date', name: 'prazo', value: (sug && !sug.sem && sug.prazo) || '' });
+      const $sug = h('div', { class: 'notice info sug-roteiro', hidden: true });
+      const pular = h('input', { type: 'checkbox', name: 'pular' });
+      const podePular = !resp && a.permitePular && (a.roteiro || []).length > (f.etapa || 0) + 1;
+      const selSetor = h('select', { name: 'setor' }, h('option', { value: '' }, '(nenhum)'), meusSetores.map((s) => h('option', { value: s.id }, s.nome)));
+      selSetor.value = padraoSetor;
+
+      function descreverSugestao() {
+        if (!sug) { $sug.hidden = true; return; }
+        $sug.hidden = false;
+        $sug.innerHTML = '';
+        if (sug.sem) { por($sug, 'O roteiro deste assunto não tem mais etapas: escolha livremente os destinatários.'); return; }
+        por($sug, h('strong', {}, `Roteiro, etapa ${sug.idx + 1} de ${(a.roteiro || []).length}: `), sug.descricao || 'sem descrição', '. ',
+          sug.destinos.length ? `Destinatário sugerido: ${sug.destinos.map((d) => d.nome).join(', ')}.` : 'Sem destinatário sugerido: escolha quem receberá.',
+          sug.arquivar ? ' Ao concluir, arquive o processo (Arquivar e finalizar).' : '', h('span', { class: 'help' }, ' A sugestão não obriga: você pode escolher qualquer pessoa ou setor.'));
+      }
+      pular.addEventListener('change', () => {
+        sug = F.sugerirProximo(a, f, ctx, pular.checked);
+        if (!sug.sem) { sdest.definir(sug.destinos); prazo.value = sug.prazo || ''; }
+        descreverSugestao();
+      });
+
+      const titulos = { envio: 'Enviar o processo', encaminhamento: 'Encaminhar o processo', resposta: o.todos ? 'Responder a todos' : 'Responder' };
+      const dadosParaSelar = f.criadoPor === u.uid && !resp && tipo !== 'envio' && f.dadosJSON !== ultimoSelado() ? f.dadosJSON : null;
+      await acaoAssinada(tipo, {
+        titulo: titulos[tipo], botao: tipo === 'envio' ? 'Assinar e enviar' : resp ? 'Assinar e responder' : 'Assinar e encaminhar', largo: true,
+        pronto: tipo === 'envio' ? 'Processo enviado' : resp ? 'Resposta registrada' : 'Processo encaminhado',
+        corpo: [
+          $sug,
+          h('div', { class: 'field full' }, h('span', { class: 'lbl' }, 'Para'), sdest.el),
+          h('div', { class: 'field full' }, h('span', { class: 'lbl' }, 'Cópia (opcional)'), scopia.el),
+          h('div', { class: 'grid' },
+            h('label', { class: 'field' }, h('span', { class: 'lbl' }, 'Prazo para esta etapa (opcional)'), prazo),
+            meusSetores.length ? h('label', { class: 'field' }, h('span', { class: 'lbl' }, 'Em nome do setor'), selSetor) : null),
+          podePular ? h('label', { class: 'check' }, pular, 'Pular a próxima etapa do roteiro') : null,
+          tipo === 'envio' ? h('p', { class: 'help' }, 'Será selado o conteúdo atual do processo e os anexos abaixo.') : null,
+          listaPendentes(),
+          campoTexto(resp ? 'Resposta' : 'Mensagem aos destinatários' + (tipo === 'envio' ? ' (opcional)' : ' (opcional)'), { obrigatorio: resp, min: resp ? 1 : 0, dica: resp ? 'Escreva a resposta.' : '' }),
+          campoArquivo('anexoNovo')],
+        aoAbrir: descreverSugestao,
+        conferir: () => (sdest.valor().length ? null : 'Escolha pelo menos um destinatário.'),
+        extra: async (d, form) => {
+          const novos = await anexoDoDialogo(form, 'anexoNovo');
+          const nova = resp ? Math.max(0, (f.etapa || 0) - 1) : sug && !sug.sem ? sug.novaEtapa : (f.etapa || 0) + 1 + (pular.checked ? 1 : 0);
+          return {
+            para: sdest.valor(), copia: scopia.valor(), prazo: d.prazo || null, etapa: nova, deSetor: d.setor || '',
+            dadosJSON: dadosParaSelar, anexosNovos: novos,
+          };
+        },
+      });
+    }
+
+    async function acaoEnviar() {
+      await salvarAgora();
+      const v = layout().validar(dados, nAnexos(), ctxModelo());
+      if (v.erros.length) {
+        await UI.dialogo({
+          titulo: 'Ainda falta preencher', largo: true,
+          corpo: [h('p', {}, 'Corrija os itens abaixo para enviar o processo:'), h('ul', { class: 'lista-simples n-erro' }, v.erros.map((e) => h('li', {}, e)))],
+        });
+        return;
+      }
+      await acaoDestino('envio');
+    }
+
+    async function acaoInformacao() {
+      const aceita = av().anexar === null;
+      await acaoAssinada('informacao', {
+        titulo: 'Adicionar informação', botao: 'Assinar e registrar', pronto: 'Informação registrada',
+        corpo: [campoTexto('Informação', { obrigatorio: true, min: 1 }), aceita ? campoArquivo('anexoNovo') : null, aceita ? listaPendentes() : null],
+        extra: async (d, form) => ({ anexosNovos: aceita ? await anexoDoDialogo(form, 'anexoNovo') : [] }),
+      });
+    }
+
+    async function acaoTransmissao() {
+      const evs = M.EVENTOS_REINF.map((e) => h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'ev-' + e, value: e }), e));
+      await acaoAssinada('informacao', {
+        titulo: 'Registrar transmissão da EFD-Reinf', botao: 'Assinar e registrar', pronto: 'Transmissão registrada', largo: true,
+        corpo: [
+          h('p', { class: 'help' }, 'A transmissão é feita fora da plataforma, com o certificado digital do CNPJ da UG (e-CAC ou sistema contábil). Aqui fica o registro do recibo.'),
+          h('div', { class: 'grid' },
+            h('label', { class: 'field' }, h('span', { class: 'lbl' }, 'Número do recibo'), h('input', { name: 'recibo', required: true, maxlength: 120 })),
+            h('label', { class: 'field' }, h('span', { class: 'lbl' }, 'Data da transmissão'), h('input', { type: 'date', name: 'data', required: true, value: U.todayISO() }))),
+          h('div', {}, h('div', { class: 'lbl' }, 'Eventos transmitidos'), h('div', { class: 'chips' }, evs)),
+          campoArquivo('comprovante', 'Comprovante / recibo (opcional)'), listaPendentes(), campoTexto('Observação (opcional)')],
+        conferir: (d) => (String(d.recibo || '').trim() ? null : 'Informe o número do recibo.'),
+        extra: async (d, form) => {
+          const eventos = M.EVENTOS_REINF.filter((e) => form.querySelector(`[name="ev-${e}"]`).checked);
+          const recibo = String(d.recibo).trim();
+          const texto = `Transmissão à EFD-Reinf registrada. Recibo ${recibo}${d.data ? ' em ' + U.dateBR(d.data) : ''}${eventos.length ? ` (eventos ${eventos.join(', ')})` : ''}.${String(d.texto || '').trim() ? ' ' + String(d.texto).trim() : ''}`;
+          return { texto, anexosNovos: await anexoDoDialogo(form, 'comprovante'), extra: { transmissao: { recibo, data: d.data, eventos } } };
+        },
+      });
+    }
+
+    const acaoPausaRetomada = (tipo) => () => acaoAssinada(tipo, {
+      titulo: tipo === 'pausa' ? 'Pausar o processo' : 'Retomar o processo', botao: tipo === 'pausa' ? 'Assinar e pausar' : 'Assinar e retomar', pronto: tipo === 'pausa' ? 'Processo pausado' : 'Processo retomado', semAnexos: true,
+      corpo: [h('p', {}, tipo === 'pausa' ? 'Com o processo pausado, ninguém encaminha, responde, arquiva nem adiciona informação até que ele seja retomado.' : 'O processo volta a tramitar.'),
+        campoTexto(tipo === 'pausa' ? 'Motivo da pausa (opcional)' : 'Observação (opcional)')],
+    });
+
+    function acaoArquivar() {
+      const reinf = est.f.layout === 'retencoes_reinf';
+      const semTransm = reinf && !est.tramites.some((t) => t.extraJSON && t.extraJSON.includes('"transmissao"'));
+      return acaoAssinada('arquivamento', {
+        titulo: 'Arquivar e finalizar', botao: 'Assinar e arquivar', pronto: 'Processo arquivado', perigo: true,
+        corpo: [h('p', {}, 'O processo é encerrado para todos e vai para a pasta Arquivados. Só quem estava com ele (ou quem o arquivou) pode desarquivá-lo.'),
+          semTransm ? h('div', { class: 'notice warn' }, 'Nenhuma transmissão da EFD-Reinf foi registrada neste processo (menu ⋮ Mais › Registrar transmissão). Arquive somente se isso não se aplica.') : null,
+          listaPendentes(), campoTexto('Motivo do arquivamento', { obrigatorio: true, min: 1, dica: 'Ex.: Concluído; EFD-Reinf transmitida.' })],
+      });
+    }
+
+    const acaoDesarquivar = () => acaoAssinada('desarquivamento', {
+      titulo: 'Desarquivar o processo', botao: 'Assinar e desarquivar', pronto: 'Processo desarquivado', semAnexos: true,
+      corpo: [h('p', {}, 'O processo volta a tramitar e permanece com quem o tinha.'), campoTexto('Motivo (opcional)')],
+    });
+
+    function acaoCancelar() {
+      const alvo = F.ultimoEncaminhamento(est.tramites);
+      const primeiro = alvo && alvo.tipo === 'envio';
+      return acaoAssinada('cancelamento', {
+        titulo: 'Cancelar o último trâmite', botao: 'Assinar e cancelar', pronto: 'Trâmite cancelado', perigo: true, semAnexos: true,
+        corpo: [h('p', {}, primeiro
+          ? 'O envio será desfeito: o processo volta a ser rascunho para você e os destinatários perdem o acesso a ele.'
+          : 'O encaminhamento será desfeito: o processo volta para a sua caixa, e os destinatários deixam de recebê-lo (continuam vendo o que já foi registrado).'),
+        campoTexto('Motivo (opcional)')],
+      });
+    }
+
+    function acaoInteressado() {
+      const sdest = X.seletorDestinos(F.destinosPossiveis(est.setores, est.ugs, est.f), [], { rotulo: 'Interessados', max: 30, vazio: 'Escolha quem acompanhará o processo.' });
+      return acaoAssinada('interessado', {
+        titulo: 'Adicionar interessado', botao: 'Assinar e adicionar', pronto: 'Interessado adicionado', semAnexos: true,
+        corpo: [h('p', { class: 'help' }, 'O interessado passa a ver o processo e a receber o aviso de movimentação. Não tramita nem encaminha; pode acrescentar informação.'),
+          h('div', { class: 'field full' }, h('span', { class: 'lbl' }, 'Interessados'), sdest.el), campoTexto('Mensagem (opcional)')],
+        conferir: () => (sdest.valor().length ? null : 'Escolha pelo menos uma pessoa ou setor.'),
+        extra: async () => ({ para: sdest.valor() }),
+      });
+    }
+
+    const acaoPrazo = () => acaoAssinada('prazo', {
+      titulo: 'Alterar o prazo', botao: 'Assinar e alterar', pronto: 'Prazo alterado', semAnexos: true,
+      corpo: [h('p', { class: 'help' }, 'Por exemplo, para o dia útil anterior ou posterior ao dia 15, conforme a orientação vigente da Receita Federal. Deixe em branco para remover o prazo.'),
+        h('label', { class: 'field' }, h('span', { class: 'lbl' }, 'Novo prazo'), h('input', { type: 'date', name: 'prazo', value: est.f.prazo || '' })), campoTexto('Motivo (opcional)')],
+      extra: async (d) => ({ prazo: d.prazo || null }),
+    });
+
+    async function acaoDescartar() {
+      if (!(await UI.confirmar('Descartar este rascunho e seus anexos? Como o processo nunca foi enviado, ele será apagado.', { titulo: 'Descartar rascunho', ok: 'Descartar', perigo: true }))) return;
+      try { fechada = true; await F.descartarRascunho(est.f, est.arquivos); location.hash = '#/fluxos'; } catch (e) { fechada = false; RG.toast(e.message, 'erro'); }
+    }
+
+    async function acaoConferirSelos() {
+      const r = await F.verificarSelos(est.tramites);
+      const ultimo = est.tramites[est.tramites.length - 1];
+      const ligado = !ultimo || ultimo.hash === est.f.ultimoHash;
+      await UI.dialogo({
+        titulo: 'Conferência dos selos', largo: true,
+        corpo: [
+          h('div', { class: 'notice ' + (r.ok && ligado ? 'info' : 'warn') }, r.ok && ligado
+            ? `Cadeia íntegra: ${r.itens.length} trâmite(s) conferido(s). Cada selo foi recalculado agora no seu navegador e confere com o registrado.`
+            : 'ATENÇÃO: foram encontradas inconsistências. Informe o contador responsável.'),
+          !ligado ? h('p', { class: 'n-erro' }, 'O último selo da cadeia não confere com o selo gravado no controle do processo.') : null,
+          h('table', { class: 'tab-painel' }, h('thead', {}, h('tr', {}, ['Trâmite', 'Ação', 'Selo', 'Resultado'].map((t) => h('th', {}, t)))),
+            h('tbody', {}, r.itens.map((it, i) => h('tr', {}, h('td', {}, it.seq), h('td', {}, F.TIPOS[est.tramites[i].tipo] || est.tramites[i].tipo), h('td', {}, mono(est.tramites[i].hash)),
+              h('td', {}, it.ok ? h('span', { class: 'n-ok' }, 'Íntegro') : h('span', { class: 'n-erro' }, it.problemas.join(' ')))))))],
+      });
+    }
+
+    async function acaoPDF() {
+      try { RG.download(await RG.fluxosPDF.gerar(est.f, est.tramites, est.arquivos, { setores: est.setores, ugs: est.ugs, assunto: assunto() }), `processo-${est.f.ano}-${est.f.numero}.pdf`); } catch (e) { RG.toast('Não foi possível gerar o PDF: ' + e.message, 'erro'); }
+    }
+
+    // --- Conteúdo ---
+
+    function campoNum(linha, chave, fmt, desabilitado) {
+      const v = linha[chave];
+      const inp = h('input', { type: 'text', inputmode: 'decimal', class: 'num', 'aria-label': chave, disabled: desabilitado || null, value: v == null ? '' : fmt(v) });
+      inp.addEventListener('input', () => { const n = M.numero(inp.value); linha[chave] = n; agendar(); recalcular(); });
+      inp.addEventListener('blur', () => { const n = M.numero(inp.value); inp.value = n == null ? '' : fmt(n); });
+      return inp;
+    }
+
+    let $totais = null;
+    function recalcular() {
+      if ($totais) {
+        const t = M.LAYOUTS.retencoes_reinf.totais(dados);
+        $totais.innerHTML = '';
+        por($totais, h('td', { colspan: 2 }, 'Total'), h('td', { class: 'num' }, U.int(t.qtd)), h('td', { class: 'num' }, U.money(t.bruto)), h('td', { class: 'num' }, U.money(t.base)), h('td', { class: 'num' }, U.money(t.retido)));
+      }
+      atualizarVerificacao();
+    }
+
+    let $verif = null;
+    function atualizarVerificacao() {
+      if (!$verif || !dados) return;
+      const v = layout().validar(dados, nAnexos(), ctxModelo());
+      const pct = layout().progresso(dados, nAnexos(), ctxModelo());
+      $verif.innerHTML = '';
+      por($verif, UI.barra(pct, `${pct}% completo`),
+        v.erros.length ? h('details', {}, h('summary', { class: 'n-erro' }, `${v.erros.length} pendência(s) para o envio`), h('ul', { class: 'lista-simples' }, v.erros.map((e) => h('li', {}, e)))) : h('p', { class: 'n-ok' }, 'Tudo preenchido: o processo pode ser enviado.'),
+        v.avisos.length ? h('ul', { class: 'lista-simples n-alerta' }, v.avisos.map((a) => h('li', {}, a))) : null);
+    }
+
+    const campo = (rotulo, el, cls) => h('label', { class: 'field ' + (cls || 'full') }, h('span', { class: 'lbl' }, rotulo), el);
+    const liga = (el, obj, chave) => { el.addEventListener('input', () => { obj[chave] = el.value; agendar(); atualizarVerificacao(); }); return el; };
+
+    function desenharConteudo() {
+      $conteudo.innerHTML = '';
+      $totais = null; $verif = null;
+      const ed = av().editar === null;
+      const d = ed ? dados : JSON.parse(est.f.dadosJSON);
+      por($conteudo, h('h2', { class: 'card-title' }, est.f.layout === 'retencoes_reinf' ? 'Comunicação interna (CI) e resumo das retenções' : 'Conteúdo do processo'));
+      if (est.f.layout === 'retencoes_reinf') (ed ? formReinf(d) : visaoReinf(d));
+      else (ed ? formGeral(d) : visaoGeral(d));
+    }
+
+    function formGeral(d) {
+      const a = assunto();
+      const inpTitulo = h('input', { value: tituloEd, maxlength: 200, 'aria-label': 'Título do processo' });
+      inpTitulo.addEventListener('input', () => { tituloEd = inpTitulo.value; agendar(); });
+      por($conteudo,
+        campo('Título do processo', inpTitulo),
+        campo('Descrição / texto', liga(h('textarea', { rows: 7, value: d.texto || '', maxlength: 20000 }), d, 'texto')));
+      (a.campos || []).forEach((c) => {
+        d.campos = d.campos || {};
+        let el;
+        if (c.tipo === 'multilinha') el = h('textarea', { rows: 3, value: d.campos[c.id] || '', maxlength: 4000 });
+        else if (c.tipo === 'lista') el = h('select', {}, h('option', { value: '' }, 'Escolha…'), (c.opcoes || []).map((o) => h('option', { value: o, selected: o === d.campos[c.id] || null }, o)));
+        else el = h('input', { type: c.tipo === 'data' ? 'date' : 'text', inputmode: c.tipo === 'numero' || c.tipo === 'moeda' ? 'decimal' : null, value: d.campos[c.id] || '', maxlength: 400 });
+        por($conteudo, campo(c.rotulo + (c.obrigatorio ? ' *' : ''), liga(el, d.campos, c.id), c.tipo === 'multilinha' ? 'full' : ''));
+        if (el.tagName === 'SELECT') el.addEventListener('change', () => { d.campos[c.id] = el.value; agendar(); atualizarVerificacao(); });
+      });
+      por($conteudo, ($verif = h('div', { class: 'verificacao' })));
+      atualizarVerificacao();
+    }
+
+    function visaoGeral(d) {
+      const a = assunto();
+      por($conteudo, (d.texto || '').split(/\n+/).filter(Boolean).map((p) => h('p', {}, p)),
+        (a.campos || []).length ? h('dl', { class: 'campos-doc' }, (a.campos || []).map((c) => [h('dt', {}, c.rotulo), h('dd', {}, String((d.campos || {})[c.id] || '—'))])) : null);
+    }
+
+    function formReinf(d) {
+      const m = M.LAYOUTS.retencoes_reinf;
+      const contador = F.resolverDestino({ tipo: 'ug_contador' }, est.f, ctxRoteiro())[0];
+      por($conteudo,
+        h('p', { class: 'help' }, `Origem: ${est.f.ugNome} · Destino sugerido: ${contador ? contador.nome : 'contador não definido'}. O resumo é conferido pelo contador com o relatório do SCPI anexo.`),
+        h('div', { class: 'grid' }, campo('Nº da CI (ex.: 045/2026)', liga(h('input', { value: d.ci.numero, maxlength: 40 }), d.ci, 'numero'), ''),
+          campo('Assunto', liga(h('input', { value: d.ci.assunto, maxlength: 200 }), d.ci, 'assunto'), 'wide')),
+        campo('Texto da CI', liga(h('textarea', { rows: 5, value: d.ci.texto, maxlength: 4000 }), d.ci, 'texto')),
+        h('div', { class: 'lbl' }, 'Resumo por tributo retido na competência ' + M.rotuloCompetencia(est.f.competencia)));
+
+      const linhas = m.tributos.map((t) => {
+        const l = d.resumo.linhas[t.id];
+        const sel = h('select', { 'aria-label': 'Movimento: ' + t.rotulo },
+          h('option', { value: '' }, 'Informe…'), h('option', { value: 'sim', selected: l.mov === 'sim' || null }, 'Houve'), h('option', { value: 'nao', selected: l.mov === 'nao' || null }, 'Sem movimento'));
+        const celulas = [campoNum(l, 'qtd', U.int, l.mov !== 'sim'), campoNum(l, 'bruto', U.money, l.mov !== 'sim'), campoNum(l, 'base', U.money, l.mov !== 'sim'), campoNum(l, 'retido', U.money, l.mov !== 'sim')];
+        sel.addEventListener('change', () => {
+          l.mov = sel.value;
+          celulas.forEach((c) => { c.disabled = l.mov !== 'sim'; });
+          if (l.mov !== 'sim') { ['qtd', 'bruto', 'base', 'retido'].forEach((k) => { l[k] = null; }); celulas.forEach((c) => { c.value = ''; }); }
+          agendar(); recalcular();
+        });
+        return h('tr', {}, h('td', {}, h('strong', {}, t.rotulo), h('div', { class: 'help' }, `${t.evento} · ${t.ajuda}`)), h('td', {}, sel), celulas.map((c) => h('td', {}, c)));
+      });
+      $totais = h('tr', { class: 'total' });
+      por($conteudo, h('div', { class: 'scroll-x' }, h('table', { class: 'ed-table resumo-tab' },
+        h('thead', {}, h('tr', {}, h('th', {}, 'Tributo (evento)'), h('th', {}, 'Movimento'), ['Qtde de notas/pagamentos', 'Valor bruto', 'Base de cálculo', 'Valor retido'].map((t) => h('th', { class: 'num' }, t)))),
+        h('tbody', {}, linhas), h('tfoot', {}, $totais))));
+      recalcular();
+      por($conteudo,
+        campo('Observações (opcional)', liga(h('textarea', { rows: 3, value: d.resumo.obs, maxlength: 2000 }), d.resumo, 'obs')),
+        h('div', { class: 'lbl' }, 'Declarações do gerente de GAF'),
+        m.declaracoes.map((x) => { const c = h('input', { type: 'checkbox', checked: d.declaracoes[x.id] || null }); c.addEventListener('change', () => { d.declaracoes[x.id] = c.checked; agendar(); atualizarVerificacao(); }); return h('label', { class: 'check' }, c, x.texto); }),
+        ($verif = h('div', { class: 'verificacao' })));
+      atualizarVerificacao();
+    }
+
+    function visaoReinf(d) {
+      const m = M.LAYOUTS.retencoes_reinf;
+      const t = m.totais(d);
+      const contador = F.resolverDestino({ tipo: 'ug_contador' }, est.f, ctxRoteiro())[0];
+      por($conteudo, h('div', { class: 'doc-ci' },
+        h('p', { class: 'help' }, `Origem: ${est.f.ugNome} · Destino: ${contador ? contador.nome : '—'}`),
+        h('p', {}, h('strong', {}, `CI nº ${d.ci.numero || '—'}`), ' · ', d.ci.assunto),
+        (d.ci.texto || '').split(/\n+/).map((p) => h('p', {}, p)),
+        h('div', { class: 'scroll-x' }, h('table', { class: 'tab-painel' },
+          h('thead', {}, h('tr', {}, ['Tributo (evento)', 'Movimento', 'Qtde', 'Valor bruto', 'Base de cálculo', 'Valor retido'].map((x, i) => h('th', { class: i > 1 ? 'num' : '' }, x)))),
+          h('tbody', {}, m.tributos.map((x) => {
+            const l = d.resumo.linhas[x.id] || {}, mov = l.mov === 'sim';
+            return h('tr', {}, h('td', {}, x.rotulo, h('div', { class: 'help' }, x.evento)), h('td', {}, mov ? 'Houve' : l.mov === 'nao' ? 'Sem movimento' : '—'),
+              h('td', { class: 'num' }, mov ? U.int(l.qtd) : ''), h('td', { class: 'num' }, mov ? U.money(l.bruto) : ''), h('td', { class: 'num' }, mov ? U.money(l.base) : ''), h('td', { class: 'num' }, mov ? U.money(l.retido) : ''));
+          })),
+          h('tfoot', {}, h('tr', { class: 'total' }, h('td', { colspan: 2 }, 'Total'), h('td', { class: 'num' }, U.int(t.qtd)), h('td', { class: 'num' }, U.money(t.bruto)), h('td', { class: 'num' }, U.money(t.base)), h('td', { class: 'num' }, U.money(t.retido)))))),
+        d.resumo.obs ? h('p', {}, h('strong', {}, 'Observações: '), d.resumo.obs) : null,
+        h('ul', { class: 'lista-simples' }, m.declaracoes.map((x) => h('li', { class: d.declaracoes[x.id] ? 'n-ok' : 'n-erro' }, (d.declaracoes[x.id] ? '✔ ' : '✘ ') + x.texto)))));
+    }
+
+    // --- Roteiro ---
+
+    function rotuloDestino(d) {
+      if (!d) return 'a critério de quem encaminha';
+      if (d.tipo === 'usuario') return nomeDe(d.id) || d.nome;
+      if (d.tipo === 'setor') { const s = (est.setores || []).find((x) => x.id === d.id); return s ? `setor ${s.nome}` : d.nome || 'setor'; }
+      return (M.TIPOS_DESTINO[d.tipo] || '').toLowerCase();
+    }
+
+    function desenharRoteiro() {
+      const f = est.f, a = assunto();
+      const passos = a.roteiro || [];
+      $roteiro.innerHTML = '';
+      por($roteiro, h('h2', { class: 'card-title' }, 'Roteiro do assunto'));
+      if (!passos.length) { por($roteiro, h('p', { class: 'help' }, 'Este assunto não tem roteiro: o processo é encaminhado livremente.')); return; }
+      const fim = f.status === 'arquivado';
+      const atual = fim ? -1 : (f.etapa || 0) - 1; // índice no roteiro (-1: elaboração)
+      const itens = [{ titulo: 'Elaboração e envio', detalhe: `Autor: ${f.criadoPorNome}`, estado: fim || atual >= 0 ? 'feito' : 'atual' }].concat(passos.map((p, i) => ({
+        titulo: p.descricao || `Etapa ${i + 1}`,
+        detalhe: cat(`Sugestão: ${rotuloDestino(p.destino)}`, `prazo: ${M.rotuloPrazo(p.prazo)}`, p.arquivar ? 'finaliza com arquivamento' : ''),
+        estado: fim || i < atual ? 'feito' : i === atual ? 'atual' : 'pendente',
+      })));
+      por($roteiro, h('p', { class: 'help' }, 'O roteiro é uma sugestão: quem está com o processo pode encaminhá-lo a qualquer pessoa ou setor.'),
+        h('ol', { class: 'roteiro' }, itens.map((it) => h('li', { class: 'passo ' + it.estado }, h('strong', {}, it.titulo), h('div', { class: 'help' }, it.detalhe)))));
+    }
+
+    // --- Participantes ---
+
+    function desenharPartic() {
+      const f = est.f;
+      const nomes = (l) => (l || []).map(nomeDe).join(', ') || '—';
+      const visto = est.vistas.filter((v) => v.uid !== u.uid).sort((a, b) => b.em - a.em).map((v) => `${v.nome} (${UI.relativo(v.em)})`);
+      $partic.innerHTML = '';
+      por($partic, h('h2', { class: 'card-title' }, 'Participantes'),
+        h('dl', { class: 'campos-doc' },
+          h('dt', {}, 'Aberto por'), h('dd', {}, `${f.criadoPorNome}${f.criadoEm ? ' em ' + UI.dataHora(f.criadoEm) : ''}`),
+          h('dt', {}, 'Com'), h('dd', {}, f.status === 'tramitando' ? (F.nomesCom(f, est.setores, est.ugs).join(', ') || '—') : f.status === 'rascunho' ? 'Autor (rascunho)' : '—'),
+          h('dt', {}, 'Em cópia'), h('dd', {}, nomes(f.copiaPara)),
+          h('dt', {}, 'Interessados'), h('dd', {}, nomes(f.interessados)),
+          h('dt', {}, 'Visto por'), h('dd', {}, visto.join('; ') || '—')));
+    }
+
+    // --- Anexos ---
+
+    function desenharAnexos() {
+      const pode = av().anexar === null;
+      const entrada = h('input', { type: 'file', accept: EXTENSOES, hidden: true });
+      const conferir = h('input', { type: 'file', hidden: true });
+      entrada.addEventListener('change', async () => {
+        const file = entrada.files[0];
+        entrada.value = '';
+        if (!file) return;
+        try { RG.toast('Lendo e calculando o hash do arquivo…'); await F.anexar(est.f.id, file); RG.toast('Arquivo anexado. Ele será selado quando você assinar o próximo trâmite.'); } catch (e) { RG.toast(e.message, 'erro'); }
+      });
+      conferir.addEventListener('change', async () => {
+        const file = conferir.files[0];
+        conferir.value = '';
+        if (!file) return;
+        const hash = await Sel.sha256(file);
+        const a = est.arquivos.find((x) => x.sha256 === hash);
+        await UI.dialogo({
+          titulo: 'Conferência de arquivo',
+          corpo: [h('div', { class: 'notice ' + (a ? 'info' : 'warn') }, a ? `O arquivo “${file.name}” é idêntico ao anexo “${a.arquivo}” deste processo${a.tramite != null ? ` (selado no trâmite ${a.tramite})` : ''}.` : `O arquivo “${file.name}” NÃO corresponde a nenhum anexo deste processo.`),
+            h('p', { class: 'help' }, 'SHA-256 calculado no seu navegador: ', mono(hash, true)), h('p', { class: 'help' }, 'O arquivo não foi enviado a nenhum servidor.')],
+        });
+      });
+      $anexos.innerHTML = '';
+      por($anexos, h('h2', { class: 'card-title' }, 'Anexos'),
+        h('p', { class: 'card-desc' }, 'Até 3 MB por arquivo. O SHA-256 de cada arquivo entra no selo do trâmite em que ele é enviado.'),
+        est.arquivos.length ? h('ul', { class: 'lista-anexos' }, est.arquivos.map((a) => h('li', {},
+          h('div', { class: 'anexo-nome' }, h('strong', {}, a.arquivo), h('div', { class: 'help' }, cat(kb(a.tamanho), `por ${a.nome}`, UI.relativo(a.em)), ' · SHA-256 ', mono(a.sha256))),
+          h('span', { class: 'selo ' + (a.tramite != null ? 'sit-ok' : 'sit-alerta') }, a.tramite != null ? `Selado no trâmite ${a.tramite}` : 'Aguardando selo'),
+          h('button', { type: 'button', class: 'btn small', onclick: async (e) => {
+            const b = e.currentTarget; b.disabled = true;
+            try { const r = await F.lerAnexo(est.f.id, a); if (!r.confere) RG.toast('ATENÇÃO: o hash do arquivo não confere com o registrado.', 'erro'); RG.download(r.blob, a.arquivo); } catch (er) { RG.toast(er.message, 'erro'); } finally { b.disabled = false; }
+          } }, 'Baixar'),
+          a.tramite == null && pode && (a.uid === u.uid || N.ehMaster()) ? h('button', { type: 'button', class: 'btn small danger', onclick: async () => { if (await UI.confirmar(`Remover “${a.arquivo}”?`, { ok: 'Remover', perigo: true })) { try { await F.removerAnexo(est.f.id, a); } catch (er) { RG.toast(er.message, 'erro'); } } } }, 'Remover') : null)))
+          : h('p', { class: 'help' }, 'Nenhum anexo ainda.'),
+        h('div', { class: 'pag-acoes' },
+          pode ? h('button', { type: 'button', class: 'btn', onclick: () => entrada.click() }, 'Adicionar arquivo') : null,
+          h('button', { type: 'button', class: 'btn', title: 'Calcula o hash de um arquivo do seu computador e compara com os anexos do processo', onclick: () => conferir.click() }, 'Conferir arquivo do meu computador'),
+          entrada, conferir));
+      if (modoEd) atualizarVerificacao();
+    }
+
+    // --- Linha do tempo ---
+
+    function desenharLinha() {
+      const cancelados = new Set();
+      est.tramites.filter((t) => t.tipo === 'cancelamento').forEach((t) => { try { JSON.parse(t.extraJSON || '[]').forEach((n) => cancelados.add(n)); } catch (e) { /* ignora */ } });
+      const lista = (l) => (l || []).map((p) => (p.tipo === 'setor' ? `setor ${p.nome}` : p.nome)).join(', ');
+      $linha.innerHTML = '';
+      por($linha, h('h2', { class: 'card-title' }, 'Tramitação'),
+        h('ol', { class: 'linha-tempo' }, est.tramites.slice().reverse().map((t) => {
+          let extra = null;
+          try { extra = t.extraJSON ? JSON.parse(t.extraJSON) : null; } catch (e) { extra = null; }
+          const cancelado = cancelados.has(t.seq);
+          return h('li', { class: 'tramite tp-' + t.tipo + (cancelado ? ' cancelado' : '') },
+            h('div', { class: 'tramite-cab' }, h('strong', {}, `Trâmite ${t.seq} · ${F.TIPOS[t.tipo] || t.tipo}`, cancelado ? ' (cancelado)' : ''), h('span', { class: 'help' }, UI.dataHora(t.em || t.instante))),
+            h('div', { class: 'help' }, `${t.nome}${t.cargo ? ' – ' + t.cargo : ''}`, (t.para || []).length ? ` → ${lista(t.para)}` : '', (t.copia || []).length ? ` · cópia: ${lista(t.copia)}` : ''),
+            t.texto && t.tipo !== 'abertura' ? h('p', { class: 'tramite-texto' }, t.texto) : null,
+            extra && extra.transmissao ? h('div', { class: 'help' }, `Recibo ${extra.transmissao.recibo}${extra.transmissao.data ? ' · ' + U.dateBR(extra.transmissao.data) : ''}${(extra.transmissao.eventos || []).length ? ' · ' + extra.transmissao.eventos.join(', ') : ''}`) : null,
+            (t.anexos || []).length ? h('ul', { class: 'lista-simples' }, t.anexos.map((a) => h('li', {}, '📎 ', a.nome))) : null,
+            h('div', { class: 'help' }, 'Selo ', mono(t.hash), t.confirmacao === 'senha' ? ' · senha confirmada' : ''));
+        })));
+    }
+
+    // --- Assinaturas e encerramento ---
+
+    const falha = (m) => { Object.keys(carregou).forEach((k) => { carregou[k] = true; }); est.f = null; X.erroPagina($app, m); };
+    const paradas = [
+      F.assinarFluxo(id, (x) => { est.f = x; carregou.f = true; atualizar(); }, falha),
+      F.assinarTramites(id, (l) => { est.tramites = l; carregou.t = true; atualizar(); }, falha),
+      F.assinarArquivos(id, (l) => { est.arquivos = l; carregou.a = true; atualizar(); }, falha),
+      F.assinarVistas(id, (l) => { est.vistas = l; if (Object.values(carregou).every(Boolean) && est.f) desenharPartic(); }, () => {}),
+      F.assinarSetores((l) => { est.setores = l; carregou.s = true; atualizar(); }, falha),
+      N.assinarUGs((l) => { est.ugs = l; carregou.g = true; atualizar(); }, falha),
+      F.assinarAssuntos((l) => { est.assuntos = l; carregou.as = true; atualizar(); }, falha),
+    ];
+    const aoOcultar = () => { if (document.hidden) salvarAgora(); };
+    document.addEventListener('visibilitychange', aoOcultar);
+
+    return () => {
+      fechada = true;
+      document.removeEventListener('visibilitychange', aoOcultar);
+      salvarAgora();
+      paradas.forEach((p) => p());
+    };
+  }
+
+  RG.fluxosProcesso = { renderProcesso };
+})(window.RG = window.RG || {});

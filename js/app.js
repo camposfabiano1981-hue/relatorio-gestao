@@ -366,11 +366,11 @@
     const pagina = partes[0];
     if (pagina === 'fluxos') {
       window.scrollTo(0, 0);
-      limparPagina = (partes[1] ? RG.fluxosTelas.renderProcesso($app, partes[1]) : RG.fluxosTelas.renderCaixas($app)) || null;
+      limparPagina = (partes[1] ? RG.fluxosProcesso.renderProcesso($app, partes[1]) : RG.fluxosCaixas.renderCaixas($app)) || null;
       return;
     }
     const paginas = { '': RG.painel.renderRelatorios, acompanhamento: RG.painel.renderAcompanhamento };
-    if (N.ehMaster()) Object.assign(paginas, { ugs: RG.admin.renderUGs, usuarios: RG.admin.renderUsuarios, logs: RG.historico.renderLogs });
+    if (N.ehMaster()) Object.assign(paginas, { ugs: RG.admin.renderUGs, usuarios: RG.admin.renderUsuarios, setores: RG.fluxosAdmin.renderSetores, assuntos: RG.fluxosAdmin.renderAssuntos, logs: RG.historico.renderLogs });
     const render = paginas[pagina];
     if (!render) { location.hash = '#/'; return; }
     window.scrollTo(0, 0);

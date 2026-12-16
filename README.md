@@ -40,15 +40,19 @@ Funciona de dois modos:
 - **Trabalho simultâneo:** mostra quem mais está com o relatório aberto. Alterações simultâneas em campos diferentes são combinadas, sem perda.
 - **Proteção contra perda de dados:** salvamento automático no servidor, com uma cópia no navegador enquanto não houver conexão.
 
-### Fluxos: tramitação com caixas de entrada e selo por hash (modo online)
+### Fluxos: processos entre pessoas e setores, no estilo do FlowDocs (modo online)
 
-Módulo para processos que passam de um setor a outro. O primeiro modelo é o **relatório mensal de retenções para a EFD-Reinf**: o gerente de GAF elabora a comunicação interna (CI), preenche o resumo por tributo (INSS R-2010 e R-2055, IRRF R-4010 e R-4020, PIS/COFINS/CSLL R-4020), anexa o relatório extraído do SCPI e encaminha ao contador responsável pela UG.
+Módulo para processos que passam de uma pessoa ou setor a outro, com caixas de entrada, anexos e selo por hash em cada trâmite. O primeiro assunto pronto é o **relatório mensal de retenções para a EFD-Reinf**: o gerente de GAF elabora a comunicação interna (CI), preenche o resumo por tributo (INSS R-2010 e R-2055, IRRF R-4010 e R-4020, PIS/COFINS/CSLL R-4020), anexa o relatório extraído do SCPI e o encaminha ao contador. O contador também pode criar outros assuntos (por exemplo, "Solicitação de material") sem programar.
 
-- **Caixas de entrada:** Caixa de Entrada, Itens Enviados, Rascunhos e Arquivados, com marcador de não lido e prazo vencido; o contador também vê todos os processos (Setor Contabilidade) e o acompanhamento por competência, exportável em planilha (CSV). O gerente só vê os processos da sua UG.
-- **Tramitação:** Rascunho → Aguardando conferência → Devolvido ao GAF (com motivo) → Conferido e aceito → Concluído (com o recibo da EFD-Reinf). O gerente pode cancelar o envio enquanto o contador não o abriu.
-- **Selo por hash:** cada ato é assinado com a senha do usuário e recebe um selo SHA-256 que inclui o conteúdo da CI, os hashes dos anexos, o autor, a hora e o selo anterior. O botão **Conferir selos** refaz a cadeia no navegador e aponta qualquer alteração. O selo garante integridade e rastreabilidade, mas **não é assinatura digital ICP-Brasil**. Para ter valor como assinatura eletrônica, o município deve admiti-la por decreto ou portaria (Lei nº 14.063/2020, art. 5º).
+- **Setores e pessoas (menu Setores, só contador):** cada setor (GAF, Contabilidade, Licitação…) tem nome, sigla e membros com cargo. O cadastro serve de diretório: quem encaminha escolhe uma pessoa ou um setor. Quem é membro de um setor vê a caixa do setor e pode agir em nome dele.
+- **Assuntos (menu Assuntos, só contador):** cada assunto define o tipo de conteúdo (retenções da EFD-Reinf ou processo geral com campos próprios), se exige anexo, o prazo inicial e um **roteiro de etapas**. O roteiro é só uma **sugestão**: quem está com o processo encaminha a qualquer pessoa ou setor e pode pular etapas. O botão **Instalar modelo** cria o assunto das retenções.
+- **Caixas:** minha caixa e uma caixa por setor, cada uma com Caixa de Entrada, Itens Enviados, Rascunhos (só a pessoal) e Arquivados; filtros (lidos, não lidos, favoritos, vencidos, pausados), ordenação, marcador de não lido, estrela de favorito e ações em lote. O contador também vê **Todos os processos** e o **Acompanhamento das retenções** por competência, exportável em planilha (CSV).
+- **Ações:** Enviar, Encaminhar (com cópia só para ciência), Responder e Responder todos, Adicionar informação, Pausar e Retomar, Arquivar e finalizar, arquivar só para mim ou no setor, Desarquivar, Cancelar o último trâmite, Adicionar interessado (acompanha e pode acrescentar informação, mas não tramita) e Alterar prazo. O botão **?** explica por que uma ação não aparece. Cada processo recebe um número sequencial por ano (ex.: 1/2026).
+- **Selo por hash:** cada ato é assinado com a senha do usuário e recebe um selo SHA-256 que inclui o conteúdo selado, os hashes dos anexos, o autor, o setor e o cargo em que agiu, os destinatários, a hora e o selo anterior. O botão **Conferir selos** refaz a cadeia no navegador e aponta qualquer alteração. O selo garante integridade e rastreabilidade, mas **não é assinatura digital ICP-Brasil**. Para ter valor como assinatura eletrônica, o município deve admiti-la por decreto ou portaria (Lei nº 14.063/2020, art. 5º).
 - **Anexos** de até 3 MB por arquivo ficam no próprio Firestore (sem custo adicional), com o hash calculado no navegador. É possível conferir se um arquivo do computador é idêntico ao anexado.
-- **PDF do processo:** CI, resumo, anexos com hash e registro de tramitação com os selos.
+- **PDF do processo:** conteúdo, anexos com hash e registro de tramitação com os selos.
+
+**Para começar:** o contador cadastra os setores (Setores), instala o assunto das retenções (Assuntos › Instalar modelo) e define o contador de cada UG (UGs). Depois disso o gerente de GAF abre o processo em Fluxos › Novo processo.
 
 ## Onde ficam os dados
 
@@ -94,10 +98,13 @@ js/painel.js            páginas Relatórios e Acompanhamento
 js/admin.js             cadastro de UGs, usuários e configurações (master)
 js/historico.js         histórico do relatório e log de auditoria
 js/selo.js              selo por hash (SHA-256 encadeado) e preparo dos anexos
-js/fluxos-modelos.js    modelos de processo (retenções da EFD-Reinf): campos, totais e validação
-js/fluxos.js            tramitação: criar, salvar, encaminhar, aceitar, devolver, anexos e conferência dos selos
-js/fluxos-telas.js      caixas de entrada, acompanhamento e página do processo
-js/fluxos-pdf.js        PDF da CI com o registro de tramitação e os selos
+js/fluxos-modelos.js    layouts de conteúdo (retenções da EFD-Reinf e geral), prazos e assunto-padrão
+js/fluxos.js            regras de negócio: ações permitidas, pastas, tramitação, setores, assuntos, anexos e selos
+js/fluxos-ui.js         componentes comuns das telas (menus, seletor de destinatários)
+js/fluxos-caixas.js     caixas pessoal e dos setores, novo processo e acompanhamento
+js/fluxos-processo.js   página do processo: conteúdo, roteiro, ações assinadas, anexos e tramitação
+js/fluxos-admin.js      telas Setores e Assuntos (contador)
+js/fluxos-pdf.js        PDF do processo com o registro de tramitação e os selos
 js/app.js               telas, rotas, ações e fluxo de envio/aprovação
 vendor/                 bibliotecas de terceiros, incluídas para funcionar sem CDN
 docs/                   guia de configuração do modo online
@@ -114,7 +121,7 @@ Em `dev/firebase/`, com Node.js, Java 11 ou superior e o Playwright com o Chromi
 - `npm install` instala as ferramentas (emuladores do Firebase);
 - `npm run test:regras` executa os testes das regras de segurança no emulador;
 - `npm run test:e2e` executa o roteiro completo no navegador: configuração inicial, cadastros, preenchimento, envio, devolução, edição simultânea, restauração, aprovação, painel e log;
-- `npm run test:e2e-fluxos` executa o roteiro do módulo Fluxos: rascunho, envio assinado com senha, caixa do contador, conferência de anexo e selos, devolução, reenvio, aceite, transmissão, PDF, acompanhamento e detecção de adulteração.
+- `npm run test:e2e-fluxos` executa o roteiro do módulo Fluxos (61 verificações): cadastro de setor e assuntos, abertura e preenchimento do processo, anexo, envio assinado com senha, cancelamento e reenvio, acesso negado a outra UG, caixa do setor e novo membro, resposta, correção e reencaminhamento, pausa, interessado, transmissão, arquivamento, conferência de selos, PDF, acompanhamento, processo geral com roteiro e detecção de adulteração.
 
 ## Bibliotecas incluídas
 

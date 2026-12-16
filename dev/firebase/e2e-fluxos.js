@@ -1,12 +1,15 @@
 'use strict';
 /*
- * Teste ponta a ponta do módulo Fluxos (modo online) com os emuladores do Firebase e o Chromium.
+ * Teste ponta a ponta do módulo Fluxos (modo online, no estilo do FlowDocs) com os emuladores do Firebase e o
+ * Chromium.
  * Uso, nesta pasta:  npm run test:e2e-fluxos   (capturas em dev/firebase/saida/ ou na pasta do 1º argumento)
  *
- * Roteiro: o gerente de GAF abre o processo de retenções, preenche a CI e o resumo, anexa o relatório do SCPI e
- * encaminha ao contador; outro GAF não o acessa; o contador devolve; o GAF corrige e reenvia; o contador aceita e
- * registra a transmissão; os selos são conferidos e, depois de um trâmite ser adulterado no banco, a conferência
- * acusa o problema.
+ * Roteiro: o contador cadastra o setor Contabilidade e os assuntos; o gerente de GAF abre o processo de retenções,
+ * preenche a CI, anexa o relatório do SCPI e envia ao setor (escolha livre, diferente da sugestão); cancela e envia
+ * de novo; outro GAF não o acessa; o contador acrescenta um membro ao setor (que passa a ver o processo); o novo
+ * membro responde; o gerente corrige e reencaminha ao contador; pausa e retomada; interessado; informação do
+ * interessado; transmissão e arquivamento; selos, PDF, acompanhamento e adulteração detectada; e um processo geral
+ * com roteiro e campo obrigatório.
  */
 const http = require('http');
 const fs = require('fs');
@@ -25,6 +28,7 @@ const AUTH_REST = 'http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accou
 
 const ANA = { nome: 'Ana Contadora', email: 'ana.contadora@exemplo.gov.br', senha: 'SenhaDaAna2026', perfil: 'master', cargo: 'Contadora' };
 const BRUNO = { nome: 'Bruno Gerente', email: 'bruno.gaf@exemplo.gov.br', senha: 'SenhaDoBruno2026', perfil: 'gerente', cargo: 'Gerente de GAF' };
+const CARLA = { nome: 'Carla Contadora', email: 'carla.contadora@exemplo.gov.br', senha: 'SenhaDaCarla2026', perfil: 'master', cargo: 'Contadora' };
 const DIEGO = { nome: 'Diego Gerente', email: 'diego.gaf@exemplo.gov.br', senha: 'SenhaDoDiego2026', perfil: 'gerente', cargo: 'Gerente de GAF' };
 const COMP = '2026-11';
 
@@ -169,45 +173,143 @@ async function baixar(page, acionar) {
 const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
 const PDF = Buffer.from('%PDF-1.4\n% relatório de retenções de teste (SCPI)\n1 0 obj << /Type /Catalog >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF\n' + 'linha de dados '.repeat(400));
 
-// ---------- Roteiro ----------
+
+// ---------- Auxiliares do roteiro ----------
+
+const ANO = new Date().getFullYear();
+const ID = `${ANO}-1`; // processo de retenções
+const ID2 = `${ANO}-2`; // processo geral
+
+/** Id do documento de uma coleção pelo campo nome (lê pelo administrador dos emuladores). */
+async function idPorNome(colecao, nome) {
+  const r = await rest('GET', `/${colecao}`);
+  const d = (r.documents || []).find((x) => leitura(x.fields.nome) === nome);
+  return d ? d.name.split('/').pop() : null;
+}
+
+/** Abre um menu suspenso da barra do processo e escolhe um item. */
+async function menu(page, rotulo, item) {
+  await page.locator('.barra-processo .menu-susp > button', { hasText: rotulo }).click();
+  const lista = page.locator('.menu-susp-lista:not([hidden])');
+  const exato = lista.getByRole('menuitem', { name: item, exact: true });
+  await ((await exato.count()) === 1 ? exato : lista.locator('button', { hasText: item })).click();
+}
+
+const barra = (page, texto) => page.locator('.barra-processo > button', { hasText: new RegExp('^' + texto + '$') });
+
+/** Troca o destinatário do diálogo de envio/encaminhamento por um setor ou pessoa, digitando no seletor. */
+async function escolherDestino(page, busca, nomeNaLista) {
+  const d = dialogo(page);
+  const sel = d.locator('.sel-destinos').first();
+  for (const x of await sel.locator('.chip-x').all()) await x.click();
+  await sel.locator('.sel-busca').fill(busca);
+  await sel.locator('.sug-item', { hasText: nomeNaLista }).first().click();
+}
+
+const fluxo = (id) => ler('/fluxos/' + id);
+const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id); return f.seq === seq && f; });
 
 (async () => {
   fs.mkdirSync(SAIDA, { recursive: true });
   await new Promise((r) => servidor.listen(PORTA, '127.0.0.1', r));
 
-  // Semente: contador, dois gerentes e duas UGs
-  for (const u of [ANA, BRUNO, DIEGO]) await criarConta(u);
+  // Semente: contadores, gerentes, UGs e os setores dos GAFs (o setor Contabilidade é cadastrado pela tela)
+  for (const u of [ANA, CARLA, BRUNO, DIEGO]) await criarConta(u);
   await gravar('/sistema/publico', { instalado: true, entidade: 'Prefeitura Municipal de Cidade Exemplo' });
   await gravar('/ugs/ugFMS', { nome: 'Fundo Municipal de Saúde', sigla: 'FMS', ativo: true, tipoEntidade: 'fundo', gerentes: [BRUNO.uid], gerentesNomes: [{ uid: BRUNO.uid, nome: BRUNO.nome }], contadorUid: ANA.uid, contadorNome: ANA.nome });
   await gravar('/ugs/ugFME', { nome: 'Fundo Municipal de Educação', sigla: 'FME', ativo: true, tipoEntidade: 'fundo', gerentes: [DIEGO.uid], gerentesNomes: [{ uid: DIEGO.uid, nome: DIEGO.nome }], contadorUid: ANA.uid, contadorNome: ANA.nome });
-  const ID = `retencoes_reinf_ugFMS_${COMP}`;
+  await gravar('/setores/gafsaude', { nome: 'GAF – Saúde', abrev: 'GAF-S', ativo: true, superior: '', membros: [{ uid: BRUNO.uid, nome: BRUNO.nome, cargo: 'Gerente de GAF' }], membrosUids: [BRUNO.uid] });
+  await gravar('/setores/gafeduc', { nome: 'GAF – Educação', abrev: 'GAF-E', ativo: true, superior: '', membros: [{ uid: DIEGO.uid, nome: DIEGO.nome, cargo: 'Gerente de GAF' }], membrosUids: [DIEGO.uid] });
 
   const browser = await chromium.launch();
 
-  console.log('Gerente de GAF: abre o processo, preenche e encaminha');
+  // ===== 1. Contador: setor Contabilidade e assuntos =====
+  console.log('Contador: cadastra o setor e os assuntos');
+  const ana = await novaPagina(browser, 'ana');
+  await entrar(ana, ANA);
+  afirmar((await ana.locator('.topnav a', { hasText: /^(Setores|Assuntos)$/ }).count()) === 2, 'menu do contador traz “Setores” e “Assuntos”');
+  await ana.click('.topnav a:has-text("Setores")');
+  await ana.locator('.notice.warn', { hasText: 'Carla Contadora' }).waitFor();
+  ok('a tela de setores avisa quais usuários ativos ainda não pertencem a nenhum setor');
+  await ana.click('button:has-text("+ Novo setor")');
+  let d = dialogo(ana);
+  await d.locator('input[name=nome]').fill('Contabilidade');
+  await d.locator('input[name=abrev]').fill('CONT');
+  await d.locator('select[aria-label="Pessoa a adicionar"]').selectOption(ANA.uid);
+  await d.locator('button:has-text("Adicionar ao setor")').click();
+  await d.locator('button[type=submit]').click();
+  await d.locator('.dlg-erro', { hasText: 'cargo' }).waitFor();
+  ok('membro de setor sem cargo é recusado');
+  await d.locator('input[aria-label="Cargo de Ana Contadora"]').fill('Contadora');
+  await d.locator('button[type=submit]').click();
+  await toast(ana, 'Setor cadastrado');
+  const CONT = await esperar(() => idPorNome('setores', 'Contabilidade'));
+  afirmar(CONT && (await ler('/setores/' + CONT)).membrosUids.join() === ANA.uid, 'setor Contabilidade cadastrado com a contadora e o cargo');
+  await foto(ana, '01-setores');
+
+  await ana.click('.topnav a:has-text("Assuntos")');
+  await ana.click('button:has-text("Instalar modelo")');
+  await toast(ana, 'Modelo instalado');
+  const reinf = await esperar(async () => { try { return await ler('/assuntos/retencoes-reinf'); } catch (e) { return null; } });
+  afirmar(reinf.layout === 'retencoes_reinf' && reinf.roteiro.length === 1 && reinf.roteiro[0].destino.tipo === 'ug_contador' && reinf.roteiro[0].arquivar === true, 'modelo das retenções instalado com o roteiro padrão (contador da UG, arquivar ao final)');
+  await ana.locator('tr', { hasText: 'Retenções do mês' }).locator('button', { hasText: 'Editar' }).click();
+  d = dialogo(ana);
+  afirmar((await d.locator('.passo-ed').count()) === 1, 'o editor de assunto mostra a etapa do roteiro instalado');
+  await d.locator('button', { hasText: 'Cancelar' }).click();
+
+  // assunto geral, criado pela tela: duas etapas e um campo obrigatório
+  await ana.click('button:has-text("+ Novo assunto")');
+  d = dialogo(ana);
+  await d.locator('input[name=nome]').fill('Solicitação de material');
+  await d.locator('input[name=tipo]').fill('Administrativo');
+  await d.locator('button:has-text("+ Adicionar etapa")').click();
+  await d.locator('button:has-text("+ Adicionar etapa")').click();
+  const passos = d.locator('.passo-ed');
+  await passos.nth(0).locator('input[aria-label^="Descrição"]').fill('Analisar o pedido e atender');
+  await passos.nth(0).locator('select[aria-label="Destino da etapa"]').selectOption('setor');
+  await passos.nth(0).locator('select[aria-label="Setor"]').selectOption(CONT);
+  await passos.nth(0).locator('select[aria-label="Prazo da etapa"]').selectOption('uteis');
+  await passos.nth(0).locator('input.curto').fill('3');
+  await passos.nth(1).locator('input[aria-label^="Descrição"]').fill('Arquivar após o atendimento');
+  await passos.nth(1).locator('input[type=checkbox]').check();
+  await d.locator('button:has-text("+ Adicionar campo")').click();
+  await d.locator('.campo-ed input[aria-label^="Rótulo"]').fill('Quantidade');
+  await d.locator('.campo-ed select[aria-label="Tipo do campo"]').selectOption('numero');
+  await d.locator('.campo-ed input[type=checkbox]').check();
+  await d.locator('button[type=submit]').click();
+  await toast(ana, 'Assunto cadastrado');
+  const GERAL = await esperar(() => idPorNome('assuntos', 'Solicitação de material'));
+  const ag = await ler('/assuntos/' + GERAL);
+  afirmar(ag.layout === 'geral' && ag.roteiro.length === 2 && ag.roteiro[0].destino.id === CONT && ag.roteiro[0].prazo.tipo === 'uteis' && ag.roteiro[1].arquivar === true && ag.campos.length === 1 && ag.campos[0].obrigatorio === true, 'assunto geral criado pela tela, com roteiro de duas etapas e campo obrigatório');
+  await foto(ana, '02-assuntos');
+
+  // ===== 2. Gerente de GAF: abre, preenche e envia =====
+  console.log('Gerente de GAF: abre o processo de retenções e o envia');
   const bruno = await novaPagina(browser, 'bruno');
   await entrar(bruno, BRUNO);
-  afirmar((await bruno.locator('.topnav a', { hasText: 'Fluxos' }).count()) === 1, 'menu “Fluxos” aparece para o gerente');
+  afirmar((await bruno.locator('.topnav a', { hasText: /^(Setores|Assuntos)$/ }).count()) === 0, 'gerente não vê as telas de Setores e Assuntos');
   await bruno.click('.topnav a:has-text("Fluxos")');
   await bruno.locator('.empty-state', { hasText: 'caixa de entrada está vazia' }).waitFor();
-  await foto(bruno, '01-caixa-vazia');
-  ok('caixa de entrada do gerente começa vazia');
+  await foto(bruno, '03-caixa-vazia');
 
   await bruno.click('button:has-text("+ Novo processo")');
-  let d = dialogo(bruno);
+  d = dialogo(bruno);
+  afirmar((await d.locator('select[name=assunto] option').count()) === 2, 'o gerente pode abrir os dois assuntos ativos');
+  await d.locator('select[name=assunto]').selectOption({ label: 'Retenções do mês – EFD-Reinf' });
   afirmar((await d.locator('select[name=ug] option').count()) === 1, 'o gerente só pode abrir processo da sua própria UG');
+  afirmar((await d.locator('select[name=setor]').inputValue()) === 'gafsaude', 'o processo é aberto, por padrão, em nome do setor do gerente');
   await d.locator('input[name=competencia]').fill(COMP);
   await d.locator('button[type=submit]').click();
   await bruno.locator('h1', { hasText: 'Retenções 11/2026 – FMS' }).waitFor();
-  afirmar((await bruno.locator('.selo.fx-rascunho').count()) === 1, 'processo aberto em rascunho');
-  let f = await ler('/fluxos/' + ID);
-  afirmar(f.seq === 0 && f.contadorUid === ANA.uid && /^[0-9a-f]{64}$/.test(f.ultimoHash), 'trâmite 0 selado e contador da UG gravado como destinatário');
+  let f = await fluxo(ID);
+  afirmar(f.numero === 1 && f.ano === ANO && f.status === 'rascunho' && f.seq === 0 && f.etapa === 0 && f.prazo === '2026-12-10' && f.acesso.join() === BRUNO.uid && f.competencia === COMP, 'processo nº 1 aberto como rascunho, com o prazo do GAF (dia 10 do mês seguinte)');
+  afirmar((await bruno.locator('.num-proc-cab', { hasText: `${ID.replace('-', '/')}`.replace(/^(\d+)\/(\d+)$/, '$2/$1') }).count()) === 1, 'o número do processo aparece no cabeçalho (número/ano)');
 
   // tentativa de enviar incompleto
-  await bruno.click('.acoes-fluxo button:has-text("Encaminhar ao contador")');
+  await barra(bruno, 'Enviar').click();
   await dialogo(bruno).locator('li', { hasText: 'número da comunicação interna' }).waitFor();
   afirmar((await dialogo(bruno).locator('li', { hasText: 'Anexe o relatório' }).count()) === 1, 'envio incompleto é recusado listando o que falta');
-  await foto(bruno, '02-pendencias');
+  await foto(bruno, '04-pendencias');
   await dialogo(bruno).locator('button', { hasText: 'Fechar' }).click();
 
   // preenchimento
@@ -223,49 +325,64 @@ const PDF = Buffer.from('%PDF-1.4\n% relatório de retenções de teste (SCPI)\n
   for (let i = 1; i < 5; i++) await linhas.nth(i).locator('select').selectOption('nao');
   await bruno.locator('table.resumo-tab tfoot').getByText('11.000,00').waitFor();
   ok('totais do resumo calculados na tela');
-  if (process.env.DEPURAR) console.log('    checkboxes:', await bruno.locator('label.check input[type=checkbox]').count(), 'label.check:', await bruno.locator('label.check').count(), 'todos:', await bruno.locator('input[type=checkbox]').count());
-  for (const c of await bruno.locator('label.check input[type=checkbox]').all()) await c.check();
-  if (process.env.DEPURAR) console.log('    marcadas logo após check():', await bruno.locator('label.check input:checked').count());
+  for (const c of await bruno.locator('.proc-grid label.check input[type=checkbox]').all()) await c.check();
   await salvo(bruno);
-  if (process.env.DEPURAR) { console.log('    estado:', await bruno.locator('.acoes-fluxo [role=status]').textContent(), '| marcadas:', await bruno.locator('label.check input:checked').count()); await bruno.waitForTimeout(4000); console.log('    depois:', await bruno.locator('.acoes-fluxo [role=status]').textContent(), '| marcadas:', await bruno.locator('label.check input:checked').count(), '| servidor:', JSON.stringify(JSON.parse((await ler('/fluxos/' + ID)).dadosJSON).declaracoes)); }
-  f = await ler('/fluxos/' + ID);
+  f = await fluxo(ID);
   const dados1 = JSON.parse(f.dadosJSON);
-  if (process.env.DEPURAR) console.log('    dados gravados:', JSON.stringify(dados1));
   afirmar(dados1.ci.numero === '045/2026' && dados1.resumo.linhas.inss_mo.retido === 11000 && dados1.declaracoes.totaisConferem === true, 'rascunho salvo automaticamente no servidor');
 
   // anexo (o hash é calculado no navegador)
-  await bruno.locator('section.card', { hasText: 'Anexos' }).locator('input[type=file]').first().setInputFiles({ name: 'retencoes-11-2026.pdf', mimeType: 'application/pdf', buffer: PDF });
+  const cartaoAnexos = bruno.locator('section.card:has(h2:text-is("Anexos"))');
+  await cartaoAnexos.locator('input[type=file]').first().setInputFiles({ name: 'retencoes-11-2026.pdf', mimeType: 'application/pdf', buffer: PDF });
   await bruno.locator('.lista-anexos li', { hasText: 'retencoes-11-2026.pdf' }).waitFor();
   await bruno.locator('.lista-anexos .selo', { hasText: 'Aguardando selo' }).waitFor();
   await bruno.locator('.verificacao .n-ok', { hasText: 'Tudo preenchido' }).waitFor();
   const arqs = await esperar(async () => { const r = await rest('GET', `/fluxos/${ID}/arquivos`); return r.documents && r.documents.length ? r : null; });
   const a1 = Object.fromEntries(Object.entries(arqs.documents[0].fields).map(([k, v]) => [k, leitura(v)]));
   afirmar(a1.sha256 === sha(PDF) && a1.tamanho === PDF.length && a1.tramite === null, 'anexo gravado em partes com o SHA-256 calculado no navegador, ainda sem selo');
-  await foto(bruno, '03-rascunho-pronto');
+  await foto(bruno, '05-rascunho-pronto');
 
-  // envio assinado
-  await bruno.click('.acoes-fluxo button:has-text("Encaminhar ao contador")');
-  d = dialogo(bruno);
-  await d.locator('p', { hasText: ANA.nome }).waitFor();
+  // envio assinado: o roteiro sugere o contador da UG, mas o gerente escolhe o setor
+  const enviar = async () => {
+    await barra(bruno, 'Enviar').click();
+    const dl = dialogo(bruno);
+    await dl.locator('.sug-roteiro', { hasText: 'Ana Contadora' }).waitFor();
+    return dl;
+  };
+  d = await enviar();
+  afirmar((await d.locator('.sel-destinos').first().locator('.chip-dest', { hasText: 'Ana Contadora' }).count()) === 1 && (await d.locator('input[name=prazo]').inputValue()) === '2026-12-15', 'o roteiro sugere o contador da UG e o prazo da EFD-Reinf (dia 15)');
+  await foto(bruno, '06-dialogo-envio');
+  await escolherDestino(bruno, 'Contab', 'Contabilidade');
+  afirmar((await d.locator('.sel-destinos').first().locator('.chip-dest.setor', { hasText: 'Contabilidade' }).count()) === 1, 'a sugestão não obriga: o gerente escolhe livremente o setor de destino');
   await d.locator('textarea[name=texto]').fill('Segue o relatório do SCPI de novembro.');
-  await foto(bruno, '04-dialogo-envio');
   await d.locator('input[name=senha]').fill('senha-errada');
-  await d.locator('button[type=submit]', { hasText: 'Assinar e encaminhar' }).click();
+  await d.locator('button[type=submit]', { hasText: 'Assinar e enviar' }).click();
   await d.locator('.dlg-erro', { hasText: 'Senha incorreta' }).waitFor();
   ok('assinatura com senha errada é recusada e o diálogo permanece aberto');
-  await assinar(bruno, BRUNO.senha, 'Assinar e encaminhar');
-  await toast(bruno, 'Processo encaminhado');
-  await bruno.locator('.selo.fx-enviado').waitFor();
-  f = await ler('/fluxos/' + ID);
-  const t1 = await ler(`/fluxos/${ID}/tramites/t-1`);
-  afirmar(f.status === 'enviado' && f.seq === 1 && f.emCaixaDe[0] === ANA.uid && f.naoLidoPor[0] === ANA.uid && f.ultimoHash === t1.hash, 'processo enviado à caixa do contador da UG com o selo do trâmite 1');
-  afirmar(t1.hashAnterior === (await ler(`/fluxos/${ID}/tramites/t-0`)).hash && t1.confirmacao === 'senha' && t1.dadosHash === sha(t1.dadosJSON), 'selo encadeado ao anterior, CI selada e senha confirmada');
-  const a1b = Object.values((await rest('GET', `/fluxos/${ID}/arquivos`)).documents)[0].fields;
-  afirmar(leitura(a1b.tramite) === 1, 'anexo selado pelo trâmite 1');
-  await bruno.locator('.doc-ci').waitFor();
-  afirmar((await bruno.locator('.acoes-fluxo button:has-text("Cancelar envio")').count()) === 1, 'enquanto o contador não abre, o gerente pode cancelar o envio');
-  await foto(bruno, '05-enviado');
+  await assinar(bruno, BRUNO.senha, 'Assinar e enviar');
+  await toast(bruno, 'Processo enviado');
+  f = await aguardarSeq(ID, 1);
+  let t1 = await ler(`/fluxos/${ID}/tramites/t-1`);
+  afirmar(f.status === 'tramitando' && f.etapa === 1 && f.emCaixaDe.join() === ANA.uid && f.comSetores.join() === CONT && f.comUids.length === 0 && f.prazo === '2026-12-15' && f.naoLidoPor.join() === ANA.uid && f.acesso.includes(ANA.uid) && f.participouSetores.join() === 'gafsaude', 'processo enviado à caixa do setor Contabilidade (pessoas expandidas, não lido, prazo e etapa)');
+  afirmar(t1.tipo === 'envio' && t1.deSetor === 'gafsaude' && t1.cargo === 'Gerente de GAF' && t1.para[0].tipo === 'setor' && t1.para[0].id === CONT && t1.dadosHash === sha(t1.dadosJSON) && t1.hashAnterior === (await ler(`/fluxos/${ID}/tramites/t-0`)).hash && f.ultimoHash === t1.hash, 'trâmite 1 selado: remetente, cargo, setor, destino, hash da CI e ligação ao selo anterior');
+  afirmar(leitura(Object.values((await rest('GET', `/fluxos/${ID}/arquivos`)).documents)[0].fields.tramite) === 1, 'anexo selado pelo trâmite 1');
 
+  // cancelar o envio e enviar de novo
+  await menu(bruno, 'Mais', 'Cancelar o último trâmite');
+  await bruno.locator('dialog[open] p', { hasText: 'volta a ser rascunho' }).waitFor();
+  await assinar(bruno, BRUNO.senha, 'Assinar e cancelar');
+  await toast(bruno, 'Trâmite cancelado');
+  f = await aguardarSeq(ID, 2);
+  afirmar(f.status === 'rascunho' && f.acesso.join() === BRUNO.uid && f.etapa === 0 && f.prazo === '2026-12-10' && f.emCaixaDe.join() === BRUNO.uid, 'cancelar o envio volta o processo a rascunho, tira o acesso do destinatário e restaura etapa e prazo');
+  await bruno.locator('.notice.warn', { hasText: 'voltou a ser rascunho' }).waitFor();
+  d = await enviar();
+  await escolherDestino(bruno, 'Contab', 'Contabilidade');
+  await assinar(bruno, BRUNO.senha, 'Assinar e enviar');
+  await toast(bruno, 'Processo enviado');
+  f = await aguardarSeq(ID, 3);
+  afirmar(f.status === 'tramitando' && f.comSetores.join() === CONT && f.emCaixaDe.join() === ANA.uid, 'novo envio depois do cancelamento (trâmite 3)');
+
+  // ===== 3. Outro gerente: sem acesso =====
   console.log('Outro gerente: sem acesso');
   const diego = await novaPagina(browser, 'diego');
   await entrar(diego, DIEGO);
@@ -274,118 +391,243 @@ const PDF = Buffer.from('%PDF-1.4\n% relatório de retenções de teste (SCPI)\n
   ok('gerente de outra UG não abre o processo');
   await diego.goto(BASE + '#/fluxos');
   await diego.locator('.empty-state').waitFor();
-  await diego.close();
 
-  console.log('Contador: caixa de entrada, conferência, devolução');
-  const ana = await novaPagina(browser, 'ana');
-  await entrar(ana, ANA);
-  await ana.click('.topnav a:has-text("Fluxos")');
-  const linha = ana.locator('tr.linha-fluxo.nao-lido', { hasText: 'FMS' });
-  await linha.waitFor();
-  afirmar((await ana.locator('.pasta.ativa .badge').textContent()).trim() === '1', 'processo chega à caixa de entrada do contador como não lido (badge 1)');
-  await foto(ana, '06-caixa-contador');
-  await linha.locator('a').click();
-  await ana.locator('.doc-ci').waitFor();
-  await ana.locator('.cab-selos .selo-hash').waitFor();
-  f = await ler('/fluxos/' + ID);
-  afirmar(!f.naoLidoPor.includes(ANA.uid), 'abrir o processo o marca como lido');
-  afirmar((await ana.locator('.acoes-fluxo button:has-text("Conferir e aceitar")').count()) === 1 && (await ana.locator('.acoes-fluxo button:has-text("Encaminhar")').count()) === 0, 'contador vê as ações de conferência, e não as do GAF');
-  await foto(ana, '07-processo-contador');
+  // ===== 4. Contador: caixa do setor e novo membro =====
+  console.log('Contador: caixa do setor e sincronia de membros');
+  await ana.goto(BASE + '#/fluxos');
+  await ana.locator('.caixa-aba', { hasText: 'CONT' }).waitFor();
+  await ana.locator('.pasta.ativa', { hasText: 'Caixa de Entrada' }).waitFor();
+  await ana.locator('.empty-state', { hasText: 'caixa de entrada está vazia' }).waitFor();
+  ok('o que chegou pelo setor não aparece na caixa pessoal');
+  await ana.locator('.caixa-aba', { hasText: 'CONT' }).click();
+  await ana.locator('tr.linha-fluxo.nao-lido', { hasText: 'FMS' }).waitFor();
+  afirmar((await ana.locator('.caixa-aba.ativa .badge').textContent()).trim() === '1', 'o processo chega à caixa do setor como não lido (badge 1)');
+  await foto(ana, '07-caixa-do-setor');
+
+  // a contadora inclui a Carla no setor: ela passa a ter o processo que está na caixa
+  await ana.click('.topnav a:has-text("Setores")');
+  await ana.locator('tr', { hasText: 'Contabilidade' }).locator('button', { hasText: 'Editar' }).click();
+  d = dialogo(ana);
+  await d.locator('select[aria-label="Pessoa a adicionar"]').selectOption(CARLA.uid);
+  await d.locator('button:has-text("Adicionar ao setor")').click();
+  await d.locator('input[aria-label="Cargo de Carla Contadora"]').fill('Contadora');
+  await d.locator('button[type=submit]').click();
+  await toast(ana, '1 processo(s) em tramitação');
+  f = await esperar(async () => { const x = await fluxo(ID); return x.emCaixaDe.includes(CARLA.uid) && x; });
+  afirmar(f.acesso.includes(CARLA.uid) && f.naoLidoPor.includes(CARLA.uid) && f.emCaixaDe.length === 2, 'novo membro do setor passa a ter o processo (acesso, caixa e aviso de não lido)');
+
+  const carla = await novaPagina(browser, 'carla');
+  await entrar(carla, CARLA);
+  await carla.click('.topnav a:has-text("Fluxos")');
+  await carla.locator('.caixa-aba', { hasText: 'CONT' }).click();
+  const linhaCarla = carla.locator('tr.linha-fluxo.nao-lido', { hasText: 'FMS' });
+  await linhaCarla.waitFor();
+  await linhaCarla.locator('a').click();
+  await carla.locator('.doc-ci').waitFor();
+  afirmar(!(await fluxo(ID)).naoLidoPor.includes(CARLA.uid) || !!(await esperar(async () => !(await fluxo(ID)).naoLidoPor.includes(CARLA.uid))), 'abrir o processo o marca como lido só para quem abriu');
+  afirmar((await fluxo(ID)).naoLidoPor.includes(ANA.uid), 'o aviso de não lido de outro membro do setor continua');
+  afirmar((await carla.locator('.barra-processo > button:text-is("Encaminhar")').count()) === 1 && (await barra(carla, 'Enviar').count()) === 0, 'o membro do setor vê as ações de quem está com o processo, e não o “Enviar” do autor');
+  await foto(carla, '08-processo-membro-do-setor');
 
   // conferir anexo: baixa e compara o hash
-  const baixado = await baixar(ana, () => ana.locator('.lista-anexos button', { hasText: 'Baixar' }).first().click());
+  const baixado = await baixar(carla, () => carla.locator('.lista-anexos button', { hasText: 'Baixar' }).first().click());
   afirmar(baixado.nome === 'retencoes-11-2026.pdf' && sha(baixado.bytes) === sha(PDF), 'anexo baixado do servidor é idêntico ao enviado (hash confere)');
+  const cartaoC = carla.locator('section.card:has(h2:text-is("Anexos"))');
+  await cartaoC.locator('input[type=file]').nth(1).setInputFiles({ name: 'adulterado.pdf', mimeType: 'application/pdf', buffer: Buffer.concat([PDF, Buffer.from('x')]) });
+  await dialogo(carla).locator('.notice.warn', { hasText: 'NÃO corresponde' }).waitFor();
+  await dialogo(carla).locator('button', { hasText: 'Fechar' }).click();
+  ok('conferência de arquivo do computador acusa o arquivo alterado');
 
-  // conferir um arquivo do computador
-  await ana.locator('section.card', { hasText: 'Anexos' }).locator('input[type=file]').nth(1).setInputFiles({ name: 'outro.pdf', mimeType: 'application/pdf', buffer: PDF });
-  await dialogo(ana).locator('.notice.info', { hasText: 'idêntico ao anexo' }).waitFor();
-  await dialogo(ana).locator('button', { hasText: 'Fechar' }).click();
-  await ana.locator('section.card', { hasText: 'Anexos' }).locator('input[type=file]').nth(1).setInputFiles({ name: 'adulterado.pdf', mimeType: 'application/pdf', buffer: Buffer.concat([PDF, Buffer.from('x')]) });
-  await dialogo(ana).locator('.notice.warn', { hasText: 'NÃO corresponde' }).waitFor();
-  await dialogo(ana).locator('button', { hasText: 'Fechar' }).click();
-  ok('conferência de arquivo do computador reconhece o idêntico e acusa o alterado');
-
-  await ana.click('.acoes-fluxo button:has-text("Conferir selos")');
-  await dialogo(ana).locator('.notice.info', { hasText: 'Cadeia íntegra: 2 trâmite' }).waitFor();
-  await foto(ana, '08-conferencia-selos');
-  await dialogo(ana).locator('button', { hasText: 'Fechar' }).click();
-  ok('conferência de selos recalcula a cadeia e a considera íntegra');
-
-  // devolução com motivo
-  await ana.click('.acoes-fluxo button:has-text("Devolver ao GAF")');
-  d = dialogo(ana);
+  // responder ao remetente
+  await menu(carla, 'Responder', 'Responder');
+  d = dialogo(carla);
+  afirmar((await d.locator('.sel-destinos').first().locator('.chip-dest', { hasText: 'Bruno Gerente' }).count()) === 1, 'responder já escolhe o remetente como destinatário');
   await d.locator('textarea[name=texto]').fill('Informar na observação a nota fiscal 123, de obra.');
-  await assinar(ana, ANA.senha, 'Assinar e devolver');
-  await toast(ana, 'Processo devolvido');
-  await ana.locator('.selo.fx-devolvido').waitFor();
-  ok('contador devolve ao GAF com o motivo');
+  await assinar(carla, CARLA.senha, 'Assinar e responder');
+  await toast(carla, 'Resposta registrada');
+  f = await aguardarSeq(ID, 4);
+  const t4 = await ler(`/fluxos/${ID}/tramites/t-4`);
+  afirmar(f.emCaixaDe.join() === BRUNO.uid && f.comUids.join() === BRUNO.uid && f.comSetores.length === 0 && f.etapa === 0 && f.naoLidoPor.join() === BRUNO.uid && t4.tipo === 'resposta' && t4.deSetor === CONT && t4.cargo === 'Contadora' && f.participouSetores.includes(CONT), 'resposta devolve o processo à caixa do remetente, em nome do setor e com o cargo');
+  await foto(carla, '09-respondido');
 
-  console.log('Gerente: corrige e reenvia');
-  await bruno.locator('.selo.fx-devolvido').waitFor();
-  await bruno.locator('.notice.warn', { hasText: 'nota fiscal 123' }).waitFor();
+  // ===== 5. Gerente: corrige e reencaminha =====
+  console.log('Gerente: corrige e reencaminha');
+  await bruno.locator('.notice', { hasText: 'Aguarde' }).count();
+  await bruno.locator('.proc-grid label.field', { hasText: 'Observações' }).locator('textarea').waitFor();
   await bruno.locator('.proc-grid label.field', { hasText: 'Observações' }).locator('textarea').fill('Nota fiscal 123 (obra) incluída no total.');
   await salvo(bruno);
-  await foto(bruno, '09-devolvido');
-  await bruno.click('.acoes-fluxo button:has-text("Corrigir e reencaminhar")');
+  await foto(bruno, '10-gerente-corrige');
+  await barra(bruno, 'Encaminhar').click();
+  d = dialogo(bruno);
+  await d.locator('.sug-roteiro', { hasText: 'Ana Contadora' }).waitFor();
+  await d.locator('textarea[name=texto]').fill('Corrigido: nota fiscal 123 incluída.');
   await assinar(bruno, BRUNO.senha, 'Assinar e encaminhar');
   await toast(bruno, 'Processo encaminhado');
-  await bruno.locator('.selo.fx-enviado').waitFor();
-  f = await ler('/fluxos/' + ID);
-  afirmar(f.seq === 3 && f.status === 'enviado', 'reenvio gera o trâmite 3 (depois da devolução, trâmite 2)');
-  const t3 = await ler(`/fluxos/${ID}/tramites/t-3`);
-  afirmar(JSON.parse(t3.dadosJSON).resumo.obs.includes('Nota fiscal 123'), 'a CI corrigida é a que fica selada no novo envio');
+  f = await aguardarSeq(ID, 5);
+  const t5 = await ler(`/fluxos/${ID}/tramites/t-5`);
+  afirmar(f.emCaixaDe.join() === ANA.uid && f.comUids.join() === ANA.uid && f.etapa === 1 && t5.tipo === 'encaminhamento' && JSON.parse(t5.dadosJSON).resumo.obs.includes('Nota fiscal 123') && t5.dadosHash === sha(t5.dadosJSON), 'o encaminhamento do autor sela a CI corrigida (trâmite 5)');
+  await bruno.locator('.barra-processo .ajuda-acoes').click();
+  await dialogo(bruno).locator('td', { hasText: 'Só quem está com o processo' }).first().waitFor();
+  ok('“Por que não vejo uma ação?” explica por que o gerente já não pode encaminhar');
+  await foto(bruno, '11-por-que-nao-vejo');
+  await dialogo(bruno).locator('button', { hasText: 'Fechar' }).click();
 
-  console.log('Contador: aceite e transmissão');
-  await ana.locator('.selo.fx-enviado').waitFor();
-  await ana.click('.acoes-fluxo button:has-text("Conferir e aceitar")');
-  await assinar(ana, ANA.senha, 'Assinar e aceitar');
-  await toast(ana, 'Conferência registrada');
-  await ana.locator('.selo.fx-aceito').waitFor();
-  await ana.click('.acoes-fluxo button:has-text("Registrar transmissão")');
+  // ===== 6. Contador: pausa, interessado, transmissão e arquivamento =====
+  console.log('Contador: pausa, interessado, transmissão e arquivamento');
+  await ana.goto(BASE + '#/fluxos');
+  await ana.locator('.pasta.ativa', { hasText: 'Caixa de Entrada' }).waitFor();
+  const linhaAna = ana.locator('tr.linha-fluxo.nao-lido', { hasText: 'FMS' });
+  await linhaAna.waitFor();
+  afirmar((await ana.locator('.caixa-aba.ativa .badge').textContent()).trim() === '1', 'o processo reencaminhado chega à caixa pessoal da contadora (badge 1)');
+  await foto(ana, '12-caixa-pessoal');
+  await linhaAna.locator('a').click();
+  await ana.locator('.doc-ci').waitFor();
+
+  await barra(ana, 'Pausar').click();
+  await dialogo(ana).locator('textarea[name=texto]').fill('Aguardando a nota fiscal 124.');
+  await assinar(ana, ANA.senha, 'Assinar e pausar');
+  await toast(ana, 'Processo pausado');
+  await ana.locator('.selo.fx-pausado').waitFor();
+  await bruno.locator('.notice.warn', { hasText: 'Processo pausado' }).waitFor();
+  ok('o processo pausado aparece para todos e nada tramita enquanto isso');
+  afirmar((await barra(ana, 'Encaminhar').count()) === 0 && (await barra(ana, 'Retomar').count()) === 1, 'com o processo pausado só resta retomá-lo');
+  await barra(ana, 'Retomar').click();
+  await assinar(ana, ANA.senha, 'Assinar e retomar');
+  await toast(ana, 'Processo retomado');
+  await ana.locator('.selo.fx-tramitando').waitFor();
+
+  await menu(ana, 'Mais', 'Adicionar interessado');
+  d = dialogo(ana);
+  await d.locator('.sel-busca').fill('Diego');
+  await d.locator('.sug-item', { hasText: 'Diego Gerente' }).first().click();
+  await d.locator('textarea[name=texto]').fill('Para ciência da educação.');
+  await assinar(ana, ANA.senha, 'Assinar e adicionar');
+  await toast(ana, 'Interessado adicionado');
+  f = await esperar(async () => { const x = await fluxo(ID); return x.interessados.includes(DIEGO.uid) && x; });
+  afirmar(f.acesso.includes(DIEGO.uid) && f.naoLidoPor.includes(DIEGO.uid), 'interessado ganha acesso e o aviso de novo');
+
+  await diego.goto(BASE + '#/fluxos');
+  const linhaDiego = diego.locator('tr.linha-fluxo.nao-lido', { hasText: 'FMS' });
+  await linhaDiego.waitFor();
+  await linhaDiego.locator('a').click();
+  await diego.locator('.doc-ci').waitFor();
+  afirmar((await barra(diego, 'Encaminhar').count()) === 0 && (await barra(diego, 'Adicionar informação').count()) === 1, 'o interessado vê o processo, não tramita, mas pode acrescentar informação');
+  await barra(diego, 'Adicionar informação').click();
+  await dialogo(diego).locator('textarea[name=texto]').fill('Ciente. Sem observações da Educação.');
+  await assinar(diego, DIEGO.senha, 'Assinar e registrar');
+  await toast(diego, 'Informação registrada');
+  await ana.locator('.tramite-texto', { hasText: 'Ciente. Sem observações' }).waitFor();
+
+  await menu(ana, 'Mais', 'Registrar transmissão da EFD-Reinf');
   d = dialogo(ana);
   await d.locator('input[name=recibo]').fill('1.2.202611.0000123456');
   await d.locator('input[name="ev-R-2010"]').check();
   await d.locator('input[name="ev-R-2099"]').check();
-  await foto(ana, '10-dialogo-transmissao');
-  await assinar(ana, ANA.senha, 'Assinar e concluir');
+  await d.locator('input[name=comprovante]').setInputFiles({ name: 'recibo.pdf', mimeType: 'application/pdf', buffer: PDF });
+  await foto(ana, '13-dialogo-transmissao');
+  await assinar(ana, ANA.senha, 'Assinar e registrar');
   await toast(ana, 'Transmissão registrada');
-  await ana.locator('.selo.fx-transmitido').waitFor();
-  await ana.locator('.notice.info', { hasText: '1.2.202611.0000123456' }).waitFor();
-  f = await ler('/fluxos/' + ID);
-  afirmar(f.status === 'transmitido' && f.seq === 5 && f.transmissao.eventos.join() === 'R-2010,R-2099' && f.emCaixaDe.length === 0, 'transmissão registrada: processo concluído no trâmite 5');
-  await foto(ana, '11-concluido');
+  await ana.locator('.tramite .help', { hasText: 'Recibo 1.2.202611.0000123456' }).waitFor();
+  f = await aguardarSeq(ID, 10);
+  const t9 = await ler(`/fluxos/${ID}/tramites/t-10`);
+  if (process.env.DEPURAR) console.log(JSON.stringify(t9));
+  afirmar(t9.tipo === 'informacao' && JSON.parse(t9.extraJSON).transmissao.eventos.join() === 'R-2010,R-2099' && t9.anexos.length === 1, 'transmissão registrada como trâmite assinado, com o comprovante anexo');
 
-  await ana.click('.acoes-fluxo button:has-text("Conferir selos")');
-  await dialogo(ana).locator('.notice.info', { hasText: 'Cadeia íntegra: 6 trâmite' }).waitFor();
+  await menu(ana, 'Arquivar', 'Arquivar e finalizar');
+  d = dialogo(ana);
+  afirmar((await d.locator('.notice.warn', { hasText: 'Nenhuma transmissão' }).count()) === 0, 'depois de registrada a transmissão, o arquivamento não traz o aviso');
+  await d.locator('textarea[name=texto]').fill('Concluído: EFD-Reinf transmitida.');
+  await assinar(ana, ANA.senha, 'Assinar e arquivar');
+  await toast(ana, 'Processo arquivado');
+  await ana.locator('.selo.fx-arquivado').waitFor();
+  await ana.locator('.notice.info', { hasText: 'Arquivado por Ana Contadora' }).waitFor();
+  f = await aguardarSeq(ID, 11);
+  afirmar(f.status === 'arquivado' && f.arquivamento.motivo.startsWith('Concluído') && f.arquivamento.uid === ANA.uid, 'processo arquivado e finalizado com o motivo');
+  await foto(ana, '14-arquivado');
+  afirmar((await barra(ana, 'Desarquivar').count()) === 1 && (await barra(ana, 'Encaminhar').count()) === 0, 'arquivado não tramita: só pode ser desarquivado');
+
+  // selos e PDF
+  await menu(ana, 'Mais', 'Conferir selos');
+  await dialogo(ana).locator('.notice.info', { hasText: 'Cadeia íntegra: 12 trâmite' }).waitFor();
+  await foto(ana, '15-conferencia-selos');
   await dialogo(ana).locator('button', { hasText: 'Fechar' }).click();
-  ok('cadeia com seis trâmites íntegra');
-
-  const pdf = await baixar(ana, () => ana.locator('.acoes-fluxo button', { hasText: 'Baixar PDF' }).click());
-  afirmar(pdf.bytes.slice(0, 5).toString() === '%PDF-' && pdf.bytes.length > 5000, 'PDF da CI com o registro de tramitação e os selos é gerado');
+  ok('cadeia com doze trâmites (abertura, envios, cancelamento, resposta e demais) íntegra');
+  const pdf = await baixar(ana, async () => { await ana.locator('.barra-processo .menu-susp > button', { hasText: 'Mais' }).click(); await ana.locator('.menu-susp-lista:not([hidden]) button', { hasText: 'Baixar PDF' }).click(); });
+  afirmar(pdf.bytes.slice(0, 5).toString() === '%PDF-' && pdf.bytes.length > 5000, 'PDF do processo (CI, anexos e registro de tramitação com os selos) é gerado');
   fs.writeFileSync(path.join(SAIDA, 'fluxos-processo.pdf'), pdf.bytes);
 
-  // acompanhamento
+  // acompanhamento por competência e filtros
   await ana.goto(BASE + '#/fluxos');
-  await ana.locator('.pasta', { hasText: 'Acompanhamento' }).click();
+  await ana.locator('.caixa-aba', { hasText: 'Acompanhamento' }).click();
   await ana.locator('input[type=month]').fill(COMP);
-  await ana.locator('.tab-painel tr', { hasText: 'FMS' }).locator('.selo.fx-transmitido').waitFor();
+  await ana.locator('.tab-painel tr', { hasText: 'FMS' }).locator('.selo.fx-arquivado').waitFor();
   afirmar((await ana.locator('.tab-painel tr', { hasText: 'FME' }).locator('.selo', { hasText: 'Não aberto' }).count()) === 1, 'acompanhamento por competência mostra o FMS concluído e o FME ainda não aberto');
-  await foto(ana, '12-acompanhamento');
-
-  // arquivar para mim
-  await ana.locator('.pasta', { hasText: 'Setor Contabilidade' }).click();
+  await foto(ana, '16-acompanhamento');
+  await ana.locator('.caixa-aba', { hasText: 'Todos os processos' }).click();
   await ana.locator('tr.linha-fluxo', { hasText: 'FMS' }).waitFor();
-  ok('contador vê todos os processos na caixa do setor');
+  ok('o contador vê todos os processos em “Todos os processos”');
+  await ana.locator('.caixa-aba', { hasText: 'Minha caixa' }).click();
+  await ana.locator('.pasta', { hasText: 'Arquivados' }).click();
+  const linhaArq = ana.locator('tr.linha-fluxo', { hasText: 'FMS' });
+  await linhaArq.waitFor();
+  await linhaArq.locator('.fav').click();
+  await esperar(async () => (await fluxo(ID)).favoritoPor.includes(ANA.uid));
+  await ana.locator('select[aria-label=Filtro]').selectOption('favoritos');
+  await ana.locator('tr.linha-fluxo .fav.ligado').waitFor();
+  await ana.locator('select[aria-label=Filtro]').selectOption('lidos');
+  await ana.locator('tr.linha-fluxo', { hasText: 'FMS' }).waitFor();
+  await ana.locator('tr.linha-fluxo td.col-sel input').check();
+  await ana.locator('.lote button', { hasText: 'Marcar como não lido' }).click();
+  await esperar(async () => (await fluxo(ID)).naoLidoPor.includes(ANA.uid));
+  ok('favoritos, filtros e marcar como não lido em lote funcionam');
 
-  // adulteração no banco: a conferência de selos acusa
+  // ===== 7. Processo geral com roteiro e campo obrigatório =====
+  console.log('Processo geral');
+  await bruno.goto(BASE + '#/fluxos');
+  await bruno.click('button:has-text("+ Novo processo")');
+  d = dialogo(bruno);
+  await d.locator('select[name=assunto]').selectOption({ label: 'Solicitação de material' });
+  await d.locator('input[name=titulo]').fill('Material de expediente – 1º trimestre');
+  await d.locator('button[type=submit]').click();
+  await bruno.locator('h1', { hasText: 'Material de expediente' }).waitFor();
+  f = await fluxo(ID2);
+  afirmar(f.numero === 2 && f.layout === 'geral' && f.competencia === '' && f.ugId === '', 'segundo processo do ano recebe o número 2 (contador do ano)');
+  await barra(bruno, 'Enviar').click();
+  await dialogo(bruno).locator('li', { hasText: 'Quantidade' }).waitFor();
+  ok('campo obrigatório do assunto impede o envio');
+  await dialogo(bruno).locator('button', { hasText: 'Fechar' }).click();
+  await bruno.locator('.proc-grid label.field', { hasText: 'Descrição' }).locator('textarea').fill('Solicito 20 resmas de papel A4 e 10 canetas.');
+  await bruno.locator('.proc-grid label.field', { hasText: 'Quantidade' }).locator('input').fill('30');
+  await salvo(bruno);
+  await barra(bruno, 'Enviar').click();
+  d = dialogo(bruno);
+  await d.locator('.sug-roteiro', { hasText: 'Analisar o pedido' }).waitFor();
+  afirmar((await d.locator('.sel-destinos').first().locator('.chip-dest.setor', { hasText: 'Contabilidade' }).count()) === 1 && !!(await d.locator('input[name=prazo]').inputValue()), 'o roteiro do assunto sugere o setor e calcula o prazo em dias úteis');
+  await assinar(bruno, BRUNO.senha, 'Assinar e enviar');
+  await toast(bruno, 'Processo enviado');
+  f = await aguardarSeq(ID2, 1);
+  afirmar(f.comSetores.join() === CONT && f.emCaixaDe.length === 2 && f.etapa === 1, 'o processo geral chega à caixa do setor, agora com dois membros');
+  await bruno.locator('.roteiro .passo.atual', { hasText: 'Analisar o pedido' }).waitFor();
+  ok('o painel do roteiro destaca a etapa atual');
+
+  await carla.goto(BASE + '#/fluxos');
+  await carla.locator('.caixa-aba', { hasText: 'CONT' }).click();
+  const linhaMat = carla.locator('tr.linha-fluxo', { hasText: 'Material de expediente' });
+  await linhaMat.waitFor();
+  await linhaMat.locator('button', { hasText: 'Arquivar no setor' }).click();
+  await esperar(async () => (await fluxo(ID2)).arquivadoSetores.includes(CONT));
+  await carla.locator('tr.linha-fluxo', { hasText: 'Material de expediente' }).waitFor({ state: 'detached' });
+  ok('arquivar no setor tira o processo da caixa de entrada do setor');
+
+  // ===== 8. Adulteração no banco =====
   await ana.goto(BASE + '#/fluxos/' + ID);
-  await ana.locator('.selo.fx-transmitido').waitFor();
+  await ana.locator('.selo.fx-arquivado').waitFor();
   await rest('PATCH', `/fluxos/${ID}/tramites/t-1?updateMask.fieldPaths=texto`, campos({ texto: 'texto adulterado direto no banco' }));
   await ana.locator('.tramite-texto', { hasText: 'texto adulterado' }).waitFor();
-  await ana.click('.acoes-fluxo button:has-text("Conferir selos")');
+  await menu(ana, 'Mais', 'Conferir selos');
   await dialogo(ana).locator('.notice.warn', { hasText: 'ATENÇÃO' }).waitFor();
   afirmar((await dialogo(ana).locator('.n-erro', { hasText: 'foi alterado' }).count()) === 1, 'trâmite adulterado direto no banco é apontado na conferência dos selos');
-  await foto(ana, '13-adulteracao-detectada');
+  await foto(ana, '17-adulteracao-detectada');
   await dialogo(ana).locator('button', { hasText: 'Fechar' }).click();
 
   const inesperados = toastsErro.filter((t) => !/Senha incorreta/.test(t));

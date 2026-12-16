@@ -1,0 +1,342 @@
+/*
+ * Telas do módulo Fluxos (modo online): caixas de entrada (pessoal e de cada setor), abertura de processo e
+ * acompanhamento das retenções por competência. Dados e regras em js/fluxos.js; a página do processo fica em
+ * js/fluxos-processo.js.
+ */
+(function (RG) {
+  'use strict';
+  const h = RG.h;
+  const U = RG.util;
+  const N = RG.nuvem;
+  const F = RG.fluxos;
+  const M = RG.fluxosModelos;
+  const UI = RG.ui;
+  const X = RG.fluxosUI;
+  const { por, cat } = X;
+
+  const PASTAS = { entrada: 'Caixa de Entrada', enviados: 'Itens Enviados', rascunhos: 'Rascunhos', arquivados: 'Arquivados' };
+  const FILTROS = [['todos', 'Todos'], ['lidos', 'Lidos'], ['nao_lidos', 'Não lidos'], ['favoritos', 'Favoritos'], ['vencidos', 'Vencidos'], ['pausados', 'Pausados'], ['nao_arquivados', 'Não arquivados']];
+  const ORDENS = [['data', 'Data'], ['titulo', 'Título'], ['assunto', 'Assunto'], ['numero', 'Número/Ano'], ['prazo', 'Prazo']];
+
+  function competenciaAnterior() {
+    const d = new Date();
+    d.setMonth(d.getMonth() - 1);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+  }
+
+  /** Assuntos que o usuário pode abrir: ativos e, se o assunto restringe, de um setor a que ele pertence. */
+  function assuntosAbriveis(assuntos, setores, uid) {
+    const meus = F.setoresDoUsuario(setores, uid).map((s) => s.id);
+    return (assuntos || []).filter((a) => a.ativo !== false && (!(a.aberturaSetores || []).length || a.aberturaSetores.some((s) => meus.includes(s))));
+  }
+
+  // ---------- Novo processo ----------
+
+  async function dialogoNovo(est, pre) {
+    pre = pre || {};
+    if (!est.assuntos || !est.ugs || !est.setores) { RG.toast('Aguarde o carregamento.', 'erro'); return; }
+    const u = N.usuario();
+    const assuntos = assuntosAbriveis(est.assuntos, est.setores, u.uid);
+    if (!assuntos.length) {
+      RG.toast(N.ehMaster() ? 'Nenhum assunto cadastrado. Cadastre em “Assuntos” (ou instale o modelo das retenções da EFD-Reinf).' : 'Nenhum assunto disponível para você abrir. Fale com o contador.', 'erro');
+      return;
+    }
+    const ugs = est.ugs.filter((g) => g.ativo !== false);
+    const meusSetores = F.setoresDoUsuario(est.setores, u.uid);
+    const selAssunto = h('select', { name: 'assunto', required: true }, assuntos.map((a) => h('option', { value: a.id, selected: a.id === pre.assuntoId || null }, a.nome)));
+    const descricao = h('p', { class: 'help' });
+    const titulo = h('input', { name: 'titulo', maxlength: 200, placeholder: 'Ex.: Solicitação de material de expediente' });
+    const selUG = h('select', { name: 'ug' }, ugs.map((g) => h('option', { value: g.id, selected: g.id === pre.ugId || null }, g.sigla ? `${g.sigla} – ${g.nome}` : g.nome)));
+    const mes = h('input', { type: 'month', name: 'competencia', value: pre.competencia || competenciaAnterior() });
+    const selSetor = h('select', { name: 'setor' }, h('option', { value: '' }, '(minha caixa pessoal)'), meusSetores.map((s) => h('option', { value: s.id }, s.nome)));
+    if (meusSetores.length) selSetor.value = meusSetores[0].id;
+    const aviso = h('div', { class: 'notice warn', hidden: true });
+    const $geral = h('label', { class: 'field full' }, h('span', { class: 'lbl' }, 'Título do processo'), titulo);
+    const $reinf = h('div', {},
+      h('label', { class: 'field full' }, h('span', { class: 'lbl' }, 'Unidade gestora (CNPJ que transmite a EFD-Reinf)'), selUG),
+      h('label', { class: 'field full' }, h('span', { class: 'lbl' }, 'Competência (mês das retenções)'), mes));
+
+    const atual = () => assuntos.find((a) => a.id === selAssunto.value);
+    function mudou() {
+      const a = atual();
+      const reinf = a && a.layout === 'retencoes_reinf';
+      $geral.hidden = reinf; $reinf.hidden = !reinf;
+      descricao.textContent = (a && a.descricao) || '';
+      const g = ugs.find((x) => x.id === selUG.value);
+      aviso.hidden = !(reinf && g && !g.contadorUid);
+      aviso.textContent = 'Esta UG ainda não tem contador responsável: o roteiro não terá destinatário sugerido. Você poderá escolher o destinatário ao enviar.';
+    }
+    selAssunto.addEventListener('change', mudou);
+    selUG.addEventListener('change', mudou);
+
+    let criado = null;
+    const r = await UI.dialogo({
+      titulo: 'Novo processo',
+      corpo: [
+        h('label', { class: 'field full' }, h('span', { class: 'lbl' }, 'Assunto'), selAssunto), descricao, $geral, $reinf, aviso,
+        meusSetores.length ? h('label', { class: 'field full' }, h('span', { class: 'lbl' }, 'Abrir em nome do setor'), selSetor) : null,
+      ],
+      botoes: [{ rotulo: 'Cancelar', valor: null }, { rotulo: 'Abrir processo', valor: 'ok', primario: true, enviar: true }],
+      aoAbrir: mudou,
+      validar: async (d) => {
+        const a = atual();
+        if (!a) return 'Escolha o assunto.';
+        const reinf = a.layout === 'retencoes_reinf';
+        const g = ugs.find((x) => x.id === d.ug);
+        if (reinf) {
+          if (!g) return 'Escolha a unidade gestora.';
+          if (!M.COMP_RE.test(d.competencia)) return 'Informe a competência (mês e ano).';
+          const igual = (est.fluxos || []).find((f) => f.assuntoId === a.id && f.ugId === g.id && f.competencia === d.competencia && f.status !== 'arquivado');
+          if (igual) { criado = igual.id; return null; } // já existe: apenas abre
+        } else if (String(d.titulo || '').trim().length < 3) return 'Informe o título do processo.';
+        try { criado = await F.criarProcesso({ assunto: a, titulo: d.titulo, ug: g, competencia: d.competencia, deSetor: d.setor || '' }); } catch (e) { return e.message; }
+        return null;
+      },
+    });
+    if (r && criado) location.hash = '#/fluxos/' + criado;
+  }
+
+  // ---------- Caixas ----------
+
+  function renderCaixas($app) {
+    const u = N.usuario();
+    const master = N.ehMaster();
+    const est = { fluxos: null, ugs: null, setores: null, assuntos: null, erro: null };
+    const filtro = { busca: '', modo: 'todos', assunto: '', ordem: 'data', desc: true };
+    let caixa = RG.storage.getPref('fluxos-caixa', 'pessoal');
+    let pasta = RG.storage.getPref('fluxos-pasta', 'entrada');
+    let compAcomp = competenciaAnterior();
+    const marcados = new Set();
+    document.title = 'Fluxos – Relatório de Gestão';
+
+    const $caixas = h('div', { class: 'caixas', role: 'tablist', 'aria-label': 'Caixas' });
+    const $pastas = h('div', { class: 'pastas', role: 'tablist', 'aria-label': 'Pastas' });
+    const $filtros = h('div', { class: 'filtros' });
+    const $lote = h('div', { class: 'lote', hidden: true });
+    const $lista = h('div');
+    const $erro = h('div');
+
+    $app.innerHTML = '';
+    por($app, RG.acesso.topo('fluxos'), h('main', { class: 'pagina larga' },
+      h('div', { class: 'pag-cab' },
+        h('div', {}, h('h1', {}, 'Fluxos'),
+          h('p', { class: 'help' }, 'Processos que tramitam entre pessoas e setores, com caixa de entrada, anexos e selo por hash em cada trâmite.')),
+        h('div', { class: 'pag-acoes' }, h('button', { type: 'button', class: 'btn primary', onclick: () => dialogoNovo(est, { competencia: compAcomp }) }, '+ Novo processo'))),
+      $erro, $caixas, $pastas, $filtros, $lote, $lista));
+
+    const busca = h('input', { type: 'search', placeholder: 'Buscar por número, título, assunto ou nome…', 'aria-label': 'Buscar', oninput: (e) => { filtro.busca = X.semAcento(e.target.value.trim()); desenharLista(); } });
+    const selModo = h('select', { 'aria-label': 'Filtro', onchange: (e) => { filtro.modo = e.target.value; desenharLista(); } }, FILTROS.map(([k, v]) => h('option', { value: k }, v)));
+    const selAssunto = h('select', { 'aria-label': 'Assunto', onchange: (e) => { filtro.assunto = e.target.value; desenharLista(); } });
+    const selOrdem = h('select', { 'aria-label': 'Ordenar por', onchange: (e) => { filtro.ordem = e.target.value; desenharLista(); } }, ORDENS.map(([k, v]) => h('option', { value: k }, 'Ordenar: ' + v)));
+    const btnDir = h('button', { type: 'button', class: 'btn small', title: 'Inverter a ordem', 'aria-label': 'Inverter a ordem', onclick: () => { filtro.desc = !filtro.desc; btnDir.textContent = filtro.desc ? '↓' : '↑'; desenharLista(); } }, '↓');
+    por($filtros, busca, selModo, selAssunto, selOrdem, btnDir);
+
+    // --- Caixas e pastas ---
+
+    function caixasDisponiveis() {
+      const meus = F.setoresDoUsuario(est.setores || [], u.uid);
+      const l = [{ id: 'pessoal', rotulo: 'Minha caixa' }].concat(meus.map((s) => ({ id: 'setor:' + s.id, rotulo: s.abrev || s.nome, titulo: s.nome })));
+      if (master) l.push({ id: 'todos', rotulo: 'Todos os processos' }, { id: 'acomp', rotulo: 'Acompanhamento das retenções' });
+      return l;
+    }
+
+    const pastasDaCaixa = () => (caixa === 'pessoal' ? ['entrada', 'enviados', 'rascunhos', 'arquivados'] : caixa.startsWith('setor:') ? ['entrada', 'enviados', 'arquivados'] : []);
+    const pastaNaCaixa = (f, c) => (c === 'pessoal' ? F.pastaPessoal(f, u.uid) : c.startsWith('setor:') ? F.pastaSetor(f, c.slice(6)) : 'todos');
+    const naoLido = (f) => (f.naoLidoPor || []).includes(u.uid);
+    const naCaixa = (c, p) => (est.fluxos || []).filter((f) => pastaNaCaixa(f, c) === p);
+
+    function validar() {
+      const ids = caixasDisponiveis().map((c) => c.id);
+      if (!ids.includes(caixa)) caixa = 'pessoal';
+      const ps = pastasDaCaixa();
+      if (ps.length && !ps.includes(pasta)) pasta = 'entrada';
+    }
+
+    function desenharCaixas() {
+      validar();
+      $caixas.innerHTML = '';
+      caixasDisponiveis().forEach((c) => {
+        const nao = c.id === 'pessoal' || c.id.startsWith('setor:') ? naCaixa(c.id, 'entrada').filter(naoLido).length : 0;
+        por($caixas, h('button', {
+          type: 'button', role: 'tab', class: 'caixa-aba' + (c.id === caixa ? ' ativa' : ''), 'aria-selected': c.id === caixa ? 'true' : 'false', title: c.titulo || null,
+          onclick: () => { caixa = c.id; marcados.clear(); RG.storage.setPref('fluxos-caixa', c.id); atualizar(); },
+        }, c.rotulo, nao ? h('span', { class: 'badge', title: 'Não lidos' }, nao) : null));
+      });
+    }
+
+    function desenharPastas() {
+      $pastas.innerHTML = '';
+      $pastas.hidden = !pastasDaCaixa().length;
+      pastasDaCaixa().forEach((p) => {
+        const itens = naCaixa(caixa, p);
+        const nao = p === 'entrada' ? itens.filter(naoLido).length : 0;
+        por($pastas, h('button', {
+          type: 'button', role: 'tab', class: 'pasta' + (p === pasta ? ' ativa' : ''), 'aria-selected': p === pasta ? 'true' : 'false',
+          onclick: () => { pasta = p; marcados.clear(); RG.storage.setPref('fluxos-pasta', p); desenharPastas(); desenharLista(); },
+        }, PASTAS[p], h('span', { class: 'pasta-n' }, itens.length), nao ? h('span', { class: 'badge', title: 'Não lidos' }, nao) : null));
+      });
+    }
+
+    function desenharAssuntos() {
+      const nomes = new Map();
+      (est.fluxos || []).forEach((f) => nomes.set(f.assuntoId, f.assuntoNome));
+      selAssunto.innerHTML = '';
+      por(selAssunto, h('option', { value: '' }, 'Todos os assuntos'), [...nomes].sort((a, b) => a[1].localeCompare(b[1])).map(([id, n]) => h('option', { value: id, selected: id === filtro.assunto || null }, n)));
+    }
+
+    // --- Lista ---
+
+    function visiveis() {
+      let l = (est.fluxos || []).filter((f) => {
+        const p = pastaNaCaixa(f, caixa);
+        return caixa === 'todos' ? true : p === pasta;
+      });
+      if (filtro.assunto) l = l.filter((f) => f.assuntoId === filtro.assunto);
+      const m = filtro.modo;
+      if (m === 'lidos') l = l.filter((f) => !naoLido(f));
+      else if (m === 'nao_lidos') l = l.filter(naoLido);
+      else if (m === 'favoritos') l = l.filter((f) => (f.favoritoPor || []).includes(u.uid));
+      else if (m === 'vencidos') l = l.filter(X.vencido);
+      else if (m === 'pausados') l = l.filter((f) => f.pausado && f.status === 'tramitando');
+      else if (m === 'nao_arquivados') l = l.filter((f) => f.status !== 'arquivado' && !(f.arquivadoPor || []).includes(u.uid));
+      if (filtro.busca) {
+        l = l.filter((f) => X.semAcento(`${F.rotuloNumero(f)} ${f.titulo} ${f.assuntoNome} ${f.ugNome || ''} ${f.ugSigla || ''} ${f.criadoPorNome || ''} ${F.nomesCom(f, est.setores, est.ugs).join(' ')} ${M.rotuloCompetencia(f.competencia)}`).includes(filtro.busca));
+      }
+      const t = (v) => (v ? +new Date(v) : 0);
+      const chave = {
+        data: (f) => t(f.atualizadoEm), titulo: (f) => f.titulo.toLowerCase(), assunto: (f) => (f.assuntoNome || '').toLowerCase(),
+        numero: (f) => f.ano * 1e6 + f.numero, prazo: (f) => (f.prazo ? +new Date(f.prazo) : 8.64e15),
+      }[filtro.ordem];
+      l.sort((a, b) => { const x = chave(a), y = chave(b); return (x < y ? -1 : x > y ? 1 : 0) * (filtro.desc ? -1 : 1); });
+      return l;
+    }
+
+    function desenharLote() {
+      $lote.innerHTML = '';
+      $lote.hidden = !marcados.size;
+      if (!marcados.size) return;
+      const alvo = () => (est.fluxos || []).filter((f) => marcados.has(f.id));
+      const marca = (lido) => async () => {
+        try { const n = await F.marcarLidos(alvo(), lido); RG.toast(`${n} processo(s) marcado(s) como ${lido ? 'lido(s)' : 'não lido(s)'}.`); marcados.clear(); desenharLote(); desenharLista(); } catch (e) { RG.toast(e.message, 'erro'); }
+      };
+      por($lote, h('strong', {}, `${marcados.size} selecionado(s)`),
+        h('button', { type: 'button', class: 'btn small', onclick: marca(true) }, 'Marcar como lido'),
+        h('button', { type: 'button', class: 'btn small', onclick: marca(false) }, 'Marcar como não lido'),
+        h('button', { type: 'button', class: 'btn small', onclick: () => { marcados.clear(); desenharLote(); desenharLista(); } }, 'Limpar seleção'));
+    }
+
+    function desenharLista() {
+      const acomp = caixa === 'acomp';
+      $filtros.hidden = acomp;
+      desenharLote();
+      $lista.innerHTML = '';
+      if (est.erro) { $erro.innerHTML = ''; por($erro, h('div', { class: 'notice warn' }, est.erro)); }
+      if (!est.fluxos || !est.ugs || !est.setores) { por($lista, UI.carregando('Carregando os processos…')); return; }
+      if (acomp) { por($lista, acompanhamento()); return; }
+      const l = visiveis();
+      if (!l.length) {
+        por($lista, h('div', { class: 'empty-state' }, pasta === 'entrada' && caixa !== 'todos' ? 'Sua caixa de entrada está vazia.' : 'Nenhum processo nesta pasta.',
+          h('div', { class: 'help' }, 'Use “Novo processo” para abrir um processo.')));
+        return;
+      }
+      const todos = h('input', { type: 'checkbox', 'aria-label': 'Selecionar todos', checked: l.every((f) => marcados.has(f.id)) || null, onchange: (e) => { l.forEach((f) => (e.target.checked ? marcados.add(f.id) : marcados.delete(f.id))); desenharLote(); desenharLista(); } });
+      por($lista, h('div', { class: 'scroll-x' }, h('table', { class: 'tab-painel lista-fluxos' },
+        h('thead', {}, h('tr', {}, h('th', { class: 'col-sel' }, todos), h('th', { class: 'col-fav' }), ['Nº', 'Processo', 'Com', 'Situação', 'Prazo', 'Última movimentação', ''].map((t) => h('th', {}, t)))),
+        h('tbody', {}, l.map(linha)))));
+    }
+
+    function linha(f) {
+      const nao = naoLido(f);
+      const fav = (f.favoritoPor || []).includes(u.uid);
+      const meu = (f.acesso || []).includes(u.uid);
+      const arq = (f.arquivadoPor || []).includes(u.uid);
+      const noSetor = caixa.startsWith('setor:');
+      const sid = noSetor ? caixa.slice(6) : null;
+      const arqSetor = noSetor && (f.arquivadoSetores || []).includes(sid);
+      const com = F.nomesCom(f, est.setores, est.ugs);
+      const abrir = () => { location.hash = '#/fluxos/' + f.id; };
+      let botao = null;
+      if (f.status === 'rascunho') botao = null;
+      else if (noSetor && f.status !== 'arquivado' && F.pastaSetor(f, sid) !== null) {
+        botao = h('button', { type: 'button', class: 'btn small', title: arqSetor ? 'Devolver à caixa do setor' : 'Tirar da caixa de entrada do setor', onclick: async (e) => { e.stopPropagation(); try { await F.arquivarNoSetor(f, sid, !arqSetor); } catch (er) { RG.toast(er.message, 'erro'); } } }, arqSetor ? 'Desarquivar' : 'Arquivar no setor');
+      } else if (meu && (caixa === 'pessoal') && (f.status !== 'arquivado' || arq)) {
+        botao = h('button', { type: 'button', class: 'btn small', title: arq ? 'Devolver à sua caixa' : 'Tirar só da sua caixa de entrada', onclick: async (e) => { e.stopPropagation(); try { await F.arquivarParaMim(f, !arq); } catch (er) { RG.toast(er.message, 'erro'); } } }, arq ? 'Desarquivar' : 'Arquivar para mim');
+      }
+      return h('tr', { class: 'linha-fluxo' + (nao ? ' nao-lido' : ''), tabindex: 0, onclick: abrir, onkeydown: (e) => { if (e.key === 'Enter' && e.target === e.currentTarget) abrir(); } },
+        h('td', { class: 'col-sel', onclick: (e) => e.stopPropagation() }, h('input', { type: 'checkbox', 'aria-label': 'Selecionar', checked: marcados.has(f.id) || null, onchange: (e) => { if (e.target.checked) marcados.add(f.id); else marcados.delete(f.id); desenharLote(); } })),
+        h('td', { class: 'col-fav', onclick: (e) => e.stopPropagation() }, meu ? h('button', { type: 'button', class: 'fav' + (fav ? ' ligado' : ''), title: fav ? 'Remover dos favoritos' : 'Marcar como favorito', 'aria-label': fav ? 'Remover dos favoritos' : 'Marcar como favorito', onclick: async () => { try { await F.favoritar(f, !fav); } catch (er) { RG.toast(er.message, 'erro'); } } }, fav ? '★' : '☆') : null),
+        h('td', { class: 'num-proc' }, F.rotuloNumero(f)),
+        h('td', {}, nao ? h('span', { class: 'ponto', title: 'Não lido', 'aria-label': 'Não lido' }) : null,
+          h('a', { href: '#/fluxos/' + f.id, onclick: (e) => e.stopPropagation() }, f.titulo), nao ? h('span', { class: 'etiqueta-novo' }, 'Novo') : null,
+          h('div', { class: 'help' }, cat(f.assuntoNome, f.criadoPorNome ? `aberto por ${f.criadoPorNome}` : ''))),
+        h('td', {}, f.status === 'tramitando' ? (com.join(', ') || '—') : f.status === 'rascunho' ? h('span', { class: 'help' }, 'Autor') : '—'),
+        h('td', {}, X.seloSituacao(f)),
+        h('td', {}, X.textoPrazo(f)),
+        h('td', {}, f.atualizadoPorNome || '—', h('div', { class: 'help' }, UI.relativo(f.atualizadoEm))),
+        h('td', { class: 'act' }, botao));
+    }
+
+    // --- Acompanhamento das retenções por competência (perfil master) ---
+
+    function acompanhamento() {
+      const ugs = est.ugs.filter((g) => g.ativo !== false);
+      const reinf = (est.assuntos || []).filter((a) => a.layout === 'retencoes_reinf' && a.ativo !== false);
+      const porUG = {};
+      (est.fluxos || []).filter((f) => f.layout === 'retencoes_reinf' && f.competencia === compAcomp).forEach((f) => { if (!porUG[f.ugId] || f.status !== 'arquivado') porUG[f.ugId] = f; });
+      const contagem = { nao_aberto: 0, rascunho: 0, tramitando: 0, pausado: 0, arquivado: 0, atraso: 0 };
+      const prazoPadrao = reinf[0] ? M.calcularPrazo(reinf[0].prazoAbertura, { competencia: compAcomp }) : null;
+      ugs.forEach((g) => {
+        const f = porUG[g.id];
+        contagem[f ? F.situacao(f).id : 'nao_aberto']++;
+        if (f ? X.vencido(f) || (f.status === 'rascunho' && f.prazo && UI.diasAte(f.prazo) < 0) : (prazoPadrao && UI.diasAte(prazoPadrao) < 0)) contagem.atraso++;
+      });
+      const bloco = (n, rot, cls) => h('div', { class: 'bloco-n ' + (cls || ''), style: 'cursor:default' }, h('span', { class: 'bloco-num' }, n), h('span', { class: 'bloco-rot' }, rot));
+      const selComp = h('input', { type: 'month', value: compAcomp, 'aria-label': 'Competência', onchange: (e) => { if (M.COMP_RE.test(e.target.value)) { compAcomp = e.target.value; desenharLista(); } } });
+      const gerentes = (g) => (g.gerentesNomes || []).map((x) => x.nome).join(', ');
+
+      const linhas = ugs.map((g) => {
+        const f = porUG[g.id];
+        return h('tr', {},
+          h('td', {}, g.sigla ? `${g.sigla} – ${g.nome}` : g.nome),
+          h('td', {}, gerentes(g) || h('span', { class: 'n-erro' }, 'sem gerente')),
+          h('td', {}, g.contadorNome || h('span', { class: 'n-erro' }, 'não definido')),
+          h('td', {}, f ? X.seloSituacao(f) : h('span', { class: 'selo' }, 'Não aberto')),
+          h('td', {}, f && f.status === 'tramitando' ? (F.nomesCom(f, est.setores, est.ugs).join(', ') || '—') : '—'),
+          h('td', {}, f ? X.textoPrazo(f) : (prazoPadrao ? h('span', { class: UI.diasAte(prazoPadrao) < 0 ? 'n-erro' : '' }, `${U.dateBR(prazoPadrao)} (envio)`) : '—')),
+          h('td', {}, f && f.enviadoEm ? UI.dataHora(f.enviadoEm) : '—'),
+          h('td', { class: 'act' }, f
+            ? h('a', { class: 'btn small', href: '#/fluxos/' + f.id }, 'Abrir')
+            : reinf[0] ? h('button', { type: 'button', class: 'btn small', onclick: () => dialogoNovo(est, { assuntoId: reinf[0].id, ugId: g.id, competencia: compAcomp }) }, 'Abrir processo') : null));
+      });
+
+      const exportar = () => UI.baixarCSV(`retencoes-${compAcomp}.csv`,
+        ['UG', 'Competência', 'Gerente(s) de GAF', 'Contador', 'Situação', 'Com', 'Prazo', 'Enviado em'],
+        ugs.map((g) => { const f = porUG[g.id]; return [g.sigla || g.nome, M.rotuloCompetencia(compAcomp), gerentes(g), g.contadorNome || '', f ? F.situacao(f).rotulo : 'Não aberto', f && f.status === 'tramitando' ? F.nomesCom(f, est.setores, est.ugs).join(', ') : '', f && F.prazoVigente(f) ? U.dateBR(F.prazoVigente(f)) : '', f && f.enviadoEm ? UI.dataHora(f.enviadoEm) : '']; }));
+
+      return h('div', {},
+        !reinf.length ? h('div', { class: 'notice warn' }, 'Nenhum assunto de retenções da EFD-Reinf ativo. Instale o modelo em “Assuntos”.') : null,
+        h('div', { class: 'filtros' }, h('label', { class: 'inline' }, 'Competência', selComp), h('button', { type: 'button', class: 'btn small', onclick: exportar }, 'Baixar CSV')),
+        h('div', { class: 'blocos' },
+          bloco(contagem.nao_aberto, 'Não abertos', 'st-nao_iniciado'), bloco(contagem.rascunho, 'Rascunhos (GAF)', 'st-em_preenchimento'),
+          bloco(contagem.tramitando, 'Em tramitação', 'st-enviado'), bloco(contagem.pausado, 'Pausados', 'st-devolvido'),
+          bloco(contagem.arquivado, 'Concluídos', 'st-aprovado'), bloco(contagem.atraso, 'Com prazo vencido', 'atraso')),
+        ugs.length ? h('div', { class: 'scroll-x' }, h('table', { class: 'tab-painel' },
+          h('thead', {}, h('tr', {}, ['UG', 'Gerente(s) de GAF', 'Contador responsável', 'Situação', 'Com', 'Prazo', 'Enviado em', ''].map((t) => h('th', {}, t)))),
+          h('tbody', {}, linhas))) : h('div', { class: 'empty-state' }, 'Nenhuma UG cadastrada.'));
+    }
+
+    function atualizar() { desenharCaixas(); desenharPastas(); desenharAssuntos(); desenharLista(); }
+    atualizar();
+
+    const falha = (m) => { est.erro = m; desenharLista(); };
+    const paradas = [
+      F.assinarFluxos((l) => { est.fluxos = l; atualizar(); }, falha),
+      N.assinarUGs((l) => { est.ugs = l; atualizar(); }, falha),
+      F.assinarSetores((l) => { est.setores = l; atualizar(); }, falha),
+      F.assinarAssuntos((l) => { est.assuntos = l; desenharLista(); }, falha),
+    ];
+    return () => paradas.forEach((p) => p());
+  }
+
+  RG.fluxosCaixas = { renderCaixas, dialogoNovo, assuntosAbriveis };
+})(window.RG = window.RG || {});

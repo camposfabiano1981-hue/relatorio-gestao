@@ -525,10 +525,9 @@ fieldset.somente-leitura .paste-zone, fieldset.somente-leitura .table-actions, f
 .lista-fluxos .act { text-align: right; white-space: nowrap; }
 .ponto { display: inline-block; width: 8px; height: 8px; margin-right: 8px; border-radius: 50%; background: var(--navy-2); vertical-align: 1px; }
 .selo.fx-rascunho { background: #eceef3; color: #4b5565; }
-.selo.fx-enviado { background: #efe7fb; color: #5b3d9a; }
-.selo.fx-devolvido { background: #fff0dd; color: #8f4700; }
-.selo.fx-aceito { background: #e3ebfb; color: #234a91; }
-.selo.fx-transmitido { background: #e3f4ea; color: var(--ok); }
+.selo.fx-tramitando { background: #efe7fb; color: #5b3d9a; }
+.selo.fx-pausado { background: #fff0dd; color: #8f4700; }
+.selo.fx-arquivado { background: #e3f4ea; color: var(--ok); }
 .selo-hash { font: 12px/1.4 ui-monospace, "Cascadia Mono", Consolas, monospace; background: var(--line-soft); border-radius: 4px; padding: 1px 6px; color: var(--navy); word-break: break-all; }
 .proc-grid { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 16px; align-items: start; }
 @media (max-width: 1000px) { .proc-grid { grid-template-columns: minmax(0, 1fr); } }
@@ -542,8 +541,11 @@ fieldset.somente-leitura .paste-zone, fieldset.somente-leitura .table-actions, f
 .linha-tempo { list-style: none; margin: 0; padding: 0; border-left: 2px solid var(--line); }
 .tramite { position: relative; margin: 0 0 12px 14px; padding: 2px 0 2px 12px; }
 .tramite::before { content: ""; position: absolute; left: -22px; top: 6px; width: 10px; height: 10px; border-radius: 50%; background: var(--navy-2); border: 2px solid #fff; }
-.tramite.tp-devolucao::before { background: #d98a1c; }
-.tramite.tp-aceite::before, .tramite.tp-transmissao::before { background: var(--ok); }
+.tramite.tp-pausa::before, .tramite.tp-cancelamento::before { background: #d98a1c; }
+.tramite.tp-arquivamento::before { background: var(--ok); }
+.tramite.tp-resposta::before { background: #7c5cc4; }
+.tramite.cancelado { opacity: .6; }
+.tramite.cancelado .tramite-texto { text-decoration: line-through; }
 .tramite-cab { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; }
 .tramite-texto { margin: 4px 0; padding: 6px 10px; background: var(--line-soft); border-radius: 6px; white-space: pre-wrap; font-size: 13.5px; }
 .doc-ci p { margin: 0 0 8px; }
@@ -561,3 +563,68 @@ fieldset.somente-leitura .paste-zone, fieldset.somente-leitura .table-actions, f
 .resumo-tab th:nth-child(2), .resumo-tab td:nth-child(2) { width: 21%; }
 .resumo-tab td select { width: 100%; font-size: 13px; padding: 6px 2px; }
 .resumo-tab td:nth-child(n+3) input { text-align: right; width: 100%; padding: 6px 4px; }
+
+/* ---------- Fluxos: caixas, seletor de destinatários, roteiro e cadastros ---------- */
+.caixas { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 6px; }
+.caixa-aba { display: inline-flex; align-items: center; gap: 8px; padding: 7px 14px; border: 1px solid var(--line); border-radius: 18px; background: #fff; font: inherit; font-weight: 600; font-size: 14px; color: var(--muted); cursor: pointer; }
+.caixa-aba:hover { border-color: #b8bfcc; color: var(--navy); }
+.caixa-aba.ativa { background: var(--navy); border-color: var(--navy); color: #fff; }
+.caixa-aba.ativa .badge { background: #fff; color: var(--navy); }
+.lote { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 8px 12px; margin: 6px 0; background: var(--navy-soft); border-radius: var(--radius); }
+.lote[hidden] { display: none; }
+.lista-fluxos .col-sel, .lista-fluxos .col-fav { width: 30px; padding-left: 6px; padding-right: 2px; text-align: center; }
+.lista-fluxos .num-proc { white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--muted); }
+.fav { border: 0; background: transparent; font-size: 18px; line-height: 1; color: #b8bfcc; cursor: pointer; padding: 2px 4px; }
+.fav:hover { color: #e0a800; }
+.fav.ligado { color: #e0a800; }
+.etiqueta-novo { display: inline-block; margin-left: 8px; padding: 0 7px; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .03em; border-radius: 9px; background: var(--navy-2); color: #fff; vertical-align: 1px; }
+.num-proc-cab { font-weight: 600; letter-spacing: .02em; }
+.barra-processo { flex-wrap: wrap; gap: 8px; }
+.ajuda-acoes { border-radius: 50%; width: 30px; height: 30px; padding: 0; justify-content: center; }
+
+.menu-susp { position: relative; display: inline-block; }
+.menu-susp-lista { position: absolute; z-index: 30; top: calc(100% + 4px); left: 0; min-width: 230px; margin: 0; padding: 4px 0; list-style: none; background: #fff; border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 8px 24px rgba(16, 24, 40, .18); }
+.menu-susp-lista[hidden] { display: none; }
+.menu-susp-lista button { display: block; width: 100%; padding: 8px 14px; border: 0; background: transparent; text-align: left; font: inherit; font-size: 14px; color: var(--text); cursor: pointer; }
+.menu-susp-lista button:hover:not(:disabled) { background: var(--line-soft); }
+.menu-susp-lista button:disabled { color: #9aa3b2; cursor: not-allowed; }
+.menu-susp-lista button.perigo { color: var(--err); }
+.menu-susp-lista .sep { height: 1px; margin: 4px 0; background: var(--line-soft); }
+
+.sel-destinos { width: 100%; }
+.chips-dest { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; min-height: 28px; align-items: center; }
+.chip-dest { display: inline-flex; align-items: center; gap: 6px; padding: 3px 4px 3px 10px; border-radius: 16px; font-size: 13.5px; font-weight: 600; background: var(--navy-soft); color: var(--navy); }
+.chip-dest.setor { background: #efe7fb; color: #5b3d9a; }
+.chip-ico { font-size: 10px; opacity: .7; margin-right: 4px; }
+.chip-x { border: 0; background: transparent; color: inherit; font-size: 16px; line-height: 1; cursor: pointer; padding: 0 5px; border-radius: 50%; }
+.chip-x:hover { background: rgba(0, 0, 0, .12); }
+.sel-campo { position: relative; }
+.sug-lista { position: absolute; z-index: 40; left: 0; right: 0; top: 100%; margin: 2px 0 0; padding: 4px 0; list-style: none; background: #fff; border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 8px 24px rgba(16, 24, 40, .18); max-height: 230px; overflow-y: auto; }
+.sug-lista[hidden] { display: none; }
+.sug-item { padding: 7px 12px; cursor: pointer; font-size: 14px; }
+.sug-item:hover, .sug-item.ativo { background: var(--line-soft); }
+.sug-vazio { padding: 8px 12px; color: var(--muted); font-size: 13.5px; }
+.sug-roteiro { margin: 0 0 10px; }
+
+.roteiro { list-style: none; margin: 8px 0 0; padding: 0; counter-reset: passo; }
+.passo { position: relative; padding: 6px 0 10px 34px; }
+.passo::before { counter-increment: passo; content: counter(passo); position: absolute; left: 0; top: 6px; width: 24px; height: 24px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 700; background: var(--line-soft); color: var(--muted); }
+.passo.feito::before { content: "✓"; background: var(--ok); color: #fff; }
+.passo.atual::before { background: var(--navy-2); color: #fff; }
+.passo.atual strong { color: var(--navy); }
+.passo.pendente { opacity: .75; }
+.campos-doc { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 6px 0 0; font-size: 14px; }
+.campos-doc dt { font-weight: 700; color: var(--muted); }
+.campos-doc dd { margin: 0; }
+
+.membro-ed { display: grid; grid-template-columns: minmax(120px, 1fr) minmax(160px, 1.4fr) auto; gap: 8px; align-items: center; padding: 4px 0; border-top: 1px solid var(--line-soft); }
+.membro-add { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.membro-add select { flex: 1 1 240px; }
+.passo-ed, .campo-ed { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; margin-bottom: 8px; border: 1px solid var(--line); border-radius: var(--radius); background: #fbfcfd; }
+.campo-ed { flex-direction: row; flex-wrap: wrap; align-items: center; }
+.campo-ed input[aria-label^="Rótulo"] { flex: 1 1 200px; }
+.passo-n { font-weight: 700; color: var(--navy); }
+.passo-linha { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.passo-linha select { flex: 1 1 240px; }
+.passo-linha .curto { width: 80px; flex: 0 0 auto; }
+.passo-acoes { display: flex; gap: 6px; justify-content: flex-end; }
