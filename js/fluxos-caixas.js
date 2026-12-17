@@ -509,20 +509,97 @@
       if (!est.fluxos || !est.ugs || !est.setores) { por($lista, UI.carregando('Carregando os processos…')); return; }
       if (acomp) { por($lista, acompanhamento()); return; }
       const l = visiveis();
+      const pp = emPasta(pasta) ? pastasPers().find((x) => x.id === pasta.slice(2)) : null;
+      // processos que combinam com a pasta, mas estão noutro lugar (ainda rascunho, na caixa pessoal em vez da do setor…)
+      const fora = pp && P.temTriagem(pp) ? foraDaPasta(pp) : [];
+      const avisos = pp && P.temTriagem(pp) ? P.avisosRoteiro(pp.assuntos, ctxPastas()) : [];
       if (!l.length) {
-        // pasta personalizada vazia e sem critério de triagem: explica por que nada entra nela sozinho
-        const pp = emPasta(pasta) ? pastasPers().find((x) => x.id === pasta.slice(2)) : null;
+        // pasta personalizada vazia: explica o que entra nela sozinho e, sem critério de triagem, por que nada entra
         const dica = pp && P.semCriterio(pp)
           ? `A pasta “${pp.nome}” não tem critério de triagem, então nenhum processo entra nela sozinho. ${podeGerenciar() ? 'Em “⚙ Pastas”' : 'O contador pode, em Setores › Pastas,'} marcar o assunto (ou a UG, ou quem abre o processo) para os processos irem direto para ela; ou mova-os para cá com “Mover para” ou arrastando.`
-          : 'Use “Novo processo” para abrir um processo ou “Nova comunicação” para redigir uma CI ou um ofício.';
+          : pp && P.temTriagem(pp)
+            ? `${P.descreverTriagem(pp, ctxPastas())}. Entram nesta pasta, sozinhos, os processos com esses critérios que chegam à Caixa de Entrada ${caixa === 'pessoal' ? 'da sua caixa pessoal' : 'da caixa deste setor'}.`
+            : 'Use “Novo processo” para abrir um processo ou “Nova comunicação” para redigir uma CI ou um ofício.';
         por($lista, h('div', { class: 'empty-state' }, pasta === 'entrada' && caixa !== 'todos' ? 'Sua caixa de entrada está vazia.' : 'Nenhum processo nesta pasta.',
-          h('div', { class: 'help' + (pp && P.semCriterio(pp) ? ' aviso-inline' : '') }, dica)));
+          h('div', { class: 'help' + (pp && P.semCriterio(pp) ? ' aviso-inline' : '') }, dica)),
+          !fora.length && avisos.length ? h('div', { class: 'notice warn aviso-roteiro' }, avisos.map((t) => h('p', {}, t))) : null,
+          blocoFora(fora, avisos, true));
         return;
       }
       const todos = h('input', { type: 'checkbox', 'aria-label': 'Selecionar todos', checked: l.every((f) => marcados.has(f.id)) || null, onchange: (e) => { l.forEach((f) => (e.target.checked ? marcados.add(f.id) : marcados.delete(f.id))); desenharLote(); desenharLista(); } });
       por($lista, h('div', { class: 'scroll-x' }, h('table', { class: 'tab-painel lista-fluxos' },
         h('thead', {}, h('tr', {}, h('th', { class: 'col-sel' }, todos), h('th', { class: 'col-fav' }), ['Nº', 'Processo', 'Com', 'Situação', 'Prazo', 'Última movimentação', ''].map((t) => h('th', {}, t)))),
-        h('tbody', {}, l.map(linha)))));
+        h('tbody', {}, l.map(linha)))), blocoFora(fora, avisos, false));
+    }
+
+    const ctxPastas = () => ({ caixa, assuntos: est.assuntos || [], ugs: est.ugs || [], setores: est.setores || [], podeEditar: podeGerenciar() });
+
+    /**
+     * Processos que combinam com a triagem da pasta, mas não estão nela, e onde estão: na Caixa de Entrada ou noutra
+     * pasta desta caixa (movidos à mão, pasta mais específica…), ainda em rascunho (com o destino que o roteiro sugere),
+     * na caixa pessoal de um membro em vez da caixa do setor (o roteiro das retenções manda ao contador da UG), ou na
+     * caixa do setor em vez da pessoal. Os que a caixa já enviou adiante e os arquivados não entram.
+     */
+    function foraDaPasta(pp) {
+      const pastas = pastasPers();
+      const ids = P.subarvore(pastas, pp.id);
+      const gente = genteDaCaixa(caixa);
+      const sid = caixa.startsWith('setor:') ? caixa.slice(6) : '';
+      const meusSetores = F.setoresDoUsuario(est.setores || [], u.uid).map((s) => s.id);
+      const dir = F.montarDiretorio(est.setores || [], est.ugs || []);
+      const nomeDe = (id) => (dir.get(id) || {}).nome || id;
+      const setor = (id) => ((est.setores || []).find((s) => s.id === id) || {}).nome || id;
+      const lista = (l) => (l.length > 1 ? l.slice(0, -1).join(', ') + ' e ' + l[l.length - 1] : l[0]);
+      const soEu = (ids) => ids.length === 1 && ids[0] === u.uid;
+      const caixaDe = (ids) => (soEu(ids) ? 'você, na sua caixa pessoal (“Minha caixa”)' : lista(ids.map(nomeDe)) + ', na caixa pessoal');
+      const ctx = { setores: est.setores || [], ugs: est.ugs || [], tramites: [] };
+      const out = [];
+      (est.fluxos || []).forEach((f) => {
+        if (f.status === 'arquivado' || !P.combina(f, pastas, pp.id)) return;
+        const p = pastaNaCaixa(f, caixa);
+        if (emPasta(p) && ids.has(p.slice(2))) return;
+        const base = baseNaCaixa(f, caixa);
+        if (base === 'enviados' || base === 'arquivados') return;
+        let texto;
+        if (base === 'entrada') texto = P.explicar(f, pcfg[caixa], gente, ctxPastas()).resumo;
+        else if (f.status === 'rascunho') {
+          const quem = base === 'rascunhos' || f.criadoPor === u.uid ? 'seu' : `de ${f.criadoPorNome || nomeDe(f.criadoPor)}`;
+          const a = (est.assuntos || []).find((x) => x.id === f.assuntoId);
+          const s = F.sugerirProximo(a, f, ctx);
+          const dest = s.sem ? [] : s.destinos || [];
+          const aqui = dest.some((d) => (d.tipo === 'setor' ? (sid ? d.id === sid : false) : !sid && d.id === u.uid));
+          const pessoas = sid ? dest.filter((d) => d.tipo === 'usuario' && gente.includes(d.id)) : [];
+          const setores = sid ? [] : dest.filter((d) => d.tipo === 'setor' && meusSetores.includes(d.id));
+          if (base !== 'rascunhos' && !aqui && !pessoas.length && !setores.length) return;
+          texto = `Ainda é rascunho ${quem}: não foi enviado.`;
+          if (aqui) texto += ' Pelo roteiro, virá para esta caixa quando for enviado.';
+          else if (pessoas.length) texto += ` Pelo roteiro, irá para ${caixaDe(pessoas.map((d) => d.id))}, e não para a caixa deste setor.`;
+          else if (setores.length) texto += ` Pelo roteiro, irá para o setor ${lista(setores.map((d) => setor(d.id)))}, e não para a sua caixa pessoal.`;
+        } else if (sid) {
+          const com = (f.comUids || []).filter((x) => gente.includes(x));
+          if (!com.length) return;
+          texto = `Está com ${caixaDe(com)}, e não na caixa deste setor: foi enviado ${soEu(com) ? 'a você' : com.length > 1 ? 'a essas pessoas' : 'à pessoa'}, e não ao setor.`;
+        } else {
+          const com = (f.comSetores || []).filter((x) => meusSetores.includes(x));
+          if (!com.length) return;
+          texto = `Está na caixa do setor ${lista(com.map(setor))}, e não na sua caixa pessoal: foi enviado ao setor.`;
+        }
+        out.push({ f, texto });
+      });
+      return out;
+    }
+
+    /** Quadro "processos que combinam com esta pasta, mas não estão nela" (aberto quando a pasta está vazia). */
+    function blocoFora(fora, avisos, aberto) {
+      if (!fora.length) return null;
+      const MAX = 10;
+      const n = fora.length;
+      return h('details', { class: 'fora-pasta', open: aberto || null },
+        h('summary', {}, n === 1 ? '1 processo combina com a triagem desta pasta, mas não está nela' : `${n} processos combinam com a triagem desta pasta, mas não estão nela`),
+        avisos.map((t) => h('p', { class: 'help aviso-inline' }, t)),
+        h('ul', {}, fora.slice(0, MAX).map(({ f, texto }) => h('li', {},
+          h('a', { href: '#/fluxos/' + f.id }, F.rotuloNumero(f) + ' – ' + f.titulo), h('div', { class: 'help' }, texto)))),
+        n > MAX ? h('p', { class: 'help' }, `… e mais ${n - MAX}.`) : null);
     }
 
     function linha(f) {
@@ -574,7 +651,7 @@
     async function porQue(f) {
       const cfg = pcfg[caixa];
       if (!cfg) return;
-      const editar = await P.porQue(f, cfg, genteDaCaixa(caixa), { assuntos: est.assuntos || [], ugs: est.ugs || [], setores: est.setores || [], podeEditar: podeGerenciar() });
+      const editar = await P.porQue(f, cfg, genteDaCaixa(caixa), ctxPastas());
       if (editar) gerenciarPastas();
     }
 

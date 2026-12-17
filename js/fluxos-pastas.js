@@ -258,6 +258,66 @@
   const nomesAssuntos = (l) => (l.length > 1 ? 'dos assuntos ' + l.map((a) => `“${a.nome}”`).join(' e ') : `do assunto “${l[0].nome}”`);
   /** Pasta sem critério e sem a escolha de "organização manual" (criada antes do aviso, ou por engano). */
   const semCriterio = (p) => !temTriagem(p) && !p.manual;
+  /** Texto da triagem de uma pasta ("Triagem: assunto X e UG Y"), para as telas das caixas. o = { assuntos, ugs, setores }. */
+  const descreverTriagem = (p, o) => resumoCriterios(limparPasta(p), nomes(o));
+
+  /** O processo combina com os critérios da pasta e das pastas de cima? (Pasta sem critério não combina com nada.) */
+  function combina(f, pastas, id) {
+    const a = arvore(pastas).find((x) => x.pasta.id === id);
+    if (!a) return false;
+    const porId = new Map(pastas.map((p) => [p.id, p]));
+    let n = 0;
+    for (const pid of a.caminho) {
+      const p = porId.get(pid);
+      for (const [campo, valor] of CRITERIOS) {
+        const l = p[campo] || [];
+        if (!l.length) continue;
+        if (!l.includes(valor(f))) return false;
+        n++;
+      }
+    }
+    return n > 0;
+  }
+
+  /** Para onde vai o processo, pelo destino de uma etapa do roteiro (texto). */
+  function descreverDestino(d, nm, setores) {
+    switch (d.tipo) {
+      case 'ug_contador': return 'o contador responsável pela UG do processo, na caixa pessoal dele';
+      case 'ug_gerentes': return 'os gerentes de GAF da UG do processo, na caixa pessoal de cada um';
+      case 'usuario': return `${d.nome || nm.pessoa(d.id)}, na caixa pessoal`;
+      case 'solicitante': return 'quem abriu o processo, na caixa pessoal';
+      case 'anterior': return 'quem encaminhou por último, na caixa pessoal';
+      case 'setor': { const s = (setores || []).find((x) => x.id === d.id); return `o setor ${s ? s.nome : d.nome || d.id}`; }
+      default: return '';
+    }
+  }
+
+  /**
+   * Avisos sobre o roteiro dos assuntos marcados numa pasta, quando ele manda os processos para outra caixa: na caixa de
+   * um setor, se nenhuma etapa tem o setor como destino e a primeira manda a uma pessoa ou a outro setor (as retenções,
+   * por exemplo, vão ao contador da UG, na caixa pessoal dele); na caixa pessoal, se todas as etapas mandam a setores.
+   * o = { caixa, assuntos, setores, ugs }. Devolve uma lista de textos.
+   */
+  function avisosRoteiro(assuntoIds, o) {
+    const caixa = o.caixa || '';
+    const sid = caixa.startsWith('setor:') ? caixa.slice(6) : '';
+    if (!sid && caixa !== 'pessoal') return [];
+    const nm = nomes(o);
+    return (assuntoIds || []).map((id) => (o.assuntos || []).find((a) => a.id === id)).filter(Boolean).map((a) => {
+      const rot = (a.roteiro || []).filter((e) => e && e.destino && e.destino.tipo);
+      if (!rot.length || rot[0].destino.tipo === 'livre') return null;
+      const vai = descreverDestino(rot[0].destino, nm, o.setores);
+      if (sid) {
+        if (rot.some((e) => e.destino.tipo === 'setor' && e.destino.id === sid)) return null;
+        return `Pelo roteiro, os processos do assunto “${a.nome}” vão para ${vai}, e não para a caixa deste setor: só entram nesta pasta `
+          + 'os que alguém enviar ao setor. Para recebê-los aqui, mude o destino da etapa para este setor (página Assuntos); '
+          + 'ou crie a pasta na caixa pessoal de quem os recebe (“⚙ Pastas” em “Minha caixa”).';
+      }
+      if (!rot.every((e) => e.destino.tipo === 'setor')) return null;
+      return `Pelo roteiro, os processos do assunto “${a.nome}” vão para ${vai}, e não para a sua caixa pessoal: aparecem na caixa do setor, `
+        + 'cujas pastas o contador organiza em Setores › Pastas.';
+    }).filter(Boolean);
+  }
 
   /** Caixas de marcar (o FormData do diálogo guarda só um valor por nome, então são lidas direto do formulário). */
   function marcas(classe, itens, marcados) {
@@ -281,6 +341,10 @@
       .map((x) => ({ tipo: 'usuario', id: x.uid, nome: x.nome, detalhe: [x.cargo, x.setores.join(', ')].filter(Boolean).join(' · ') }));
     const remet = X.seletorDestinos(pessoas, p.remetentes.map((id) => ({ tipo: 'usuario', id, nome: nm.pessoa(id) })),
       { rotulo: 'Remetente inicial', dica: 'Digite o nome de quem abre o processo…', vazio: 'Qualquer pessoa.', max: 50 });
+    // o roteiro do assunto pode mandar os processos a outra caixa (as retenções vão ao contador da UG, na caixa pessoal)
+    const $rot = h('div', { class: 'avisos-roteiro' });
+    const mostrarRoteiro = (ids) => { $rot.innerHTML = ''; por($rot, avisosRoteiro(ids, o).map((t) => h('p', { class: 'help aviso-inline' }, t))); };
+    mostrarRoteiro(p.assuntos);
 
     let res = null;
     const r = await UI.dialogo({
@@ -292,7 +356,8 @@
             supOpcoes.map((x) => h('option', { value: x.pasta.id, selected: x.pasta.id === p.superior || null }, '— '.repeat(x.nivel - 1) + x.pasta.nome)))),
         h('h3', { class: 'dlg-sub' }, 'Triagem automática'),
         h('p', { class: 'help' }, 'Os processos da Caixa de Entrada que combinam com os critérios abaixo vão direto para esta pasta, inclusive os que já estão nela. Para separar um processo rotineiro, marque o assunto dele (se ele é aberto como “Processo geral”, cadastre antes um assunto próprio na página Assuntos). Critérios de tipos diferentes valem juntos (por exemplo, o assunto e a UG); dentro de um mesmo tipo, basta um. A subpasta só recebe o que também combina com a pasta de cima.'),
-        h('div', { class: 'field full' }, h('span', { class: 'lbl' }, 'Assuntos'), marcas('m-assuntos', assuntos, p.assuntos)),
+        h('div', { class: 'field full', onchange: (e) => mostrarRoteiro(marcados(e.currentTarget, 'm-assuntos')) },
+          h('span', { class: 'lbl' }, 'Assuntos'), marcas('m-assuntos', assuntos, p.assuntos), $rot),
         h('div', { class: 'field full' }, h('span', { class: 'lbl' }, 'Unidades gestoras do processo'), marcas('m-ugs', ugs, p.ugs),
           h('p', { class: 'help' }, 'Só os processos das retenções da EFD-Reinf têm UG. Os demais (formulário livre, como o relatório do almoxarifado, e as comunicações) não têm: para eles, deixe as UGs em branco.')),
         h('div', { class: 'field full' }, h('span', { class: 'lbl' }, 'Remetente inicial (quem abriu o processo)'), remet.el),
@@ -380,8 +445,10 @@
           h('span', { class: 'pasta-ico', 'aria-hidden': 'true' }),
           h('div', { class: 'pasta-item-txt' }, h('strong', {}, pasta.nome), (() => {
             const semUG = assuntosSemUG(pasta, o.assuntos);
-            const extra = semUG.length ? ` Atenção: os processos ${nomesAssuntos(semUG)} não têm UG, então nunca entram nesta pasta. Clique em Editar e desmarque as UGs.` : '';
-            return h('div', { class: 'help' + (semCriterio(pasta) || semUG.length ? ' aviso-inline' : '') }, resumoCriterios(pasta, nm) + extra);
+            const rot = avisosRoteiro(pasta.assuntos, o);
+            const extra = (semUG.length ? ` Atenção: os processos ${nomesAssuntos(semUG)} não têm UG, então nunca entram nesta pasta. Clique em Editar e desmarque as UGs.` : '')
+              + (rot.length ? ' ' + rot.join(' ') : '');
+            return h('div', { class: 'help' + (semCriterio(pasta) || semUG.length || rot.length ? ' aviso-inline' : '') }, resumoCriterios(pasta, nm) + extra);
           })()),
           h('div', { class: 'pasta-item-acoes' },
             b('↑', `Subir “${pasta.nome}”`, () => trocar(pasta, irmas[i - 1]), i === 0),
@@ -432,6 +499,7 @@
     MAX_PASTAS, MAX_NIVEL,
     assinar, ler, salvarPastas, mover, limpar,
     arvore, subarvore, triar, pastaDe, nomeDaPasta, temTriagem, semCriterio, explicar, porQue,
+    combina, avisosRoteiro, descreverTriagem,
     gerenciar, gerenciarSetor,
   };
 })(window.RG = window.RG || {});

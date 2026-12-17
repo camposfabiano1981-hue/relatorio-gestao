@@ -1287,6 +1287,71 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   await bruno.locator('.pasta.pasta-pers', { hasText: 'Retenções' }).waitFor();
   ok('a pasta pessoal aparece logo depois da Caixa de Entrada');
 
+  // retenções numa pasta da caixa do setor: o roteiro as manda ao contador da UG (caixa pessoal), e a tela avisa
+  await ana.goto(BASE + '#/setores');
+  await ana.locator('tr', { hasText: 'Contabilidade' }).locator('button', { hasText: 'Pastas' }).click();
+  d = dialogo(ana);
+  await d.locator('button', { hasText: '+ Nova pasta' }).click();
+  dp = dialogo(ana);
+  await dp.locator('input[name=nome]').fill('Retenções');
+  afirmar((await dp.locator('.avisos-roteiro .help').count()) === 0, 'sem assunto marcado, o editor da pasta não mostra aviso de roteiro');
+  await dp.locator('.m-assuntos label.check', { hasText: 'Retenções do mês' }).locator('input').check();
+  await dp.locator('.avisos-roteiro .help', { hasText: 'vão para o contador responsável pela UG do processo, na caixa pessoal dele, e não para a caixa deste setor' }).waitFor();
+  ok('ao marcar as retenções numa pasta do setor, o editor avisa que o roteiro as manda ao contador da UG, na caixa pessoal');
+  await dp.locator('button[type=submit]', { hasText: 'Aplicar' }).click();
+  await d.locator('.pasta-item', { hasText: 'Retenções' }).locator('.help.aviso-inline', { hasText: 'na caixa pessoal dele' }).waitFor();
+  ok('a lista de pastas do setor destaca a pasta cujo assunto vai, pelo roteiro, para outra caixa');
+  await d.locator('button[type=submit]', { hasText: 'Salvar as pastas' }).click();
+  await toast(ana, 'Pastas salvas');
+  await esperar(async () => (await ler('/pastasSetor/' + CONT)).pastas.some((x) => x.nome === 'Retenções'));
+
+  // o rascunho da Liquidação (retenções da FME) aparece como "ainda não enviado", com o destino do roteiro
+  await ana.goto(BASE + '#/fluxos');
+  await ana.locator('.caixa-aba', { hasText: 'CONT' }).click();
+  await ana.locator('.pasta.pasta-pers', { hasText: 'Retenções' }).click();
+  await ana.locator('.empty-state', { hasText: 'Nenhum processo nesta pasta' }).locator('.help', { hasText: 'Triagem: assunto Retenções do mês – EFD-Reinf' }).waitFor();
+  const fora = ana.locator('details.fora-pasta[open]');
+  await fora.locator('li', { hasText: 'FME' }).locator('.help', { hasText: 'Ainda é rascunho de Eva Liquidante: não foi enviado. Pelo roteiro, irá para você, na sua caixa pessoal' }).waitFor();
+  ok('a pasta vazia lista o rascunho das retenções que combina com ela e diz para onde o roteiro o mandará');
+
+  // a Liquidação envia ao destino sugerido (a contadora da UG): fica na caixa pessoal dela, não na do setor
+  await eva.goto(BASE + '#/fluxos/' + IDE);
+  await eva.locator('label.field', { hasText: 'Nº da CI' }).locator('input').fill('046/2026');
+  for (const c of await eva.locator('.proc-grid label.check input[type=checkbox]').all()) await c.check();
+  await salvo(eva);
+  await eva.locator('section.card:has(h2:text-is("Anexos"))').locator('input[type=file]').first().setInputFiles({ name: 'retencoes-10-2026-fme.pdf', mimeType: 'application/pdf', buffer: PDF });
+  await eva.locator('.lista-anexos li', { hasText: 'retencoes-10-2026-fme.pdf' }).waitFor();
+  await eva.locator('.verificacao .n-ok', { hasText: 'Tudo preenchido' }).waitFor();
+  await barra(eva, 'Enviar').click();
+  d = dialogo(eva);
+  await d.locator('.sel-destinos').first().locator('.chip-dest', { hasText: 'Ana Contadora' }).waitFor();
+  await assinar(eva, EVA.senha, 'Assinar e enviar');
+  await toast(eva, 'Processo enviado');
+  f = await aguardarSeq(IDE, 1);
+  afirmar(f.status === 'tramitando' && f.comUids.join() === ANA.uid && !(f.comSetores || []).length, 'as retenções vão ao contador da UG (caixa pessoal), como no roteiro, e não ao setor');
+  await fora.locator('li', { hasText: 'FME' }).locator('.help', { hasText: 'Está com você, na sua caixa pessoal (“Minha caixa”), e não na caixa deste setor: foi enviado a você, e não ao setor' }).waitFor();
+  await fora.locator('.help.aviso-inline', { hasText: 'Pelo roteiro, os processos do assunto “Retenções do mês – EFD-Reinf” vão para o contador responsável pela UG' }).waitFor();
+  await foto(ana, '28-fora-da-pasta');
+  ok('a pasta do setor diz onde está o processo das retenções (na caixa pessoal da contadora) e por quê (o roteiro)');
+
+  // a solução: a mesma pasta na caixa pessoal de quem recebe as retenções
+  await ana.locator('.caixa-aba', { hasText: 'Minha caixa' }).click();
+  await ana.locator('.pasta', { hasText: 'Caixa de Entrada' }).click();
+  await ana.locator('tr.linha-fluxo', { hasText: 'FME' }).waitFor();
+  await ana.locator('.pasta-config').click();
+  d = dialogo(ana);
+  await d.locator('button', { hasText: '+ Nova pasta' }).click();
+  dp = dialogo(ana);
+  await dp.locator('input[name=nome]').fill('Retenções');
+  await dp.locator('.m-assuntos label.check', { hasText: 'Retenções do mês' }).locator('input').check();
+  afirmar((await dp.locator('.avisos-roteiro .help').count()) === 0, 'na caixa pessoal de quem recebe as retenções, a pasta não tem aviso de roteiro');
+  await dp.locator('button[type=submit]', { hasText: 'Aplicar' }).click();
+  await d.locator('button[type=submit]', { hasText: 'Salvar as pastas' }).click();
+  await toast(ana, 'Pastas salvas');
+  await ana.locator('.pasta.pasta-pers', { hasText: 'Retenções' }).click();
+  await ana.locator('tr.linha-fluxo', { hasText: 'FME' }).waitFor();
+  ok('com a pasta na caixa pessoal da contadora, as retenções caem nela pela triagem');
+
   const inesperados = toastsErro.filter((t) => !/Senha incorreta/.test(t));
   afirmar(!inesperados.length, 'nenhum aviso de erro inesperado durante o roteiro' + (inesperados.length ? ': ' + inesperados.join(' | ') : ''));
   await browser.close();

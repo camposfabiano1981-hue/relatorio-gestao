@@ -705,3 +705,9 @@ tr.linha-fluxo[draggable="true"] { cursor: grab; }
 .porque-lista li.entra { border-color: #a9d8b8; background: #f1faf4; }
 .porque-marca { flex: none; width: 18px; font-weight: 700; color: var(--muted); }
 .porque-lista li.entra .porque-marca { color: #1e7a3c; }
+.fora-pasta { margin: 12px 0 0; padding: 8px 12px; border: 1px solid var(--line-soft); border-radius: 6px; background: #fafbfc; }
+.fora-pasta summary { cursor: pointer; font-weight: 600; }
+.fora-pasta ul { margin: 8px 0 0; padding-left: 18px; }
+.fora-pasta li { margin-bottom: 6px; }
+.aviso-roteiro p { margin: 0; }
+.avisos-roteiro .help { margin: 6px 0 0; }
