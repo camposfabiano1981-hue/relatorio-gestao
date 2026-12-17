@@ -415,6 +415,12 @@
   const semEu = (lista, uid) => (lista || []).filter((x) => x !== uid);
 
   /**
+   * Última movimentação que conta para as pastas das caixas (js/fluxos-pastas.js): a chegada (encaminhamento ou
+   * resposta) refaz a triagem; a informação de alguém de fora da caixa devolve o processo à Caixa de Entrada.
+   */
+  const mov = (c, tipo) => ({ seq: c.f.seq + 1, uid: c.u.uid, tipo });
+
+  /**
    * Efeito de cada ação no controle do processo (as regras conferem o mesmo). c = { f, u, o, setores, alvo, ST, FV }.
    * Devolve { campos, para, copia, extra (objeto), dadosJSON, resumo (texto do log) }.
    */
@@ -431,7 +437,7 @@
     encaminhamento: (c) => {
       const nova = c.o.etapa != null ? c.o.etapa : (c.f.etapa || 0) + 1;
       return {
-        campos: Object.assign({ etapa: nova }, efeitoDestino(c.u.uid, c.o.para, c.o.copia, c.setores, c.o.prazo)),
+        campos: Object.assign({ etapa: nova, mov: mov(c, 'chegada') }, efeitoDestino(c.u.uid, c.o.para, c.o.copia, c.setores, c.o.prazo)),
         para: c.o.para, copia: c.o.copia,
         dadosJSON: c.o.dadosJSON != null ? c.o.dadosJSON : null,
         extra: Object.assign({}, c.o.extra || {}, { de: c.f.etapa || 0, para: nova, prazoAnterior: c.f.prazo || null }),
@@ -441,7 +447,7 @@
     resposta: (c) => {
       const nova = c.o.etapa != null ? c.o.etapa : Math.max(0, (c.f.etapa || 0) - 1);
       return {
-        campos: Object.assign({ etapa: nova }, efeitoDestino(c.u.uid, c.o.para, c.o.copia, c.setores, c.o.prazo)),
+        campos: Object.assign({ etapa: nova, mov: mov(c, 'chegada') }, efeitoDestino(c.u.uid, c.o.para, c.o.copia, c.setores, c.o.prazo)),
         para: c.o.para, copia: c.o.copia,
         dadosJSON: c.o.dadosJSON != null ? c.o.dadosJSON : null,
         extra: Object.assign({}, c.o.extra || {}, { de: c.f.etapa || 0, para: nova, prazoAnterior: c.f.prazo || null }),
@@ -450,7 +456,7 @@
     },
     informacao: (c) => ({
       // avisa quem está com o processo e quem o abriu
-      campos: { naoLidoPor: semEu(uniq((c.f.emCaixaDe || []).concat(c.f.criadoPor || [])), c.u.uid).filter((x) => (c.f.acesso || []).includes(x)) },
+      campos: { naoLidoPor: semEu(uniq((c.f.emCaixaDe || []).concat(c.f.criadoPor || [])), c.u.uid).filter((x) => (c.f.acesso || []).includes(x)), mov: mov(c, 'info') },
       para: [], copia: [], extra: c.o.extra || null,
       resumo: `Acrescentou informação ao processo ${c.titulo}`,
     }),
@@ -621,16 +627,39 @@
       } else {
         const b = db.batch();
         t = await escrever(b, null);
-        await b.commit();
+        try {
+          await b.commit();
+        } catch (e) {
+          // regras anteriores às pastas (17/12/2026) ainda publicadas: grava sem a marca da movimentação
+          if (e.code !== 'permission-denied' || !ef.campos || !('mov' in ef.campos)) throw e;
+          delete ef.campos.mov;
+          const b2 = db.batch();
+          t = await escrever(b2, null);
+          await b2.commit();
+        }
       }
     } catch (e) {
       if (!e.code) throw e;
+      // A gravação pode ter sido aplicada mesmo com o erro: a resposta se perde quando a conexão é refeita (por
+      // exemplo, logo depois de confirmar a senha) e a nova tentativa é recusada. Confere no servidor antes de acusar.
+      const feito = await jaGravado(ref, seq, tipo, usuario.uid, numerar);
+      if (feito) return feito;
       if (['permission-denied', 'aborted', 'failed-precondition'].includes(e.code)) {
         throw new Error('O servidor recusou o trâmite. O processo pode ter sido alterado por outra pessoa ou a situação mudou; a tela foi atualizada, confira e tente novamente.');
       }
       throw erro(e);
     }
     return { seq, hash: t.hash, docNumero: numeroDado };
+  }
+
+  /** O trâmite seq já está no servidor, deste autor e deste tipo? Devolve o mesmo resultado de tramitar() ou null. */
+  async function jaGravado(ref, seq, tipo, uid, numerar) {
+    try {
+      const tr = await ref.collection('tramites').doc('t-' + seq).get({ source: 'server' });
+      if (!tr.exists || tr.data().uid !== uid || tr.data().tipo !== tipo) return null;
+      const ctrl = numerar ? (await ref.get({ source: 'server' })).data() : null;
+      return { seq, hash: tr.data().hash, docNumero: ctrl ? ctrl.docTexto || (ctrl.docNumero ? M.numeroDoc(ctrl) : null) : null };
+    } catch (e) { return null; }
   }
 
   /** Registra o recebimento r = { destino, encSeq } (de recebimentosPendentes), sem pedir a senha. */

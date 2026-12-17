@@ -12,6 +12,7 @@
   const M = RG.fluxosModelos;
   const UI = RG.ui;
   const X = RG.fluxosUI;
+  const P = RG.fluxosPastas;
   const { por, cat } = X;
 
   const PASTAS = { entrada: 'Caixa de Entrada', enviados: 'Itens Enviados', rascunhos: 'Rascunhos', arquivados: 'Arquivados' };
@@ -218,6 +219,11 @@
 
     const $caixas = h('div', { class: 'caixas', role: 'tablist', 'aria-label': 'Caixas' });
     const $pastas = h('div', { class: 'pastas', role: 'tablist', 'aria-label': 'Pastas' });
+    const $subpastas = h('div', { class: 'subpastas', 'aria-label': 'Subpastas', hidden: true });
+    // pastas personalizadas de cada caixa (js/fluxos-pastas.js): caixa → { pastas, colocados }
+    const pcfg = {};
+    const pOuvintes = {};
+    let pastasFalha = null;
     const $filtros = h('div', { class: 'filtros' });
     const $lote = h('div', { class: 'lote', hidden: true });
     const $lista = h('div');
@@ -231,7 +237,7 @@
         h('div', { class: 'pag-acoes' },
           h('button', { type: 'button', class: 'btn', onclick: () => dialogoComunicacao(est) }, '+ Nova comunicação'),
           h('button', { type: 'button', class: 'btn primary', onclick: () => dialogoNovo(est, { competencia: compAcomp }) }, '+ Novo processo'))),
-      $erro, $caixas, $pastas, $filtros, $lote, $lista));
+      $erro, $caixas, $pastas, $subpastas, $filtros, $lote, $lista));
 
     const busca = h('input', { type: 'search', placeholder: 'Buscar por número, título, assunto ou nome…', 'aria-label': 'Buscar', oninput: (e) => { filtro.busca = X.semAcento(e.target.value.trim()); desenharLista(); } });
     const selModo = h('select', { 'aria-label': 'Filtro', onchange: (e) => { filtro.modo = e.target.value; desenharLista(); } }, FILTROS.map(([k, v]) => h('option', { value: k }, v)));
@@ -249,23 +255,54 @@
       return l;
     }
 
+    const comPastas = (c) => c === 'pessoal' || c.startsWith('setor:');
     const pastasDaCaixa = () => (caixa === 'pessoal' ? ['entrada', 'enviados', 'rascunhos', 'arquivados'] : caixa.startsWith('setor:') ? ['entrada', 'enviados', 'arquivados'] : []);
-    const pastaNaCaixa = (f, c) => (c === 'pessoal' ? F.pastaPessoal(f, u.uid) : c.startsWith('setor:') ? F.pastaSetor(f, c.slice(6)) : 'todos');
+    /** Pasta-padrão do processo na caixa (entrada, enviados, rascunhos, arquivados), sem as pastas personalizadas. */
+    const baseNaCaixa = (f, c) => (c === 'pessoal' ? F.pastaPessoal(f, u.uid) : c.startsWith('setor:') ? F.pastaSetor(f, c.slice(6)) : 'todos');
+    /** Quem é da caixa: a pessoa, ou os membros do setor (a informação deles não devolve o processo à entrada). */
+    const genteDaCaixa = (c) => (c === 'pessoal' ? [u.uid] : (((est.setores || []).find((s) => s.id === c.slice(6)) || {}).membrosUids || []));
+    // a pasta de cada processo é calculada uma vez por desenho
+    let memo = new Map();
+    function situar(f, c) {
+      const k = c + '|' + f.id;
+      if (memo.has(k)) return memo.get(k);
+      const b = baseNaCaixa(f, c);
+      let r = { pasta: b, voltou: null };
+      if (b === 'entrada' && pcfg[c] && pcfg[c].pastas.length) {
+        const x = P.pastaDe(f, pcfg[c], genteDaCaixa(c));
+        r = { pasta: x.pasta === 'entrada' ? 'entrada' : 'p:' + x.pasta, voltou: x.voltou };
+      }
+      memo.set(k, r);
+      return r;
+    }
+    const pastaNaCaixa = (f, c) => situar(f, c).pasta;
+    /** A pasta é uma das personalizadas ('p:<id>')? (A pasta-padrão pode ser null: o processo não aparece na caixa.) */
+    const emPasta = (p) => typeof p === 'string' && p.startsWith('p:');
     const naoLido = (f) => (f.naoLidoPor || []).includes(u.uid);
     const naCaixa = (c, p) => (est.fluxos || []).filter((f) => pastaNaCaixa(f, c) === p);
+    /** Processos numa pasta personalizada, contando as subpastas dela. */
+    function naPasta(c, id) {
+      const ids = P.subarvore(pcfg[c] ? pcfg[c].pastas : [], id);
+      return (est.fluxos || []).filter((f) => { const p = pastaNaCaixa(f, c); return emPasta(p) && ids.has(p.slice(2)); });
+    }
+    const pastasPers = () => (pcfg[caixa] ? pcfg[caixa].pastas : []);
+    const podeGerenciar = () => caixa === 'pessoal' || (caixa.startsWith('setor:') && master);
 
     function validar() {
       const ids = caixasDisponiveis().map((c) => c.id);
       if (!ids.includes(caixa)) caixa = 'pessoal';
       const ps = pastasDaCaixa();
-      if (ps.length && !ps.includes(pasta)) pasta = 'entrada';
+      // a pasta personalizada escolhida vale enquanto existir (e espera as pastas da caixa chegarem do servidor)
+      if (pasta.startsWith('p:')) { if (!comPastas(caixa) || (pcfg[caixa] !== undefined && !pastasPers().some((x) => x.id === pasta.slice(2)))) pasta = 'entrada'; }
+      else if (ps.length && !ps.includes(pasta)) pasta = 'entrada';
     }
 
     function desenharCaixas() {
       validar();
       $caixas.innerHTML = '';
       caixasDisponiveis().forEach((c) => {
-        const nao = c.id === 'pessoal' || c.id.startsWith('setor:') ? naCaixa(c.id, 'entrada').filter(naoLido).length : 0;
+        // os não lidos da caixa contam também os que a triagem levou para as pastas
+        const nao = comPastas(c.id) ? (est.fluxos || []).filter((f) => baseNaCaixa(f, c.id) === 'entrada' && naoLido(f)).length : 0;
         por($caixas, h('button', {
           type: 'button', role: 'tab', class: 'caixa-aba' + (c.id === caixa ? ' ativa' : ''), 'aria-selected': c.id === caixa ? 'true' : 'false', title: c.titulo || null,
           onclick: () => { caixa = c.id; marcados.clear(); RG.storage.setPref('fluxos-caixa', c.id); atualizar(); },
@@ -273,17 +310,95 @@
       });
     }
 
+    function irPara(p) { pasta = p; marcados.clear(); RG.storage.setPref('fluxos-pasta', p); desenharPastas(); desenharLista(); }
+
+    /** Arrastar processos da lista até uma pasta (como no FlowDocs). */
+    const TIPO_ARRASTE = 'application/x-rg-fluxos';
+    function alvoDeArraste(el, destino) {
+      el.addEventListener('dragover', (e) => { if (e.dataTransfer.types.includes(TIPO_ARRASTE)) { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; el.classList.add('alvo-arraste'); } });
+      el.addEventListener('dragleave', () => el.classList.remove('alvo-arraste'));
+      el.addEventListener('drop', (e) => {
+        el.classList.remove('alvo-arraste');
+        let ids = [];
+        try { ids = JSON.parse(e.dataTransfer.getData(TIPO_ARRASTE) || '[]'); } catch (er) { ids = []; }
+        if (!ids.length) return;
+        e.preventDefault();
+        moverPara(ids, destino);
+      });
+      return el;
+    }
+
     function desenharPastas() {
       $pastas.innerHTML = '';
+      $subpastas.innerHTML = '';
       $pastas.hidden = !pastasDaCaixa().length;
+      $subpastas.hidden = true;
+      if (!pastasDaCaixa().length) return;
+      const pers = pastasPers();
+      const arv = P.arvore(pers);
+      const atual = pasta.startsWith('p:') ? arv.find((x) => x.pasta.id === pasta.slice(2)) : null;
+      const topoAtivo = atual ? atual.caminho[0] : null;
+      const aba = (chave, rotulo, itens, ativa, o) => {
+        const nao = itens.filter(naoLido).length;
+        const b = h('button', {
+          type: 'button', role: 'tab', class: 'pasta' + (o && o.pers ? ' pasta-pers' : '') + (ativa ? ' ativa' : ''), 'aria-selected': ativa ? 'true' : 'false',
+          title: o && o.titulo ? o.titulo : null, onclick: () => irPara(chave),
+        }, o && o.pers ? h('span', { class: 'pasta-ico', 'aria-hidden': 'true' }) : null, rotulo, h('span', { class: 'pasta-n' }, itens.length), nao ? h('span', { class: 'badge', title: 'Não lidos' }, nao) : null);
+        return o && o.destino ? alvoDeArraste(b, o.destino) : b;
+      };
       pastasDaCaixa().forEach((p) => {
-        const itens = naCaixa(caixa, p);
-        const nao = p === 'entrada' ? itens.filter(naoLido).length : 0;
-        por($pastas, h('button', {
-          type: 'button', role: 'tab', class: 'pasta' + (p === pasta ? ' ativa' : ''), 'aria-selected': p === pasta ? 'true' : 'false',
-          onclick: () => { pasta = p; marcados.clear(); RG.storage.setPref('fluxos-pasta', p); desenharPastas(); desenharLista(); },
-        }, PASTAS[p], h('span', { class: 'pasta-n' }, itens.length), nao ? h('span', { class: 'badge', title: 'Não lidos' }, nao) : null));
+        por($pastas, aba(p, PASTAS[p], naCaixa(caixa, p), p === pasta, p === 'entrada' && pers.length ? { destino: 'entrada' } : null));
+        // as pastas personalizadas ficam logo depois da Caixa de Entrada
+        if (p === 'entrada') {
+          arv.filter((x) => x.nivel === 1).forEach((x) => por($pastas, aba('p:' + x.pasta.id, x.pasta.nome, naPasta(caixa, x.pasta.id), x.pasta.id === topoAtivo,
+            { pers: true, destino: x.pasta.id, titulo: P.temTriagem(x.pasta) ? 'Pasta com triagem automática' : 'Pasta' })));
+        }
       });
+      if (podeGerenciar()) {
+        por($pastas, h('button', { type: 'button', class: 'pasta pasta-config', title: 'Criar e organizar as pastas desta caixa', onclick: gerenciarPastas }, '⚙ Pastas'));
+      }
+      // subpastas da pasta escolhida
+      const filhas = topoAtivo ? arv.filter((x) => x.caminho[0] === topoAtivo && x.nivel > 1) : [];
+      if (!filhas.length) return;
+      $subpastas.hidden = false;
+      const chip = (id, rotulo, itens, nivel) => {
+        const nao = itens.filter(naoLido).length;
+        return alvoDeArraste(h('button', {
+          type: 'button', class: 'subpasta' + (pasta === 'p:' + id ? ' ativa' : ''), style: nivel > 2 ? `margin-left:${(nivel - 2) * 10}px` : null,
+          'aria-pressed': pasta === 'p:' + id ? 'true' : 'false', onclick: () => irPara('p:' + id),
+        }, rotulo, h('span', { class: 'pasta-n' }, itens.length), nao ? h('span', { class: 'badge', title: 'Não lidos' }, nao) : null), id);
+      };
+      const topo = arv.find((x) => x.pasta.id === topoAtivo);
+      por($subpastas, chip(topoAtivo, 'Toda a pasta', naPasta(caixa, topoAtivo), 1),
+        filhas.map((x) => chip(x.pasta.id, (x.nivel > 2 ? '› ' : '') + x.pasta.nome, naPasta(caixa, x.pasta.id), x.nivel)));
+      $subpastas.setAttribute('aria-label', `Subpastas de ${topo.pasta.nome}`);
+    }
+
+    async function gerenciarPastas() {
+      if (pastasFalha) { RG.toast(pastasFalha, 'erro'); return; }
+      if (!(await esperarDados(est, ['assuntos', 'ugs', 'setores', 'fluxos']))) return;
+      const c = caixasDisponiveis().find((x) => x.id === caixa);
+      await P.gerenciar({
+        caixa, rotulo: caixa === 'pessoal' ? 'Minha caixa' : (c && (c.titulo || c.rotulo)) || 'Setor',
+        pastas: pastasPers(), assuntos: est.assuntos, ugs: est.ugs, setores: est.setores,
+        contar: (ids) => (est.fluxos || []).filter((f) => { const p = pastaNaCaixa(f, caixa); return emPasta(p) && ids.has(p.slice(2)); }).length,
+      });
+    }
+
+    /** Move os processos (ids) para a pasta da caixa atual ('entrada' = Caixa de Entrada). */
+    async function moverPara(ids, destino) {
+      if (!comPastas(caixa)) return;
+      const todos = (est.fluxos || []).filter((f) => ids.includes(f.id));
+      const alvo = todos.filter((f) => baseNaCaixa(f, caixa) === 'entrada');
+      const fora = todos.length - alvo.length;
+      const nomeDest = destino === 'entrada' ? 'Caixa de Entrada' : P.nomeDaPasta(pastasPers(), destino);
+      if (!alvo.length) { RG.toast('Só os processos da Caixa de Entrada (e das pastas dela) podem ser movidos. Itens enviados, rascunhos e arquivados ficam onde estão.', 'erro'); return; }
+      try {
+        await P.mover(caixa, alvo, destino);
+        RG.toast(`${alvo.length === 1 ? '1 processo movido' : `${alvo.length} processos movidos`} para “${nomeDest}”.${fora ? ` ${fora} fora da Caixa de Entrada não ${fora === 1 ? 'foi movido' : 'foram movidos'}.` : ''}`);
+        marcados.clear();
+        desenharLote();
+      } catch (e) { RG.toast(e.message, 'erro'); }
     }
 
     function desenharAssuntos() {
@@ -296,9 +411,11 @@
     // --- Lista ---
 
     function visiveis() {
+      const ids = pasta.startsWith('p:') ? P.subarvore(pastasPers(), pasta.slice(2)) : null;
       let l = (est.fluxos || []).filter((f) => {
+        if (caixa === 'todos') return true;
         const p = pastaNaCaixa(f, caixa);
-        return caixa === 'todos' ? true : p === pasta;
+        return ids ? emPasta(p) && ids.has(p.slice(2)) : p === pasta;
       });
       if (filtro.assunto) l = l.filter((f) => f.assuntoId === filtro.assunto);
       const m = filtro.modo;
@@ -328,7 +445,12 @@
       const marca = (lido) => async () => {
         try { const n = await F.marcarLidos(alvo(), lido); RG.toast(`${n} processo(s) marcado(s) como ${lido ? 'lido(s)' : 'não lido(s)'}.`); marcados.clear(); desenharLote(); desenharLista(); } catch (e) { RG.toast(e.message, 'erro'); }
       };
+      const arv = comPastas(caixa) ? P.arvore(pastasPers()) : [];
+      const menuMover = arv.length ? X.menuSuspenso('Mover para', [{ rotulo: 'Caixa de Entrada', acao: () => moverPara([...marcados], 'entrada') }, null]
+        .concat(arv.map((x) => ({ rotulo: '\u00a0\u00a0'.repeat(x.nivel - 1) + (x.nivel > 1 ? '› ' : '') + x.pasta.nome, acao: () => moverPara([...marcados], x.pasta.id) }))), { titulo: 'Guardar os selecionados numa pasta desta caixa' }) : null;
+      if (menuMover) menuMover.querySelector('button').classList.add('small');
       por($lote, h('strong', {}, `${marcados.size} selecionado(s)`),
+        menuMover,
         h('button', { type: 'button', class: 'btn small', onclick: marca(true) }, 'Marcar como lido'),
         h('button', { type: 'button', class: 'btn small', onclick: marca(false) }, 'Marcar como não lido'),
         h('button', { type: 'button', class: 'btn small', onclick: () => { marcados.clear(); desenharLote(); desenharLista(); } }, 'Limpar seleção'));
@@ -371,13 +493,27 @@
       } else if (meu && (caixa === 'pessoal') && (f.status !== 'arquivado' || arq)) {
         botao = h('button', { type: 'button', class: 'btn small', title: arq ? 'Devolver à sua caixa' : 'Tirar só da sua caixa de entrada', onclick: async (e) => { e.stopPropagation(); try { await F.arquivarParaMim(f, !arq); } catch (er) { RG.toast(er.message, 'erro'); } } }, arq ? 'Desarquivar' : 'Arquivar para mim');
       }
-      return h('tr', { class: 'linha-fluxo' + (nao ? ' nao-lido' : ''), tabindex: 0, onclick: abrir, onkeydown: (e) => { if (e.key === 'Enter' && e.target === e.currentTarget) abrir(); } },
+      // processo guardado numa pasta que voltou à Caixa de Entrada porque alguém de fora da caixa acrescentou informação
+      const sit = comPastas(caixa) ? situar(f, caixa) : { voltou: null };
+      const voltou = sit.voltou && pastasPers().some((x) => x.id === sit.voltou) ? sit.voltou : null;
+      const nomeVoltou = voltou ? P.nomeDaPasta(pastasPers(), voltou) : '';
+      // arrastar até uma pasta (só o que está na Caixa de Entrada desta caixa e se ela tem pastas)
+      const arrasta = comPastas(caixa) && pastasPers().length && baseNaCaixa(f, caixa) === 'entrada';
+      const aoArrastar = (e) => {
+        const ids = marcados.has(f.id) ? [...marcados] : [f.id];
+        e.dataTransfer.setData(TIPO_ARRASTE, JSON.stringify(ids));
+        e.dataTransfer.setData('text/plain', ids.length > 1 ? `${ids.length} processos` : F.rotuloNumero(f));
+        e.dataTransfer.effectAllowed = 'move';
+      };
+      return h('tr', { class: 'linha-fluxo' + (nao ? ' nao-lido' : ''), tabindex: 0, draggable: arrasta ? 'true' : null, ondragstart: arrasta ? aoArrastar : null, onclick: abrir, onkeydown: (e) => { if (e.key === 'Enter' && e.target === e.currentTarget) abrir(); } },
         h('td', { class: 'col-sel', onclick: (e) => e.stopPropagation() }, h('input', { type: 'checkbox', 'aria-label': 'Selecionar', checked: marcados.has(f.id) || null, onchange: (e) => { if (e.target.checked) marcados.add(f.id); else marcados.delete(f.id); desenharLote(); } })),
         h('td', { class: 'col-fav', onclick: (e) => e.stopPropagation() }, meu ? h('button', { type: 'button', class: 'fav' + (fav ? ' ligado' : ''), title: fav ? 'Remover dos favoritos' : 'Marcar como favorito', 'aria-label': fav ? 'Remover dos favoritos' : 'Marcar como favorito', onclick: async () => { try { await F.favoritar(f, !fav); } catch (er) { RG.toast(er.message, 'erro'); } } }, fav ? '★' : '☆') : null),
         h('td', { class: 'num-proc' }, F.rotuloNumero(f)),
         h('td', {}, nao ? h('span', { class: 'ponto', title: 'Não lido', 'aria-label': 'Não lido' }) : null,
           h('a', { href: '#/fluxos/' + f.id, onclick: (e) => e.stopPropagation() }, f.titulo), nao ? h('span', { class: 'etiqueta-novo' }, 'Novo') : null,
-          h('div', { class: 'help' }, cat(f.assuntoNome, f.criadoPorNome ? `aberto por ${f.criadoPorNome}` : ''))),
+          voltou ? h('span', { class: 'etiqueta-voltou', title: `Estava na pasta “${nomeVoltou}” e voltou para a Caixa de Entrada porque alguém de fora da caixa acrescentou informação.` }, 'Informação nova') : null,
+          h('div', { class: 'help' }, cat(f.assuntoNome, f.criadoPorNome ? `aberto por ${f.criadoPorNome}` : ''),
+            voltou ? h('span', { class: 'voltou-acao' }, ' · ', h('button', { type: 'button', class: 'link', title: `Guardar de novo na pasta “${nomeVoltou}”`, onclick: (e) => { e.stopPropagation(); moverPara([f.id], voltou); } }, `devolver à pasta “${nomeVoltou}”`)) : null)),
         h('td', {}, f.status === 'tramitando' ? (com.join(', ') || '—') : f.status === 'rascunho' ? h('span', { class: 'help' }, 'Autor') : '—'),
         h('td', {}, X.seloSituacao(f)),
         h('td', {}, X.textoPrazo(f)),
@@ -434,19 +570,50 @@
           h('tbody', {}, linhas))) : h('div', { class: 'empty-state' }, 'Nenhuma UG cadastrada.'));
     }
 
-    function atualizar() { desenharCaixas(); desenharPastas(); desenharAssuntos(); desenharLista(); }
+    function atualizar() { memo = new Map(); desenharCaixas(); desenharPastas(); desenharAssuntos(); desenharLista(); podar(); }
+
+    // --- Pastas personalizadas: um ouvinte por caixa (a pessoal e a de cada setor do usuário) ---
+
+    function assinarPastas() {
+      const ids = caixasDisponiveis().map((c) => c.id).filter(comPastas);
+      Object.keys(pOuvintes).filter((c) => !ids.includes(c)).forEach((c) => { pOuvintes[c](); delete pOuvintes[c]; delete pcfg[c]; });
+      ids.filter((c) => !pOuvintes[c]).forEach((c) => {
+        pOuvintes[c] = P.assinar(c, (cfg) => { pcfg[c] = cfg; podados.delete(c); atualizar(); }, (msg, e) => {
+          // sem as regras novas publicadas, as caixas continuam funcionando, só sem as pastas
+          pcfg[c] = null;
+          pastasFalha = e && e.code === 'permission-denied'
+            ? 'As pastas ainda não estão disponíveis: o contador precisa publicar as regras novas do Firestore (Firestore › Regras).'
+            : `Não foi possível ler as pastas: ${msg}`;
+          atualizar();
+        });
+      });
+    }
+
+    // esquece os processos movidos que já foram arquivados (uma vez por caixa a cada leitura das pastas)
+    const podados = new Set();
+    function podar() {
+      if (!est.fluxos) return;
+      Object.keys(pcfg).forEach((c) => {
+        const cfg = pcfg[c];
+        if (!cfg || podados.has(c) || !Object.keys(cfg.colocados || {}).length) return;
+        podados.add(c);
+        P.limpar(c, cfg, est.fluxos, (f) => baseNaCaixa(f, c));
+      });
+    }
+
+    assinarPastas();
     atualizar();
 
     const falha = (m) => { est.erro = m; desenharLista(); };
     const paradas = [
       F.assinarFluxos((l) => { est.fluxos = l; atualizar(); if (master) F.registrarNumerosAntigos(l); }, falha),
       N.assinarTodasUGs((l) => { est.ugs = l; atualizar(); }, falha),
-      F.assinarSetores((l) => { est.setores = l; atualizar(); }, falha),
+      F.assinarSetores((l) => { est.setores = l; assinarPastas(); atualizar(); }, falha),
       F.assinarAssuntos((l) => { est.assuntos = l; F.garantirAssuntoGeral(l); desenharLista(); }, falha),
       // o timbrado só é usado nas comunicações: se a leitura falhar, as demais telas continuam funcionando
       RG.timbrado.assinar((l) => { est.timbrados = l; }, () => { est.timbrados = []; }),
     ];
-    return () => paradas.forEach((p) => p());
+    return () => { paradas.forEach((p) => p()); Object.values(pOuvintes).forEach((p) => p()); };
   }
 
   RG.fluxosCaixas = { renderCaixas, dialogoNovo, dialogoComunicacao, assuntosAbriveis };

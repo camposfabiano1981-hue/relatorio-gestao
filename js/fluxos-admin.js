@@ -80,8 +80,13 @@
   }
 
   function renderSetores($app) {
-    const est = { setores: null, usuarios: null, erro: null };
+    const est = { setores: null, usuarios: null, assuntos: null, ugs: null, erro: null };
     document.title = 'Setores – Fluxos';
+    /** Pastas da caixa do setor, com triagem automática (js/fluxos-pastas.js): só o contador as organiza. */
+    async function pastasDoSetor(s) {
+      if (!est.assuntos || !est.ugs) { RG.toast('Carregando os assuntos e as UGs… tente de novo em instantes.'); return; }
+      await RG.fluxosPastas.gerenciarSetor(s, { assuntos: est.assuntos, ugs: est.ugs, setores: est.setores });
+    }
     function desenhar() {
       if (est.erro) { pagina($app, 'setores', 'Setores', '', null, h('div', { class: 'notice warn' }, est.erro)); return; }
       if (!est.setores || !est.usuarios) { pagina($app, 'setores', 'Setores', 'Estrutura administrativa usada nas caixas de entrada dos Fluxos.', null, UI.carregando()); return; }
@@ -99,7 +104,8 @@
             h('td', {}, s.abrev || '—'),
             h('td', {}, (s.membros || []).length ? (s.membros || []).map((m) => `${m.nome} (${m.cargo})`).join('; ') : h('span', { class: 'n-erro' }, 'sem membros')),
             h('td', {}, s.ativo !== false ? h('span', { class: 'selo sit-ok' }, 'Ativo') : h('span', { class: 'selo' }, 'Inativo')),
-            h('td', { class: 'act' }, h('button', { type: 'button', class: 'btn small', onclick: () => dialogoSetor(est, s) }, 'Editar')))))))
+            h('td', { class: 'act' }, h('button', { type: 'button', class: 'btn small', onclick: () => dialogoSetor(est, s) }, 'Editar'),
+              h('button', { type: 'button', class: 'btn small', title: `Pastas da caixa do setor ${s.nome}, com triagem automática`, onclick: () => pastasDoSetor(s) }, 'Pastas')))))))
           : h('div', { class: 'empty-state' }, 'Nenhum setor cadastrado. Comece pelo Setor de Contabilidade e pelo GAF de cada unidade.'));
     }
     desenhar();
@@ -107,6 +113,9 @@
     const paradas = [
       F.assinarSetores((l) => { est.setores = l; desenhar(); }, falha),
       N.assinarUsuarios((l) => { est.usuarios = l; desenhar(); }, falha),
+      // só para as pastas dos setores (critérios da triagem)
+      F.assinarAssuntos((l) => { est.assuntos = l; }, () => { est.assuntos = []; }),
+      N.assinarUGs((l) => { est.ugs = l; }, () => { est.ugs = []; }),
     ];
     return () => paradas.forEach((p) => p());
   }

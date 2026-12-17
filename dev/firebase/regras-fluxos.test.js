@@ -525,6 +525,71 @@ test('sincronia: o contador ajusta quem tem o processo quando muda a lista de me
   await assertFails(db(MASTER).doc(`fluxos/${id}`).update({ emCaixaDe: ['master1'], status: 'rascunho' })); // só as listas
 });
 
+// ---------- Pastas personalizadas das caixas ----------
+
+const PASTA = (id, o = {}) => Object.assign({ id, nome: 'Pasta ' + id, superior: '', assuntos: [], ugs: [], remetentes: [] }, o);
+
+test('pastas da caixa pessoal: só a própria pessoa lê e grava; formato conferido', async () => {
+  const ref = (u, dono) => db(u).doc(`pastasUsuario/${dono}`);
+  const meu = (u, o = {}) => Object.assign({ pastas: [PASTA('p1', { assuntos: ['retencoes'] })], colocados: {}, atualizadoEm: ST(), atualizadoPor: u.uid }, o);
+  await assertSucceeds(ref(GER, 'ger1').set(meu(GER)));
+  await assertSucceeds(ref(GER, 'ger1').get());
+  await assertSucceeds(ref(GER, 'ger1').set({ colocados: { '2026-1': { p: 'p1', s: 3 } }, atualizadoEm: ST(), atualizadoPor: 'ger1' }, { merge: true }));
+  await assertSucceeds(ref(SERV, 'serv1').set(meu(SERV))); // o servidor de setor também organiza a sua caixa
+  await assertFails(ref(GER2, 'ger1').get());
+  await assertFails(ref(MASTER, 'ger1').get()); // nem o contador lê a caixa pessoal de outra pessoa
+  await assertFails(ref(GER2, 'ger1').set(meu(GER2)));
+  await assertFails(ref(null, 'ger1').get());
+  await assertFails(ref(GER, 'ger1').set(meu(GER, { atualizadoPor: 'ger2' })));
+  await assertFails(ref(GER, 'ger1').set(meu(GER, { atualizadoEm: agora() }))); // hora do cliente
+  await assertFails(ref(GER, 'ger1').set(meu(GER, { outro: 1 })));
+  await assertFails(ref(GER, 'ger1').set(meu(GER, { pastas: Array.from({ length: 61 }, (_, i) => PASTA('p' + i)) })));
+  await assertFails(ref(GER, 'ger1').set(meu(GER, { colocados: [] })));
+  await assertFails(ref(GER, 'ger1').delete());
+});
+
+test('pastas da caixa do setor: o contador cria e altera; os membros leem e só guardam os processos que movem', async () => {
+  const ref = (u, s) => db(u).doc(`pastasSetor/${s}`);
+  const pastas = [PASTA('reinf', { assuntos: ['retencoes'] }), PASTA('fme', { superior: 'reinf', ugs: ['ugA'] })];
+  await assertSucceeds(ref(MASTER, 'gafa').set({ pastas, colocados: {}, atualizadoEm: ST(), atualizadoPor: 'master1' })); // o contador não precisa ser do setor
+  await assertSucceeds(ref(GER, 'gafa').get());
+  await assertFails(ref(GER2, 'gafa').get()); // não é do setor
+  await assertSucceeds(ref(MASTER2, 'gafa').get());
+  const mover = (u, s, id, p) => ref(u, s).set({ colocados: { [id]: { p, s: 2 } }, atualizadoEm: ST(), atualizadoPor: u.uid }, { merge: true });
+  await assertSucceeds(mover(GER, 'gafa', '2026-1', 'fme'));
+  await assertSucceeds(ref(GER, 'gafa').update({ ['colocados.2026-1']: FV.delete(), atualizadoEm: ST(), atualizadoPor: 'ger1' }));
+  await assertFails(mover(GER2, 'gafa', '2026-1', 'fme'));
+  await assertFails(ref(GER, 'gafa').set({ pastas: [PASTA('minha')], atualizadoEm: ST(), atualizadoPor: 'ger1' }, { merge: true })); // pastas, só o contador
+  await assertFails(ref(GER, 'gafa').update({ pastas: [], atualizadoEm: ST(), atualizadoPor: 'ger1' }));
+  // o membro cria o documento do setor ao mover o primeiro processo, sem pastas
+  await assertSucceeds(mover(GER2, 'gafb', '2026-2', 'entrada'));
+  await assertFails(ref(GER, 'gafb').get());
+  await assertFails(ref(GER2, 'cont').set({ pastas: [], colocados: {}, atualizadoEm: ST(), atualizadoPor: 'ger2' })); // setor alheio
+  await assertFails(ref(MASTER, 'gafa').delete());
+});
+
+test('movimentação para as pastas: a chegada (encaminhar e responder) e a informação gravam quem e quando; nada mais', async () => {
+  const id = await comoTramitando();
+  const mov = async (u, tipo, o = {}) => ({ mov: Object.assign({ seq: (await ler(id)).seq + 1, uid: u.uid, tipo }, o) });
+  await assertFails(encaminhar(db(MASTER), MASTER, id, ['ger2'], { campos: await mov(MASTER, 'info') }));
+  await assertFails(encaminhar(db(MASTER), MASTER, id, ['ger2'], { campos: await mov(MASTER, 'chegada', { uid: 'ger1' }) }));
+  await assertFails(encaminhar(db(MASTER), MASTER, id, ['ger2'], { campos: await mov(MASTER, 'chegada', { seq: 9 }) }));
+  await assertFails(encaminhar(db(MASTER), MASTER, id, ['ger2'], { campos: await mov(MASTER, 'chegada', { extra: 1 }) }));
+  await assertSucceeds(encaminhar(db(MASTER), MASTER, id, ['ger2'], { campos: await mov(MASTER, 'chegada') }));
+  assert.deepEqual((await ler(id)).mov, { seq: 2, uid: 'master1', tipo: 'chegada' });
+  const info = async (u, tipo, o) => passo(db(u), u, id, 'informacao', Object.assign({ naoLidoPor: ['ger2'].filter((x) => x !== u.uid) }, await mov(u, tipo, o)), { tramite: { texto: 'Segue a nota complementar.' } });
+  await assertFails(info(GER, 'chegada'));
+  await assertFails(info(GER, 'info', { uid: 'ger2' }));
+  await assertSucceeds(info(GER, 'info'));
+  assert.deepEqual((await ler(id)).mov, { seq: 3, uid: 'ger1', tipo: 'info' });
+  await assertSucceeds(encaminhar(db(GER2), GER2, id, ['ger1'], { tipo: 'resposta', texto: 'Devolvo.', campos: await mov(GER2, 'chegada') }));
+  // fora da chegada e da informação, o campo não muda
+  await assertFails(passo(db(GER), GER, id, 'prazo', Object.assign({ prazo: '2026-12-20' }, await mov(GER, 'info'))));
+  await assertFails(db(GER).doc(`fluxos/${id}`).update({ mov: { seq: 4, uid: 'ger1', tipo: 'info' } }));
+  // o site anterior, que não grava o campo, continua encaminhando
+  await assertSucceeds(encaminhar(db(GER), GER, id, ['master1']));
+});
+
 // ---------- Integridade dos trâmites ----------
 
 test('trâmite: numeração contínua, autor, hora, selo ligado ao anterior e tipos válidos', async () => {

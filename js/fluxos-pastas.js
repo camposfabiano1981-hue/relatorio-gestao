@@ -1,0 +1,341 @@
+/*
+ * Pastas personalizadas das caixas dos Fluxos, como no FlowDocs: cada caixa (a pessoal e a de cada setor) pode ter
+ * pastas e subpastas. A pasta pode ter triagem automática (assunto, unidade gestora e remetente inicial): o processo
+ * que está na Caixa de Entrada e combina com ela vai direto para a pasta. Também se move o processo à mão (Mover para
+ * ou arrastando). Quando alguém de fora da caixa acrescenta informação a um processo guardado numa pasta, ele volta
+ * para a Caixa de Entrada.
+ *
+ * Gravação (regras em firestore.rules): pastasUsuario/{uid} (a própria pessoa) e pastasSetor/{sid} (o contador cria
+ * as pastas; os membros do setor só guardam os processos que movem). A pasta de cada processo é calculada aqui, no
+ * navegador, como as demais pastas das caixas (F.pastaPessoal, F.pastaSetor).
+ */
+(function (RG) {
+  'use strict';
+  const h = RG.h;
+  const N = RG.nuvem;
+  const F = RG.fluxos;
+  const UI = RG.ui;
+  const X = RG.fluxosUI;
+  const { por } = X;
+
+  const MAX_PASTAS = 60;
+  const MAX_NIVEL = 3;
+  const vazio = () => ({ pastas: [], colocados: {} });
+  const lista = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string' && x) : []);
+  const ALFA = 'abcdefghijklmnopqrstuvwxyz0123456789';
+  const novoId = () => 'p' + Array.from({ length: 8 }, () => ALFA[Math.floor(Math.random() * ALFA.length)]).join('');
+
+  // ---------- Dados ----------
+
+  /** caixa = 'pessoal' ou 'setor:<id>' (os mesmos nomes da tela das caixas). */
+  function docDaCaixa(caixa) {
+    const { db } = N.interno();
+    return caixa === 'pessoal' ? db.doc('pastasUsuario/' + N.usuario().uid) : db.doc('pastasSetor/' + String(caixa).slice(6));
+  }
+
+  const limparPasta = (p) => ({
+    id: String(p.id), nome: String(p.nome || '').trim().slice(0, 60), superior: String(p.superior || ''),
+    assuntos: lista(p.assuntos).slice(0, 50), ugs: lista(p.ugs).slice(0, 100), remetentes: lista(p.remetentes).slice(0, 50),
+  });
+
+  function normalizar(d) {
+    const c = vazio();
+    if (d && Array.isArray(d.pastas)) c.pastas = d.pastas.filter((p) => p && p.id && p.nome).map(limparPasta);
+    if (d && d.colocados && typeof d.colocados === 'object' && !Array.isArray(d.colocados)) c.colocados = d.colocados;
+    const ids = new Set(c.pastas.map((p) => p.id));
+    c.pastas.forEach((p) => { if (p.superior && !ids.has(p.superior)) p.superior = ''; });
+    return c;
+  }
+
+  function assinar(caixa, cb, falha) {
+    return docDaCaixa(caixa).onSnapshot((s) => cb(normalizar(s.exists ? s.data() : null)), (e) => falha && falha(N.mensagem(e), e));
+  }
+
+  async function ler(caixa) {
+    const { erro } = N.interno();
+    try { const s = await docDaCaixa(caixa).get(); return normalizar(s.exists ? s.data() : null); } catch (e) { throw erro(e); }
+  }
+
+  async function salvarPastas(caixa, pastas) {
+    const { usuario, ST, erro } = N.interno();
+    try { await docDaCaixa(caixa).set({ pastas: pastas.map(limparPasta), atualizadoEm: ST(), atualizadoPor: usuario.uid }, { merge: true }); } catch (e) { throw erro(e); }
+  }
+
+  /** Guarda os processos na pasta (ou na Caixa de Entrada: destino 'entrada'), com o número do trâmite atual. */
+  async function mover(caixa, fluxos, destino) {
+    const { usuario, ST, erro } = N.interno();
+    const colocados = {};
+    fluxos.forEach((f) => { colocados[f.id] = { p: destino, s: f.seq || 0 }; });
+    try { await docDaCaixa(caixa).set({ colocados, atualizadoEm: ST(), atualizadoPor: usuario.uid }, { merge: true }); } catch (e) { throw erro(e); }
+  }
+
+  /** Esquece os processos movidos que já foram arquivados (a lista não cresce sem fim). Só os visíveis na lista. */
+  async function limpar(caixa, cfg, fluxos, base) {
+    const porId = new Map((fluxos || []).map((f) => [f.id, f]));
+    const fora = Object.keys(cfg.colocados || {}).filter((id) => porId.has(id) && base(porId.get(id)) === 'arquivados');
+    if (!fora.length) return 0;
+    const { usuario, ST, FV } = N.interno();
+    const colocados = {};
+    fora.slice(0, 400).forEach((id) => { colocados[id] = FV().delete(); });
+    try { await docDaCaixa(caixa).set({ colocados, atualizadoEm: ST(), atualizadoPor: usuario.uid }, { merge: true }); } catch (e) { return 0; }
+    return fora.length;
+  }
+
+  // ---------- Árvore e triagem ----------
+
+  /** Pastas na ordem da árvore (cada pasta seguida das suas subpastas), com o nível (1 a 3) e o caminho de ids. */
+  function arvore(pastas) {
+    const out = [];
+    const visita = (sup, nivel, caminho) => pastas.filter((p) => (p.superior || '') === sup).forEach((p) => {
+      if (caminho.includes(p.id) || nivel > MAX_NIVEL) return;
+      out.push({ pasta: p, nivel, caminho: caminho.concat(p.id) });
+      visita(p.id, nivel + 1, caminho.concat(p.id));
+    });
+    visita('', 1, []);
+    return out;
+  }
+
+  /** Ids da pasta e de todas as subpastas dela. */
+  function subarvore(pastas, id) {
+    return new Set(arvore(pastas).filter((x) => x.caminho.includes(id)).map((x) => x.pasta.id));
+  }
+
+  /** Níveis abaixo da pasta (0 = sem subpastas). */
+  function altura(pastas, id) {
+    const a = arvore(pastas);
+    const eu = a.find((x) => x.pasta.id === id);
+    if (!eu) return 0;
+    return Math.max(0, ...a.filter((x) => x.caminho.includes(id)).map((x) => x.nivel - eu.nivel));
+  }
+
+  const CRITERIOS = [['remetentes', (f) => f.criadoPor], ['assuntos', (f) => f.assuntoId], ['ugs', (f) => f.ugId]];
+  const temTriagem = (p) => CRITERIOS.some(([c]) => (p[c] || []).length);
+
+  /**
+   * Pasta da triagem automática: a subpasta só recebe o que também combina com as pastas de cima; os critérios de
+   * tipos diferentes valem juntos e, no mesmo tipo, basta um. Se combinar com várias, vale a que tem mais critérios
+   * preenchidos (contando os das pastas de cima); empatando, a primeira da lista.
+   */
+  function triar(f, pastas) {
+    const porId = new Map(pastas.map((p) => [p.id, p]));
+    let melhor = null, nota = 0;
+    arvore(pastas).forEach(({ pasta, caminho }) => {
+      let n = 0;
+      for (const id of caminho) {
+        const p = porId.get(id);
+        for (const [campo, valor] of CRITERIOS) {
+          const l = p[campo] || [];
+          if (!l.length) continue;
+          if (!l.includes(valor(f))) return;
+          n++;
+        }
+      }
+      if (n > nota) { melhor = pasta.id; nota = n; }
+    });
+    return melhor;
+  }
+
+  /**
+   * Pasta personalizada de um processo que está na Caixa de Entrada da caixa. cfg = { pastas, colocados };
+   * gente = quem é da caixa (a pessoa ou os membros do setor). Devolve { pasta: id ou 'entrada', voltou: id da pasta
+   * de onde a informação nova o trouxe de volta }.
+   *  1. Movido à mão: fica na pasta escolhida (a Caixa de Entrada escolhida vale até o processo chegar de novo).
+   *  2. Sem isso, a triagem automática.
+   *  3. Informação acrescentada por alguém de fora da caixa depois de o processo ir para a pasta: volta à entrada.
+   */
+  function pastaDe(f, cfg, gente) {
+    const ids = new Set(cfg.pastas.map((p) => p.id));
+    const mv = f.mov && Number.isInteger(f.mov.seq) ? f.mov : null;
+    const novidade = mv && mv.tipo === 'info' && !(gente || []).includes(mv.uid) ? mv.seq : 0;
+    const chegada = mv && mv.tipo === 'chegada' ? mv.seq : 0;
+    let r = (cfg.colocados || {})[f.id];
+    if (r && (typeof r.p !== 'string' || !Number.isInteger(r.s))) r = null;
+    if (r && r.p === 'entrada' && r.s < chegada) r = null; // chegou de novo: a triagem volta a valer
+    const destino = r ? (r.p !== 'entrada' && ids.has(r.p) ? r.p : 'entrada') : (triar(f, cfg.pastas) || 'entrada');
+    if (destino !== 'entrada' && novidade > (r ? r.s : 0)) return { pasta: 'entrada', voltou: destino };
+    return { pasta: destino, voltou: null };
+  }
+
+  const nomeDaPasta = (pastas, id) => {
+    const a = arvore(pastas).find((x) => x.pasta.id === id);
+    if (!a) return '';
+    return a.caminho.map((i) => (pastas.find((p) => p.id === i) || {}).nome).join(' › ');
+  };
+
+  // ---------- Telas: gerenciar as pastas de uma caixa ----------
+
+  function nomes(o) {
+    const dir = F.montarDiretorio(o.setores || [], o.ugs || []);
+    return {
+      assunto: (id) => ((o.assuntos || []).find((a) => a.id === id) || {}).nome || id,
+      ug: (id) => { const g = (o.ugs || []).find((x) => x.id === id); return g ? g.sigla || g.nome : id; },
+      pessoa: (id) => (dir.get(id) || {}).nome || id,
+      dir,
+    };
+  }
+
+  function resumoCriterios(p, nm) {
+    const partes = [];
+    if (p.assuntos.length) partes.push((p.assuntos.length > 1 ? 'assuntos ' : 'assunto ') + p.assuntos.map(nm.assunto).join(' ou '));
+    if (p.ugs.length) partes.push((p.ugs.length > 1 ? 'UGs ' : 'UG ') + p.ugs.map(nm.ug).join(' ou '));
+    if (p.remetentes.length) partes.push('aberto por ' + p.remetentes.map(nm.pessoa).join(' ou '));
+    return partes.length ? 'Triagem: ' + partes.join(' e ') : 'Sem triagem automática (só Mover para ou arrastar)';
+  }
+
+  /** Caixas de marcar (o FormData do diálogo guarda só um valor por nome, então são lidas direto do formulário). */
+  function marcas(classe, itens, marcados) {
+    if (!itens.length) return h('p', { class: 'help' }, 'Nenhum cadastrado.');
+    return h('div', { class: 'lista-checks marcas ' + classe }, itens.map(([id, rotulo, detalhe]) => h('label', { class: 'check' },
+      h('input', { type: 'checkbox', value: id, checked: marcados.includes(id) || null }), h('span', {}, rotulo, detalhe ? h('small', {}, ' ' + detalhe) : null))));
+  }
+  const marcados = (form, classe) => [...form.querySelectorAll(`.marcas.${classe} input:checked`)].map((x) => x.value);
+
+  /** Diálogo de uma pasta (nova ou existente). Devolve a pasta alterada ou null. */
+  async function editarPasta(p, todas, o) {
+    const nm = nomes(o);
+    const proibidas = subarvore(todas, p.id);
+    const alt = altura(todas, p.id);
+    const supOpcoes = arvore(todas).filter((x) => !proibidas.has(x.pasta.id) && x.nivel + 1 + alt <= MAX_NIVEL);
+    const assuntos = (o.assuntos || []).filter((a) => a.ativo !== false || p.assuntos.includes(a.id))
+      .map((a) => [a.id, a.nome, a.ativo === false ? '(inativo)' : '']);
+    const ugs = (o.ugs || []).filter((g) => g.ativo !== false || p.ugs.includes(g.id))
+      .map((g) => [g.id, g.sigla ? `${g.sigla} – ${g.nome}` : g.nome, g.ativo === false ? '(inativa)' : '']);
+    const pessoas = [...nm.dir.values()].sort((a, b) => a.nome.localeCompare(b.nome, 'pt'))
+      .map((x) => ({ tipo: 'usuario', id: x.uid, nome: x.nome, detalhe: [x.cargo, x.setores.join(', ')].filter(Boolean).join(' · ') }));
+    const remet = X.seletorDestinos(pessoas, p.remetentes.map((id) => ({ tipo: 'usuario', id, nome: nm.pessoa(id) })),
+      { rotulo: 'Remetente inicial', dica: 'Digite o nome de quem abre o processo…', vazio: 'Qualquer pessoa.', max: 50 });
+
+    let res = null;
+    const r = await UI.dialogo({
+      titulo: p.nome ? `Pasta “${p.nome}”` : 'Nova pasta', largo: true,
+      corpo: [
+        h('label', { class: 'field full' }, h('span', { class: 'lbl' }, 'Nome da pasta'), h('input', { name: 'nome', maxlength: 60, required: true, value: p.nome, placeholder: 'Ex.: EFD-Reinf' })),
+        h('label', { class: 'field full' }, h('span', { class: 'lbl' }, 'Dentro da pasta'),
+          h('select', { name: 'superior' }, h('option', { value: '' }, '(nenhuma: pasta principal)'),
+            supOpcoes.map((x) => h('option', { value: x.pasta.id, selected: x.pasta.id === p.superior || null }, '— '.repeat(x.nivel - 1) + x.pasta.nome)))),
+        h('h3', { class: 'dlg-sub' }, 'Triagem automática'),
+        h('p', { class: 'help' }, 'Os processos da Caixa de Entrada que combinam com os critérios abaixo vão direto para esta pasta. Deixe tudo em branco para uma pasta só de organização manual (Mover para ou arrastar). Critérios de tipos diferentes valem juntos (por exemplo, o assunto e a UG); dentro de um mesmo tipo, basta um. A subpasta só recebe o que também combina com a pasta de cima.'),
+        h('div', { class: 'field full' }, h('span', { class: 'lbl' }, 'Assuntos'), marcas('m-assuntos', assuntos, p.assuntos)),
+        h('div', { class: 'field full' }, h('span', { class: 'lbl' }, 'Unidades gestoras do processo'), marcas('m-ugs', ugs, p.ugs)),
+        h('div', { class: 'field full' }, h('span', { class: 'lbl' }, 'Remetente inicial (quem abriu o processo)'), remet.el),
+      ],
+      botoes: [{ rotulo: 'Cancelar', valor: null }, { rotulo: 'Aplicar', valor: 'ok', primario: true, enviar: true }],
+      validar: (d, form) => {
+        const nome = String(d.nome || '').trim().replace(/\s+/g, ' ');
+        if (!nome) return 'Informe o nome da pasta.';
+        const superior = d.superior || '';
+        const igual = todas.find((x) => x.id !== p.id && (x.superior || '') === superior && x.nome.toLowerCase() === nome.toLowerCase());
+        if (igual) return `Já existe a pasta “${igual.nome}” neste nível. Escolha outro nome.`;
+        res = limparPasta({ id: p.id, nome, superior, assuntos: marcados(form, 'm-assuntos'), ugs: marcados(form, 'm-ugs'), remetentes: remet.valor().map((x) => x.id) });
+        return null;
+      },
+    });
+    return r ? res : null;
+  }
+
+  /**
+   * Diálogo para criar, editar, ordenar e excluir as pastas de uma caixa. o = { caixa, rotulo, pastas, assuntos, ugs,
+   * setores, contar(ids) → número de processos nessas pastas (opcional) }. Grava ao confirmar. Devolve true se gravou.
+   */
+  async function gerenciar(o) {
+    let todas = (o.pastas || []).map((p) => limparPasta(p));
+    const nm = nomes(o);
+    const $arv = h('div', { class: 'pastas-arvore' });
+    const $n = h('span', { class: 'help' });
+
+    function trocar(a, b) {
+      const i = todas.indexOf(a), j = todas.indexOf(b);
+      todas[i] = b; todas[j] = a;
+      desenhar();
+    }
+
+    async function editar(p) {
+      const novo = await editarPasta(p, todas, o);
+      if (!novo) return;
+      const i = todas.findIndex((x) => x.id === p.id);
+      if (i >= 0) {
+        // mudou de pasta de cima: vai para o fim das irmãs novas
+        if (todas[i].superior !== novo.superior) { todas.splice(i, 1); todas.push(novo); } else todas[i] = novo;
+      } else todas.push(novo);
+      desenhar();
+    }
+
+    async function excluir(p) {
+      const ids = subarvore(todas, p.id);
+      const subs = ids.size - 1;
+      const n = o.contar ? o.contar(ids) : null;
+      const ok = await UI.confirmar([
+        `Excluir a pasta “${p.nome}”${subs ? ` e ${subs === 1 ? 'a subpasta dela' : `as ${subs} subpastas dela`}` : ''}?`,
+        n ? `${n === 1 ? 'O processo que está nela volta' : `Os ${n} processos que estão nela voltam`} para a Caixa de Entrada (ou para outra pasta cuja triagem os inclua).`
+          : 'Os processos que estiverem nela voltam para a Caixa de Entrada (ou para outra pasta cuja triagem os inclua).',
+        'A exclusão só vale quando você clicar em “Salvar as pastas”.',
+      ], { titulo: 'Excluir pasta', ok: 'Excluir', perigo: true });
+      if (!ok) return;
+      todas = todas.filter((x) => !ids.has(x.id));
+      desenhar();
+    }
+
+    function desenhar() {
+      $arv.innerHTML = '';
+      const arv = arvore(todas);
+      $n.textContent = `${arv.length} de ${MAX_PASTAS} pastas.`;
+      if (!arv.length) { por($arv, h('p', { class: 'help' }, 'Nenhuma pasta. Use “Nova pasta”.')); return; }
+      arv.forEach(({ pasta, nivel }) => {
+        const irmas = todas.filter((x) => (x.superior || '') === (pasta.superior || ''));
+        const i = irmas.indexOf(pasta);
+        const b = (rot, titulo, acao, des) => h('button', { type: 'button', class: 'btn small', title: titulo, 'aria-label': titulo, disabled: des || null, onclick: acao }, rot);
+        por($arv, h('div', { class: 'pasta-item', style: `padding-left:${8 + (nivel - 1) * 24}px` },
+          h('span', { class: 'pasta-ico', 'aria-hidden': 'true' }),
+          h('div', { class: 'pasta-item-txt' }, h('strong', {}, pasta.nome), h('div', { class: 'help' }, resumoCriterios(pasta, nm))),
+          h('div', { class: 'pasta-item-acoes' },
+            b('↑', `Subir “${pasta.nome}”`, () => trocar(pasta, irmas[i - 1]), i === 0),
+            b('↓', `Descer “${pasta.nome}”`, () => trocar(pasta, irmas[i + 1]), i === irmas.length - 1),
+            b('Editar', `Editar “${pasta.nome}”`, () => editar(pasta)),
+            b('+ Subpasta', `Nova subpasta em “${pasta.nome}”`, () => novaPasta(pasta.id), nivel >= MAX_NIVEL || todas.length >= MAX_PASTAS),
+            b('Excluir', `Excluir “${pasta.nome}”`, () => excluir(pasta)))));
+      });
+    }
+
+    function novaPasta(superior) {
+      if (todas.length >= MAX_PASTAS) { RG.toast(`Cada caixa tem no máximo ${MAX_PASTAS} pastas.`, 'erro'); return; }
+      editar({ id: novoId(), nome: '', superior: superior || '', assuntos: [], ugs: [], remetentes: [] });
+    }
+
+    const r = await UI.dialogo({
+      titulo: `Pastas – ${o.rotulo}`, largo: true,
+      corpo: [
+        h('p', { class: 'help' }, o.caixa === 'pessoal'
+          ? 'Organize a sua caixa pessoal em pastas e subpastas (até três níveis). Só você vê estas pastas.'
+          : 'Pastas da caixa do setor, vistas por todos os membros dele. Os membros movem processos entre as pastas; criar, alterar e excluir pastas é com o contador.'),
+        h('p', { class: 'help' }, 'Com triagem automática, o processo que chega à Caixa de Entrada vai direto para a pasta (como no FlowDocs). Se alguém de fora da caixa acrescentar informação a um processo guardado numa pasta, ele volta para a Caixa de Entrada. Se um processo combinar com mais de uma pasta, vai para a que tem mais critérios; empatando, para a primeira da lista.'),
+        h('div', { class: 'pastas-barra' },
+          h('button', { type: 'button', class: 'btn', onclick: () => novaPasta('') }, '+ Nova pasta'),
+          h('button', { type: 'button', class: 'btn', title: 'Pôr as pastas (e as subpastas de cada uma) em ordem alfabética', onclick: () => { todas.sort((a, b) => a.nome.localeCompare(b.nome, 'pt')); desenhar(); } }, 'Ordenar de A a Z'),
+          $n),
+        $arv,
+      ],
+      botoes: [{ rotulo: 'Cancelar', valor: null }, { rotulo: 'Salvar as pastas', valor: 'ok', primario: true, enviar: true }],
+      aoAbrir: desenhar,
+      validar: async () => {
+        try { await salvarPastas(o.caixa, todas); } catch (e) { return e.message; }
+        return null;
+      },
+    });
+    if (r) RG.toast('Pastas salvas.');
+    return !!r;
+  }
+
+  /** Página Setores: o contador organiza as pastas da caixa de um setor. ctx = { assuntos, ugs, setores }. */
+  async function gerenciarSetor(setor, ctx) {
+    let cfg;
+    try { cfg = await ler('setor:' + setor.id); } catch (e) { RG.toast(`Não foi possível ler as pastas do setor: ${e.message}`, 'erro'); return false; }
+    return gerenciar(Object.assign({ caixa: 'setor:' + setor.id, rotulo: setor.nome, pastas: cfg.pastas }, ctx));
+  }
+
+  RG.fluxosPastas = {
+    MAX_PASTAS, MAX_NIVEL,
+    assinar, ler, salvarPastas, mover, limpar,
+    arvore, subarvore, triar, pastaDe, nomeDaPasta, temTriagem,
+    gerenciar, gerenciarSetor,
+  };
+})(window.RG = window.RG || {});

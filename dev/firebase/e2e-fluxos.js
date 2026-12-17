@@ -540,6 +540,7 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   f = await aguardarSeq(ID, 7);
   const t5 = await ler(`/fluxos/${ID}/tramites/t-7`);
   afirmar(f.emCaixaDe.join() === ANA.uid && f.comUids.join() === ANA.uid && f.etapa === 1 && t5.tipo === 'encaminhamento' && JSON.parse(t5.dadosJSON).resumo.obs.includes('Nota fiscal 123') && t5.dadosHash === sha(t5.dadosJSON), 'o encaminhamento do autor sela a CI corrigida (trâmite 7)');
+  afirmar(f.mov && f.mov.tipo === 'chegada' && f.mov.seq === 7 && f.mov.uid === BRUNO.uid, 'o encaminhamento grava a chegada do processo (a triagem das pastas é refeita)');
   await bruno.locator('.barra-processo .ajuda-acoes').click();
   await dialogo(bruno).locator('td', { hasText: 'Só quem está com o processo' }).first().waitFor();
   ok('“Por que não vejo uma ação?” explica por que o gerente já não pode encaminhar');
@@ -1042,6 +1043,120 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   afirmar(f.ugId === 'ugFME' && f.criadoPor === EVA.uid && f.layout === 'retencoes_reinf' && f.competencia === '2026-10', 'a Liquidação abre o processo das retenções de uma UG que não gerencia');
   await eva.locator('.help', { hasText: 'Destino sugerido: Ana Contadora' }).waitFor();
   ok('o roteiro sugere o contador da UG (o servidor lê o cadastro da UG)');
+
+  // ===== 11. Pastas com triagem automática (como no FlowDocs) =====
+  console.log('Pastas com triagem automática');
+  // o contador cria as pastas da caixa do setor Contabilidade na página Setores
+  await ana.goto(BASE + '#/setores');
+  await ana.locator('tr', { hasText: 'Contabilidade' }).locator('button', { hasText: 'Pastas' }).click();
+  d = dialogo(ana);
+  await d.locator('h2', { hasText: 'Pastas – Contabilidade' }).waitFor();
+  await d.locator('button', { hasText: '+ Nova pasta' }).click();
+  let dp = dialogo(ana);
+  await dp.locator('input[name=nome]').fill('Comunicações');
+  await dp.locator('.m-assuntos label.check', { hasText: 'Comunicações (CI e ofício)' }).locator('input').check();
+  await dp.locator('button[type=submit]', { hasText: 'Aplicar' }).click();
+  await d.locator('.pasta-item', { hasText: 'Triagem: assunto Comunicações (CI e ofício)' }).waitFor();
+  await d.locator('button[title="Nova subpasta em “Comunicações”"]').click();
+  dp = dialogo(ana);
+  afirmar((await dp.locator('select[name=superior]').inputValue()) !== '', 'a subpasta já vem dentro da pasta escolhida');
+  await dp.locator('input[name=nome]').fill('GAF – Saúde');
+  await dp.locator('.sel-busca').fill('Bruno');
+  await dp.locator('.sug-item', { hasText: 'Bruno Gerente' }).first().click();
+  await dp.locator('button[type=submit]', { hasText: 'Aplicar' }).click();
+  await d.locator('button', { hasText: '+ Nova pasta' }).click();
+  dp = dialogo(ana);
+  await dp.locator('input[name=nome]').fill('comunicações');
+  await dp.locator('button[type=submit]', { hasText: 'Aplicar' }).click();
+  await dp.locator('.dlg-erro', { hasText: 'Já existe a pasta “Comunicações” neste nível' }).waitFor();
+  ok('duas pastas com o mesmo nome no mesmo nível são recusadas');
+  await dp.locator('input[name=nome]').fill('Acompanhar');
+  await dp.locator('button[type=submit]', { hasText: 'Aplicar' }).click();
+  await d.locator('.pasta-item', { hasText: 'Acompanhar' }).locator('.help', { hasText: 'Sem triagem automática' }).waitFor();
+  await foto(ana, '24-pastas-do-setor');
+  await d.locator('button[type=submit]', { hasText: 'Salvar as pastas' }).click();
+  await toast(ana, 'Pastas salvas');
+  const pcont = await esperar(async () => { try { const x = await ler('/pastasSetor/' + CONT); return x.pastas && x.pastas.length === 3 && x; } catch (e) { return null; } });
+  const PCOM = pcont.pastas.find((x) => x.nome === 'Comunicações'), PGAF = pcont.pastas.find((x) => x.nome === 'GAF – Saúde'), PACOMP = pcont.pastas.find((x) => x.nome === 'Acompanhar');
+  afirmar(PCOM.assuntos.join() === 'comunicacoes' && PGAF.superior === PCOM.id && PGAF.remetentes.join() === BRUNO.uid && PACOMP.superior === '' && !PACOMP.assuntos.length, 'as pastas do setor ficam gravadas com a triagem (assunto; subpasta por remetente inicial; pasta sem triagem)');
+
+  // a triagem leva a CI do Bruno da Caixa de Entrada do setor para a pasta (e a subpasta do remetente)
+  await ana.goto(BASE + '#/fluxos');
+  await ana.locator('.caixa-aba', { hasText: 'CONT' }).click();
+  const abaCom = ana.locator('.pasta.pasta-pers', { hasText: 'Comunicações' });
+  await abaCom.waitFor();
+  const linhaCI = (page) => page.locator('tr.linha-fluxo', { hasText: 'CI feita em papel' });
+  await ana.locator('.pasta', { hasText: 'Caixa de Entrada' }).click();
+  await ana.locator('tr.linha-fluxo, .empty-state').first().waitFor();
+  afirmar((await linhaCI(ana).count()) === 0, 'a CI que combina com a triagem não fica na Caixa de Entrada do setor');
+  await abaCom.click();
+  await linhaCI(ana).waitFor();
+  await ana.locator('.subpastas .subpasta', { hasText: 'GAF – Saúde' }).click();
+  await linhaCI(ana).waitFor();
+  afirmar((await ana.locator('.subpastas .subpasta.ativa', { hasText: 'GAF – Saúde' }).count()) === 1, 'a CI vai direto para a pasta “Comunicações”, na subpasta do remetente inicial');
+  afirmar((await ana.locator('.pasta-config').count()) === 1, 'o contador vê “⚙ Pastas” na caixa do setor');
+  await foto(ana, '25-caixa-com-pastas');
+
+  // mover em lote para a pasta sem triagem e arrastar de volta para a Caixa de Entrada
+  await linhaCI(ana).locator('td.col-sel input').check();
+  await ana.locator('.lote .menu-susp > button', { hasText: 'Mover para' }).click();
+  await ana.locator('.lote .menu-susp-lista:not([hidden]) button', { hasText: 'Acompanhar' }).click();
+  await toast(ana, '1 processo movido para “Acompanhar”');
+  let pc = await esperar(async () => { const x = await ler('/pastasSetor/' + CONT); return x.colocados && x.colocados[ID6] && x.colocados[ID6].p === PACOMP.id && x; });
+  afirmar(pc.colocados[ID6].s === 1, 'Mover para guarda o processo na pasta escolhida, com o número do trâmite atual');
+  await ana.locator('.pasta.pasta-pers', { hasText: 'Acompanhar' }).click();
+  await linhaCI(ana).waitFor();
+  await linhaCI(ana).dragTo(ana.locator('.pasta', { hasText: 'Caixa de Entrada' }));
+  await toast(ana, '1 processo movido para “Caixa de Entrada”');
+  await esperar(async () => (await ler('/pastasSetor/' + CONT)).colocados[ID6].p === 'entrada');
+  await ana.locator('.pasta', { hasText: 'Caixa de Entrada' }).click();
+  await linhaCI(ana).waitFor();
+  ok('arrastar a linha até a aba devolve a CI à Caixa de Entrada, mesmo com a triagem (o movimento manual prevalece)');
+  await linhaCI(ana).dragTo(ana.locator('.pasta.pasta-pers', { hasText: 'Comunicações' }));
+  await toast(ana, '1 processo movido para “Comunicações”');
+  await ana.locator('.pasta.pasta-pers', { hasText: 'Comunicações' }).click();
+  await linhaCI(ana).waitFor();
+
+  // informação de alguém de fora da caixa: o processo volta para a Caixa de Entrada, com o aviso
+  await bruno.goto(BASE + '#/fluxos/' + encodeURIComponent(ID6));
+  await barra(bruno, 'Adicionar informação').click();
+  await dialogo(bruno).locator('textarea[name=texto]').fill('Segue também a relação do mês anterior.');
+  await assinar(bruno, BRUNO.senha, 'Assinar e registrar');
+  await toast(bruno, 'Informação registrada');
+  f = await aguardarSeq(ID6, 2);
+  afirmar(f.mov && f.mov.tipo === 'info' && f.mov.uid === BRUNO.uid && f.mov.seq === 2, 'a informação grava quem a acrescentou (marca da movimentação)');
+  await ana.locator('.pasta', { hasText: 'Caixa de Entrada' }).click();
+  await linhaCI(ana).locator('.etiqueta-voltou', { hasText: 'Informação nova' }).waitFor();
+  ok('com informação nova de fora da caixa, a CI volta da pasta para a Caixa de Entrada do setor, com o aviso');
+  await foto(ana, '26-informacao-nova');
+  await linhaCI(ana).locator('.voltou-acao button', { hasText: 'devolver à pasta “Comunicações”' }).click();
+  await toast(ana, '1 processo movido para “Comunicações”');
+  await ana.locator('.pasta.pasta-pers', { hasText: 'Comunicações' }).click();
+  await linhaCI(ana).waitFor();
+  pc = await ler('/pastasSetor/' + CONT);
+  afirmar(pc.colocados[ID6].p === PCOM.id && pc.colocados[ID6].s === 2, '“devolver à pasta” guarda a CI de novo, depois da informação');
+
+  // caixa pessoal: cada um organiza a sua; na caixa do setor, só o contador cria pastas
+  await bruno.goto(BASE + '#/fluxos');
+  await bruno.locator('.caixa-aba', { hasText: 'GAF-S' }).click();
+  await bruno.locator('.pasta', { hasText: 'Caixa de Entrada' }).waitFor();
+  afirmar((await bruno.locator('.pasta-config').count()) === 0, 'o gerente não cria pastas na caixa do setor');
+  await bruno.locator('.caixa-aba', { hasText: 'Minha caixa' }).click();
+  await bruno.locator('.pasta-config').click();
+  d = dialogo(bruno);
+  await d.locator('button', { hasText: '+ Nova pasta' }).click();
+  dp = dialogo(bruno);
+  await dp.locator('input[name=nome]').fill('Retenções');
+  await dp.locator('.m-assuntos label.check', { hasText: 'Retenções do mês' }).locator('input').check();
+  await dp.locator('.m-ugs label.check', { hasText: 'FMS' }).locator('input').check();
+  await dp.locator('button[type=submit]', { hasText: 'Aplicar' }).click();
+  await d.locator('.pasta-item', { hasText: 'Triagem: assunto Retenções do mês – EFD-Reinf e UG FMS' }).waitFor();
+  await d.locator('button[type=submit]', { hasText: 'Salvar as pastas' }).click();
+  await toast(bruno, 'Pastas salvas');
+  const pb = await esperar(async () => { try { const x = await ler('/pastasUsuario/' + BRUNO.uid); return x.pastas && x.pastas.length === 1 && x; } catch (e) { return null; } });
+  afirmar(pb.pastas[0].assuntos.join() === 'retencoes-reinf' && pb.pastas[0].ugs.join() === 'ugFMS', 'o gerente cria pastas na própria caixa, com triagem por assunto e UG');
+  await bruno.locator('.pasta.pasta-pers', { hasText: 'Retenções' }).waitFor();
+  ok('a pasta pessoal aparece logo depois da Caixa de Entrada');
 
   const inesperados = toastsErro.filter((t) => !/Senha incorreta/.test(t));
   afirmar(!inesperados.length, 'nenhum aviso de erro inesperado durante o roteiro' + (inesperados.length ? ': ' + inesperados.join(' | ') : ''));

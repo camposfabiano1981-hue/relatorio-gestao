@@ -7,7 +7,8 @@ rules_version = '2';
 //
 // Perfis:
 //   master  – contador responsável pelas UGs: cadastra usuários e UGs e acompanha tudo;
-//   gerente – gerente de GAF: preenche somente os relatórios das UGs a que foi vinculado.
+//   gerente – gerente de GAF: preenche somente os relatórios das UGs a que foi vinculado;
+//   servidor – servidor de setor (Liquidação, Compras…): usa só os Fluxos.
 //
 // Garantias:
 //   - cada alteração de um relatório incrementa "rev" e só é aceita se, na mesma operação,
@@ -387,6 +388,37 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    // ---------- Pastas personalizadas das caixas (como no FlowDocs) ----------
+    // pastasUsuario/{uid}  pastas da caixa pessoal: só a própria pessoa lê e grava.
+    // pastasSetor/{sid}    pastas da caixa de um setor: o contador (master) cria e altera as pastas; os membros do
+    //                      setor leem e só guardam os processos que movem para uma pasta ("colocados").
+    // pastas = [{ id, nome, superior, assuntos[], ugs[], remetentes[] }] (a triagem é feita no navegador);
+    // colocados = { fluxoId: { p: pasta ou 'entrada', s: número do trâmite quando foi movido } }.
+    function pastasValidas() {
+      return novo().keys().hasOnly(['pastas', 'colocados', 'atualizadoEm', 'atualizadoPor'])
+        && (!('pastas' in novo()) || (novo().pastas is list && novo().pastas.size() <= 60))
+        && (!('colocados' in novo()) || (novo().colocados is map && novo().colocados.size() <= 5000))
+        && novo().atualizadoEm == request.time && novo().atualizadoPor == request.auth.uid;
+    }
+
+    match /pastasUsuario/{uid} {
+      allow read: if ativo() && request.auth.uid == uid;
+      allow create, update: if ativo() && request.auth.uid == uid && pastasValidas();
+      allow delete: if false;
+    }
+
+    match /pastasSetor/{sid} {
+      function membroDoSetor() {
+        return request.auth.uid in get(/databases/$(database)/documents/setores/$(sid)).data.membrosUids;
+      }
+
+      allow read: if ativo() && (master() || membroDoSetor());
+      allow create: if ativo() && pastasValidas() && (master() || (membroDoSetor() && novo().get('pastas', []) == []));
+      allow update: if ativo() && pastasValidas()
+        && (master() || (membroDoSetor() && novo().get('pastas', []) == resource.data.get('pastas', [])));
+      allow delete: if false;
+    }
+
     match /fluxosNum/{ano} {
       allow read: if ativo();
       allow create: if ativo() && ano.matches('[0-9]{4}') && novo().ultimo == 1
@@ -656,10 +688,18 @@ service cloud.firestore {
           && textoAte(n.docSigla, 30);
       }
 
+      // Última movimentação que conta para as pastas das caixas: a chegada (encaminhamento ou resposta) refaz a
+      // triagem; a informação de alguém de fora da caixa devolve o processo à Caixa de Entrada. Opcional (o site
+      // anterior, ainda em cache, não a grava).
+      function movOk(mudou, tipo) {
+        return !mudou.hasAny(['mov']) || novo().mov == { 'seq': novo().seq, 'uid': request.auth.uid, 'tipo': tipo };
+      }
+
       // Encaminhar e responder: quem está com o processo, para quem quiser (pessoas e setores).
       function tEncaminha(t, a, mudou) {
         return a.status == 'tramitando' && a.pausado == false && request.auth.uid in a.emCaixaDe
-          && mudou.hasOnly(chavesComuns().concat(['etapa', 'emCaixaDe', 'comUids', 'comSetores', 'copiaPara', 'acesso', 'prazo']))
+          && mudou.hasOnly(chavesComuns().concat(['etapa', 'emCaixaDe', 'comUids', 'comSetores', 'copiaPara', 'acesso', 'prazo', 'mov']))
+          && movOk(mudou, 'chegada')
           && novo().acesso.hasAll(a.acesso)
           && (!('dadosJSON' in t) || t.dadosJSON == a.dadosJSON)
           && (t.tipo != 'resposta' || t.texto.size() >= 1)
@@ -669,7 +709,8 @@ service cloud.firestore {
       // Adicionar informação: qualquer pessoa com acesso, enquanto o processo tramita e não está pausado.
       function tInformacao(t, a, mudou) {
         return a.status == 'tramitando' && a.pausado == false && request.auth.uid in a.acesso
-          && mudou.hasOnly(chavesComuns())
+          && mudou.hasOnly(chavesComuns().concat(['mov']))
+          && movOk(mudou, 'info')
           && t.texto.size() >= 1;
       }
 
