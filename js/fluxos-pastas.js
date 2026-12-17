@@ -153,8 +153,76 @@
     if (r && (typeof r.p !== 'string' || !Number.isInteger(r.s))) r = null;
     if (r && r.p === 'entrada' && r.s < chegada) r = null; // chegou de novo: a triagem volta a valer
     const destino = r ? (r.p !== 'entrada' && ids.has(r.p) ? r.p : 'entrada') : (triar(f, cfg.pastas) || 'entrada');
-    if (destino !== 'entrada' && novidade > (r ? r.s : 0)) return { pasta: 'entrada', voltou: destino };
-    return { pasta: destino, voltou: null };
+    if (destino !== 'entrada' && novidade > (r ? r.s : 0)) return { pasta: 'entrada', voltou: destino, manual: r };
+    return { pasta: destino, voltou: null, manual: r };
+  }
+
+  /**
+   * Explica, para um processo da Caixa de Entrada de uma caixa (ou de uma pasta dela), onde ele está e por quê, e o
+   * resultado da triagem em cada pasta. Devolve { resumo, pastas: [{ nome, nivel, texto, entra }] }.
+   */
+  function explicar(f, cfg, gente, o) {
+    const nm = nomes(o);
+    const porId = new Map(cfg.pastas.map((p) => [p.id, p]));
+    const sit = pastaDe(f, cfg, gente);
+    const vencedora = triar(f, cfg.pastas);
+    const doProcesso = {
+      assuntos: `o assunto do processo é “${f.assuntoNome || nm.assunto(f.assuntoId)}”`,
+      ugs: f.ugId ? `a UG do processo é ${nm.ug(f.ugId)}` : 'o processo não tem UG (só as retenções da EFD-Reinf têm)',
+      remetentes: `o processo foi aberto por ${f.criadoPorNome || nm.pessoa(f.criadoPor)}`,
+    };
+    const pede = {
+      assuntos: (l) => (l.length > 1 ? 'os assuntos ' : 'o assunto ') + l.map((id) => `“${nm.assunto(id)}”`).join(' ou '),
+      ugs: (l) => (l.length > 1 ? 'as UGs ' : 'a UG ') + l.map(nm.ug).join(' ou '),
+      remetentes: (l) => 'aberto por ' + l.map(nm.pessoa).join(' ou '),
+    };
+    const pastas = arvore(cfg.pastas).map(({ pasta, nivel, caminho }) => {
+      const falhas = [];
+      let n = 0;
+      caminho.forEach((id) => {
+        const p = porId.get(id);
+        CRITERIOS.forEach(([campo, valor]) => {
+          const l = p[campo] || [];
+          if (!l.length) return;
+          if (l.includes(valor(f))) { n++; return; }
+          falhas.push(`${doProcesso[campo]}, e ${p.id === pasta.id ? 'a pasta' : `a pasta de cima “${p.nome}”`} pede ${pede[campo](l)}`);
+        });
+      });
+      let texto, entra = false;
+      if (falhas.length) texto = 'Não entra: ' + falhas.join('; ') + '.';
+      else if (!n) texto = pasta.manual ? 'Pasta de organização manual: só recebe o que for movido à mão.' : 'Sem critério de triagem: nenhum processo entra sozinho. Edite a pasta e marque o assunto.';
+      else if (pasta.id === vencedora) { entra = true; texto = 'Combina com a triagem.'; }
+      else texto = `Combina, mas vale a pasta “${nomeDaPasta(cfg.pastas, vencedora)}”, que tem mais critérios ou vem antes na lista.`;
+      return { nome: pasta.nome, nivel, texto, entra };
+    });
+    const r = sit.manual;
+    let resumo;
+    if (sit.voltou) resumo = `Estava na pasta “${nomeDaPasta(cfg.pastas, sit.voltou)}” e voltou para a Caixa de Entrada porque alguém de fora da caixa acrescentou informação. Use “devolver à pasta” para guardá-lo de novo.`;
+    else if (r && r.p === 'entrada') resumo = 'Foi movido à mão para a Caixa de Entrada e fica nela até chegar de novo (novo encaminhamento ou resposta). Para usar a triagem, mova-o para a pasta.';
+    else if (r && sit.pasta !== 'entrada') resumo = `Foi movido à mão para a pasta “${nomeDaPasta(cfg.pastas, sit.pasta)}” (o movimento manual vale mais que a triagem).`;
+    else if (r) resumo = 'Tinha sido movido à mão para uma pasta que foi excluída; por isso voltou para a Caixa de Entrada.';
+    else if (sit.pasta !== 'entrada') resumo = `Está na pasta “${nomeDaPasta(cfg.pastas, sit.pasta)}” pela triagem automática.`;
+    else resumo = 'Está na Caixa de Entrada porque não combina com a triagem de nenhuma pasta. Veja abaixo o motivo em cada pasta.';
+    return { resumo, pastas };
+  }
+
+  /** Diálogo "Por que este processo está aqui?". Devolve true se a pessoa pediu para editar as pastas. */
+  async function porQue(f, cfg, gente, o) {
+    const x = explicar(f, cfg, gente, o);
+    const r = await UI.dialogo({
+      titulo: 'Por que este processo está aqui?', largo: true,
+      corpo: [
+        h('p', {}, h('strong', {}, F.rotuloNumero(f) + ' – ' + f.titulo)),
+        h('p', { class: 'help' }, [f.assuntoNome ? 'Assunto: ' + f.assuntoNome : '', f.ugId ? 'UG: ' + (f.ugSigla || f.ugNome || f.ugId) : 'Sem UG', f.criadoPorNome ? 'aberto por ' + f.criadoPorNome : ''].filter(Boolean).join(' · ')),
+        h('div', { class: 'notice info' }, x.resumo),
+        h('h3', { class: 'dlg-sub' }, 'Triagem em cada pasta desta caixa'),
+        h('ul', { class: 'porque-lista' }, x.pastas.map((p) => h('li', { class: p.entra ? 'entra' : 'fora', style: p.nivel > 1 ? `margin-left:${(p.nivel - 1) * 20}px` : null },
+          h('span', { class: 'porque-marca', 'aria-hidden': 'true' }, p.entra ? '✓' : '✗'), h('div', {}, h('strong', {}, p.nome), h('div', { class: 'help' }, p.texto))))),
+        o.podeEditar ? null : h('p', { class: 'help' }, 'As pastas da caixa do setor são criadas e alteradas pelo contador.'),
+      ],
+      botoes: [{ rotulo: 'Fechar', valor: null }].concat(o.podeEditar ? [{ rotulo: 'Editar as pastas', valor: 'pastas', primario: true }] : []),
+    });
+    return !!(r && r.valor === 'pastas');
   }
 
   const nomeDaPasta = (pastas, id) => {
@@ -184,6 +252,10 @@
     return p.manual ? 'Sem triagem automática: pasta de organização manual (Mover para ou arrastar)'
       : 'Sem critério de triagem: nenhum processo entra sozinho nesta pasta. Clique em Editar e marque o assunto.';
   }
+  /** Assuntos marcados na pasta cujos processos não têm UG (todos menos as retenções), quando a pasta também pede UG. */
+  const assuntosSemUG = (p, assuntos) => ((p.ugs || []).length
+    ? (p.assuntos || []).map((id) => (assuntos || []).find((a) => a.id === id)).filter((a) => a && a.layout !== 'retencoes_reinf') : []);
+  const nomesAssuntos = (l) => (l.length > 1 ? 'dos assuntos ' + l.map((a) => `“${a.nome}”`).join(' e ') : `do assunto “${l[0].nome}”`);
   /** Pasta sem critério e sem a escolha de "organização manual" (criada antes do aviso, ou por engano). */
   const semCriterio = (p) => !temTriagem(p) && !p.manual;
 
@@ -221,7 +293,8 @@
         h('h3', { class: 'dlg-sub' }, 'Triagem automática'),
         h('p', { class: 'help' }, 'Os processos da Caixa de Entrada que combinam com os critérios abaixo vão direto para esta pasta, inclusive os que já estão nela. Para separar um processo rotineiro, marque o assunto dele (se ele é aberto como “Processo geral”, cadastre antes um assunto próprio na página Assuntos). Critérios de tipos diferentes valem juntos (por exemplo, o assunto e a UG); dentro de um mesmo tipo, basta um. A subpasta só recebe o que também combina com a pasta de cima.'),
         h('div', { class: 'field full' }, h('span', { class: 'lbl' }, 'Assuntos'), marcas('m-assuntos', assuntos, p.assuntos)),
-        h('div', { class: 'field full' }, h('span', { class: 'lbl' }, 'Unidades gestoras do processo'), marcas('m-ugs', ugs, p.ugs)),
+        h('div', { class: 'field full' }, h('span', { class: 'lbl' }, 'Unidades gestoras do processo'), marcas('m-ugs', ugs, p.ugs),
+          h('p', { class: 'help' }, 'Só os processos das retenções da EFD-Reinf têm UG. Os demais (formulário livre, como o relatório do almoxarifado, e as comunicações) não têm: para eles, deixe as UGs em branco.')),
         h('div', { class: 'field full' }, h('span', { class: 'lbl' }, 'Remetente inicial (quem abriu o processo)'), remet.el),
         h('label', { class: 'check full' }, h('input', { type: 'checkbox', name: 'manual', checked: (p.manual && !temTriagem(p)) || null }),
           h('span', {}, 'Pasta só para organização manual, sem triagem automática', h('small', {}, ' (os processos entram nela por “Mover para” ou arrastando)'))),
@@ -235,6 +308,11 @@
         if (igual) return `Já existe a pasta “${igual.nome}” neste nível. Escolha outro nome.`;
         const crit = { assuntos: marcados(form, 'm-assuntos'), ugs: marcados(form, 'm-ugs'), remetentes: remet.valor().map((x) => x.id) };
         const tem = crit.assuntos.length || crit.ugs.length || crit.remetentes.length;
+        // a UG só existe nos processos das retenções: com UG marcada, os de outro formato nunca entrariam na pasta
+        const semUG = assuntosSemUG(crit, o.assuntos);
+        if (semUG.length) {
+          return `Os processos ${nomesAssuntos(semUG)} não têm UG (só as retenções da EFD-Reinf têm). Com UG marcada, eles nunca entrariam nesta pasta: desmarque as UGs.`;
+        }
         const manual = !!(form.querySelector('input[name=manual]') || {}).checked;
         if (!tem && !manual) {
           return 'Nenhum critério de triagem marcado: assim, nenhum processo vai sozinho para esta pasta. Marque o assunto do processo '
@@ -300,7 +378,11 @@
         const b = (rot, titulo, acao, des) => h('button', { type: 'button', class: 'btn small', title: titulo, 'aria-label': titulo, disabled: des || null, onclick: acao }, rot);
         por($arv, h('div', { class: 'pasta-item', style: `padding-left:${8 + (nivel - 1) * 24}px` },
           h('span', { class: 'pasta-ico', 'aria-hidden': 'true' }),
-          h('div', { class: 'pasta-item-txt' }, h('strong', {}, pasta.nome), h('div', { class: 'help' + (semCriterio(pasta) ? ' aviso-inline' : '') }, resumoCriterios(pasta, nm))),
+          h('div', { class: 'pasta-item-txt' }, h('strong', {}, pasta.nome), (() => {
+            const semUG = assuntosSemUG(pasta, o.assuntos);
+            const extra = semUG.length ? ` Atenção: os processos ${nomesAssuntos(semUG)} não têm UG, então nunca entram nesta pasta. Clique em Editar e desmarque as UGs.` : '';
+            return h('div', { class: 'help' + (semCriterio(pasta) || semUG.length ? ' aviso-inline' : '') }, resumoCriterios(pasta, nm) + extra);
+          })()),
           h('div', { class: 'pasta-item-acoes' },
             b('↑', `Subir “${pasta.nome}”`, () => trocar(pasta, irmas[i - 1]), i === 0),
             b('↓', `Descer “${pasta.nome}”`, () => trocar(pasta, irmas[i + 1]), i === irmas.length - 1),
@@ -349,7 +431,7 @@
   RG.fluxosPastas = {
     MAX_PASTAS, MAX_NIVEL,
     assinar, ler, salvarPastas, mover, limpar,
-    arvore, subarvore, triar, pastaDe, nomeDaPasta, temTriagem, semCriterio,
+    arvore, subarvore, triar, pastaDe, nomeDaPasta, temTriagem, semCriterio, explicar, porQue,
     gerenciar, gerenciarSetor,
   };
 })(window.RG = window.RG || {});

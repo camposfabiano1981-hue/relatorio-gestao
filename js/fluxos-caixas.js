@@ -523,7 +523,15 @@
         h('td', {}, X.seloSituacao(f)),
         h('td', {}, X.textoPrazo(f)),
         h('td', {}, f.atualizadoPorNome || '—', h('div', { class: 'help' }, UI.relativo(f.atualizadoEm))),
-        h('td', { class: 'act' }, botao));
+        h('td', { class: 'act' }, arrasta ? h('button', { type: 'button', class: 'btn small porque', title: 'Por que este processo está nesta pasta?', 'aria-label': `Por que ${F.rotuloNumero(f)} está nesta pasta?`, onclick: (e) => { e.stopPropagation(); porQue(f); } }, '?') : null, botao));
+    }
+
+    /** Explica onde o processo está nas pastas da caixa e o resultado da triagem em cada pasta. */
+    async function porQue(f) {
+      const cfg = pcfg[caixa];
+      if (!cfg) return;
+      const editar = await P.porQue(f, cfg, genteDaCaixa(caixa), { assuntos: est.assuntos || [], ugs: est.ugs || [], setores: est.setores || [], podeEditar: podeGerenciar() });
+      if (editar) gerenciarPastas();
     }
 
     // --- Acompanhamento das retenções por competência (perfil master) ---

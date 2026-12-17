@@ -1141,6 +1141,76 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   pc = await ler('/pastasSetor/' + CONT);
   afirmar(pc.colocados[ID6].p === PCOM.id && pc.colocados[ID6].s === 2, '“devolver à pasta” guarda a CI de novo, depois da informação');
 
+  // rotina de outro setor (relatório mensal do almoxarifado, formulário livre): assunto próprio + pasta por assunto
+  await ana.goto(BASE + '#/assuntos');
+  await ana.click('button:has-text("+ Novo assunto")');
+  d = dialogo(ana);
+  await d.locator('input[name=nome]').fill('Relatório Almoxarifado');
+  afirmar((await d.locator('select[name=layout] option:checked').textContent()) === 'Formulário livre (texto e campos)', 'o assunto novo nasce com o formato “Formulário livre” (o nome não se confunde com o assunto “Processo geral”)');
+  await d.locator('button[type=submit]').click();
+  await toast(ana, 'Assunto cadastrado');
+  const ALMOX = await esperar(() => idPorNome('assuntos', 'Relatório Almoxarifado'));
+  await ana.goto(BASE + '#/setores');
+  await ana.locator('tr', { hasText: 'Contabilidade' }).locator('button', { hasText: 'Pastas' }).click();
+  d = dialogo(ana);
+  await d.locator('button', { hasText: '+ Nova pasta' }).click();
+  dp = dialogo(ana);
+  await dp.locator('input[name=nome]').fill('Almoxarifado');
+  await dp.locator('.m-assuntos label.check', { hasText: 'Relatório Almoxarifado' }).locator('input').check();
+  await dp.locator('.m-ugs label.check', { hasText: 'FMS' }).locator('input').check();
+  await dp.locator('button[type=submit]', { hasText: 'Aplicar' }).click();
+  await dp.locator('.dlg-erro', { hasText: 'do assunto “Relatório Almoxarifado” não têm UG' }).waitFor();
+  ok('pasta de um assunto sem UG com UG marcada é recusada (esses processos nunca entrariam nela)');
+  await dp.locator('.m-ugs label.check', { hasText: 'FMS' }).locator('input').uncheck();
+  await dp.locator('button[type=submit]', { hasText: 'Aplicar' }).click();
+  await d.locator('.pasta-item', { hasText: 'Triagem: assunto Relatório Almoxarifado' }).waitFor();
+  await d.locator('button[type=submit]', { hasText: 'Salvar as pastas' }).click();
+  await toast(ana, 'Pastas salvas');
+  const PALM = await esperar(async () => (await ler('/pastasSetor/' + CONT)).pastas.find((x) => x.nome === 'Almoxarifado'));
+  afirmar(PALM.assuntos.join() === ALMOX && !PALM.ugs.length, 'a pasta “Almoxarifado” fica gravada com a triagem pelo assunto');
+
+  // a Liquidação abre o relatório e o envia ao setor Contabilidade e à contadora
+  await eva.goto(BASE + '#/fluxos');
+  await eva.click('button:has-text("+ Novo processo")');
+  d = dialogo(eva);
+  await d.locator('select[name=assunto]').selectOption({ label: 'Relatório Almoxarifado' });
+  await d.locator('input[name=titulo]').fill('Almoxarifado Nov/2026');
+  await d.locator('button[type=submit]').click();
+  await eva.locator('h1', { hasText: 'Almoxarifado Nov/2026' }).waitFor();
+  const IDA = decodeURIComponent(eva.url().split('#/fluxos/')[1]);
+  await eva.locator('.proc-grid label.field', { hasText: 'Descrição' }).locator('textarea').fill('Encaminho o relatório mensal do almoxarifado.');
+  await salvo(eva);
+  await barra(eva, 'Enviar').click();
+  await escolherDestino(eva, 'Contab', 'Contabilidade');
+  d = dialogo(eva);
+  await d.locator('.sel-destinos').first().locator('.sel-busca').fill('Ana');
+  await d.locator('.sel-destinos').first().locator('.sug-item', { hasText: 'Ana Contadora' }).first().click();
+  await assinar(eva, EVA.senha, 'Assinar e enviar');
+  await toast(eva, 'Processo enviado');
+  f = await aguardarSeq(IDA, 1);
+  afirmar(f.assuntoId === ALMOX && f.ugId === '' && f.comSetores.join() === CONT && f.comUids.join() === ANA.uid, 'o relatório do almoxarifado (sem UG) chega ao setor Contabilidade e à contadora');
+
+  // na caixa do setor, vai direto para a pasta; o “?” explica a triagem em cada pasta
+  await ana.goto(BASE + '#/fluxos');
+  await ana.locator('.caixa-aba', { hasText: 'CONT' }).click();
+  const linhaAlm = ana.locator('tr.linha-fluxo', { hasText: 'Almoxarifado Nov/2026' });
+  await ana.locator('.pasta', { hasText: 'Caixa de Entrada' }).click();
+  await ana.locator('tr.linha-fluxo, .empty-state').first().waitFor();
+  afirmar((await linhaAlm.count()) === 0, 'o relatório do almoxarifado não fica na Caixa de Entrada do setor');
+  await ana.locator('.pasta.pasta-pers', { hasText: 'Almoxarifado' }).click();
+  await linhaAlm.waitFor();
+  ok('a triagem leva o relatório do almoxarifado para a pasta “Almoxarifado” da caixa do setor');
+  await linhaAlm.locator('button.porque').click();
+  d = dialogo(ana);
+  await d.locator('.notice.info', { hasText: 'Está na pasta “Almoxarifado” pela triagem automática' }).waitFor();
+  await d.locator('.porque-lista li.entra', { hasText: 'Almoxarifado' }).waitFor();
+  await d.locator('.porque-lista li.fora', { hasText: 'Comunicações' }).locator('.help', { hasText: 'o assunto do processo é “Relatório Almoxarifado”, e a pasta pede o assunto “Comunicações (CI e ofício)”' }).waitFor();
+  await d.locator('.porque-lista li.fora', { hasText: 'GAF – Saúde' }).locator('.help', { hasText: 'o processo foi aberto por Eva Liquidante, e a pasta pede aberto por Bruno Gerente' }).waitFor();
+  await d.locator('.porque-lista li.fora', { hasText: 'Acompanhar' }).locator('.help', { hasText: 'organização manual' }).waitFor();
+  await foto(ana, '27-por-que-esta-aqui');
+  await d.locator('button', { hasText: 'Fechar' }).click();
+  ok('o “?” da linha explica por que o processo está na pasta e por que não entra nas demais');
+
   // caixa pessoal: cada um organiza a sua; na caixa do setor, só o contador cria pastas
   await bruno.goto(BASE + '#/fluxos');
   await bruno.locator('.caixa-aba', { hasText: 'GAF-S' }).click();

@@ -375,7 +375,7 @@
 
   const LAYOUTS = {
     geral: {
-      id: 'geral', nome: 'Processo geral (texto e campos)',
+      id: 'geral', nome: 'Formulário livre (texto e campos)',
       dadosIniciais: dadosGeral, validar: validarGeral, progresso: progressoGeral,
     },
     comunicacao: {
