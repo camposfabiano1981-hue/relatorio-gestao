@@ -24,6 +24,7 @@
     let salvoJSON = null; // último conteúdo gravado ou recebido do servidor
     const meus = new Set(); // conteúdos que esta tela gravou (para ignorar o eco do servidor)
     let timer = null, salvando = null, modoEd = null, jsonExibido = null, marcado = false, fechada = false;
+    let homolog = false; // modo homologação (só o contador acompanha): exclusão de processo já enviado
     document.title = 'Processo – Fluxos';
 
     const $cab = h('div'), $aviso = h('div'), $barra = h('div', { class: 'pag-acoes acoes-fluxo barra-processo' });
@@ -38,7 +39,13 @@
 
     // --- Consultas ---
 
-    const av = () => F.avaliar(est.f, u, est.tramites);
+    const av = () => {
+      const a = F.avaliar(est.f, u, est.tramites);
+      // em exclusão, o processo não muda mais (as regras recusam): só resta concluir a exclusão
+      if (est.f.excluindo) Object.keys(a).forEach((k) => { a[k] = 'O processo está sendo excluído pelo contador.'; });
+      a.excluir = F.motivoNaoExcluir(est.f, u, homolog);
+      return a;
+    };
     const layout = () => M.LAYOUTS[est.f.layout] || M.LAYOUTS.geral;
     const assunto = () => (est.assuntos || []).find((a) => a.id === est.f.assuntoId) || M.normalizarAssunto({ nome: est.f.assuntoNome, layout: est.f.layout });
     const ctxModelo = () => ({ assunto: assunto(), avulsa: F.avulsa(est.f) });
@@ -118,6 +125,10 @@
     function desenharAvisos() {
       const f = est.f;
       $aviso.innerHTML = '';
+      if (f.excluindo) {
+        por($aviso, h('div', { class: 'notice warn' }, h('strong', {}, 'Processo em exclusão. '), 'A exclusão deste processo foi iniciada pelo contador e ainda não terminou; ele não pode mais ser alterado.',
+          av().excluir === null ? h('span', {}, ' ', h('button', { type: 'button', class: 'btn small danger', onclick: acaoExcluir }, 'Concluir a exclusão')) : null));
+      }
       if (f.status === 'arquivado' && f.arquivamento) por($aviso, h('div', { class: 'notice info' }, h('strong', {}, `Arquivado por ${f.arquivamento.nome}`, f.arquivamento.em ? ` em ${UI.dataHora(f.arquivamento.em)}` : '', ': '), f.arquivamento.motivo));
       if (f.pausado && f.status === 'tramitando') {
         const p = est.tramites.filter((t) => t.tipo === 'pausa').pop();
@@ -142,7 +153,7 @@
     const tentativas = new Map(); // destino pendente → tentativas nesta tela (no máximo 3)
     let recebendo = false, recebendoP = null;
     async function registrarRecebimentos() {
-      if (recebendo || fechada || !est.f || !est.setores) return;
+      if (recebendo || fechada || !est.f || !est.setores || est.f.excluindo) return;
       const ult = est.tramites[est.tramites.length - 1];
       if (!ult || ult.seq !== est.f.seq) return; // espera o controle e os trâmites chegarem na mesma versão
       const chave = (r) => `${r.encSeq}:${r.destino.tipo}:${r.destino.id}`;
@@ -227,6 +238,7 @@
         mais.push({ rotulo: 'Marcar como não lido', acao: () => estadoPessoal(() => F.marcarLido(f, false), 'Marcado como não lido.') });
       }
       if (a.descartar === null) mais.push(null, { rotulo: 'Descartar rascunho', acao: acaoDescartar, perigo: true });
+      if (a.excluir === null) mais.push(null, { rotulo: f.excluindo ? 'Concluir a exclusão…' : 'Excluir o processo…', acao: acaoExcluir, perigo: true });
       por($barra, X.menuSuspenso('⋮ Mais', mais, { titulo: 'Mais ações' }),
         h('button', { type: 'button', class: 'btn small ajuda-acoes', title: 'Por que não vejo uma ação?', 'aria-label': 'Por que não vejo uma ação?', onclick: acaoPorQue }, '?'), $estado);
       if (rotuloAberto) {
@@ -241,7 +253,7 @@
 
     function acaoPorQue() {
       const a = av();
-      const ordem = ['envio', 'encaminhamento', 'resposta', 'informacao', 'pausa', 'retomada', 'arquivamento', 'desarquivamento', 'cancelamento', 'interessado', 'prazo', 'editar', 'anexar', 'descartar'];
+      const ordem = ['envio', 'encaminhamento', 'resposta', 'informacao', 'pausa', 'retomada', 'arquivamento', 'desarquivamento', 'cancelamento', 'interessado', 'prazo', 'editar', 'anexar', 'descartar', 'excluir'];
       return UI.dialogo({
         titulo: 'Por que não vejo uma ação?', largo: true,
         corpo: [h('p', { class: 'help' }, 'Cada ação depende da situação do processo e de você estar com ele (na sua caixa ou na de um setor seu).'),
@@ -614,6 +626,15 @@
     async function acaoDescartar() {
       if (!(await UI.confirmar('Descartar este rascunho e seus anexos? Como o processo nunca foi enviado, ele será apagado.', { titulo: 'Descartar rascunho', ok: 'Descartar', perigo: true }))) return;
       try { fechada = true; await F.descartarRascunho(est.f, est.arquivos); location.hash = '#/fluxos'; } catch (e) { fechada = false; RG.toast(e.message, 'erro'); }
+    }
+
+    /** Exclusão definitiva pelo contador (rascunho a qualquer tempo; processo enviado, só no modo homologação). */
+    async function acaoExcluir() {
+      fechada = true; // a página não reage ao processo sumindo durante a exclusão
+      const n = await X.dialogoExcluir([est.f], { aviso: est.f.status === 'rascunho' && !est.f.seq ? '' : 'O modo homologação está ligado: o processo já enviado pode ser excluído.' });
+      if (n) { RG.toast('Processo excluído.'); location.hash = '#/fluxos'; return; }
+      fechada = false;
+      atualizar();
     }
 
     async function acaoConferirSelos() {
@@ -995,6 +1016,7 @@
       F.assinarAssuntos((l) => { est.assuntos = l; carregou.as = true; atualizar(); }, falha),
       // o timbrado só é usado nas comunicações: se a leitura falhar, as demais telas continuam funcionando
       RG.timbrado.assinar((l) => { est.timbrados = l; carregou.tb = true; atualizar(); if ($previa) atualizarPrevia(); }, () => { est.timbrados = []; est.tbErro = true; carregou.tb = true; atualizar(); }),
+      N.ehMaster() ? F.assinarHomologacao((v) => { homolog = v; if (!fechada && est.f && Object.values(carregou).every(Boolean)) { desenharAvisos(); desenharBarra(); } }) : () => {},
     ];
     const aoOcultar = () => { if (document.hidden) salvarAgora(); };
     document.addEventListener('visibilitychange', aoOcultar);

@@ -87,6 +87,24 @@
       if (!est.assuntos || !est.ugs) { RG.toast('Carregando os assuntos e as UGs… tente de novo em instantes.'); return; }
       await RG.fluxosPastas.gerenciarSetor(s, { assuntos: est.assuntos, ugs: est.ugs, setores: est.setores });
     }
+    /** Exclui um setor de teste: só se nenhum processo o mencionar (conferido em F.excluirSetor), com a senha. */
+    async function excluirSetor(s) {
+      const assuntos = (est.assuntos || []).filter((a) => (a.aberturaSetores || []).includes(s.id)
+        || (a.roteiro || []).some((e) => e.destino && e.destino.tipo === 'setor' && e.destino.id === s.id));
+      const filhos = (est.setores || []).filter((x) => x.superior === s.id);
+      const r = await UI.dialogo({
+        titulo: `Excluir o setor “${s.nome}”`,
+        corpo: [
+          h('p', {}, 'O setor, a caixa dele e as pastas da caixa são apagados. Os membros continuam cadastrados (só deixam de pertencer a este setor). Só é possível se nenhum processo mencionar o setor; se houver, exclua os processos antes (modo homologação, nos Fluxos) ou apenas desative o setor em Editar.'),
+          assuntos.length ? h('div', { class: 'notice warn' }, `Atenção: ${assuntos.map((a) => `“${a.nome}”`).join(', ')} ${assuntos.length > 1 ? 'mencionam' : 'menciona'} este setor (em “Quem pode abrir” ou no roteiro). Depois da exclusão, edite ${assuntos.length > 1 ? 'esses assuntos' : 'esse assunto'} em Assuntos.`) : null,
+          filhos.length ? h('div', { class: 'notice warn' }, filhos.length > 1 ? `Os setores ${filhos.map((x) => x.nome).join(', ')} estão subordinados a este e passam ao topo da estrutura.` : `O setor ${filhos[0].nome} está subordinado a este e passa ao topo da estrutura.`) : null,
+          h('label', { class: 'field' }, h('span', { class: 'lbl' }, 'Sua senha (confirmação)'), h('input', { type: 'password', name: 'senha', required: true, autocomplete: 'current-password' })),
+        ],
+        botoes: [{ rotulo: 'Cancelar', valor: null }, { rotulo: 'Excluir o setor', valor: 'ok', perigo: true, enviar: true }],
+        validar: async (d) => { try { await N.confirmarSenha(d.senha); await F.excluirSetor(s); return null; } catch (e) { return e.message; } },
+      });
+      if (r) RG.toast(`Setor ${s.nome} excluído.`);
+    }
     function desenhar() {
       if (est.erro) { pagina($app, 'setores', 'Setores', '', null, h('div', { class: 'notice warn' }, est.erro)); return; }
       if (!est.setores || !est.usuarios) { pagina($app, 'setores', 'Setores', 'Estrutura administrativa usada nas caixas de entrada dos Fluxos.', null, UI.carregando()); return; }
@@ -105,7 +123,8 @@
             h('td', {}, (s.membros || []).length ? (s.membros || []).map((m) => `${m.nome} (${m.cargo})`).join('; ') : h('span', { class: 'n-erro' }, 'sem membros')),
             h('td', {}, s.ativo !== false ? h('span', { class: 'selo sit-ok' }, 'Ativo') : h('span', { class: 'selo' }, 'Inativo')),
             h('td', { class: 'act' }, h('button', { type: 'button', class: 'btn small', onclick: () => dialogoSetor(est, s) }, 'Editar'),
-              h('button', { type: 'button', class: 'btn small', title: `Pastas da caixa do setor ${s.nome}, com triagem automática`, onclick: () => pastasDoSetor(s) }, 'Pastas')))))))
+              h('button', { type: 'button', class: 'btn small', title: `Pastas da caixa do setor ${s.nome}, com triagem automática`, onclick: () => pastasDoSetor(s) }, 'Pastas'),
+              h('button', { type: 'button', class: 'btn small danger', title: `Excluir o setor ${s.nome} (setor de teste, sem processos)`, onclick: () => excluirSetor(s) }, 'Excluir')))))))
           : h('div', { class: 'empty-state' }, 'Nenhum setor cadastrado. Comece pelo Setor de Contabilidade e pelo GAF de cada unidade.'));
     }
     desenhar();

@@ -38,7 +38,7 @@
     envio: 'Enviar', encaminhamento: 'Encaminhar', resposta: 'Responder', informacao: 'Adicionar informação',
     pausa: 'Pausar', retomada: 'Retomar', arquivamento: 'Arquivar e finalizar', desarquivamento: 'Desarquivar',
     cancelamento: 'Cancelar trâmite', interessado: 'Adicionar interessado', prazo: 'Alterar prazo',
-    editar: 'Editar o conteúdo', descartar: 'Descartar rascunho', anexar: 'Anexar arquivo',
+    editar: 'Editar o conteúdo', descartar: 'Descartar rascunho', excluir: 'Excluir o processo (contador)', anexar: 'Anexar arquivo',
   };
 
   const LOGS = {
@@ -814,6 +814,174 @@
     } catch (e) { throw erro(e); }
   }
 
+  // ---------- Exclusão pelo contador e modo homologação ----------
+  // Pedido do usuário em 17/12/2026, durante a homologação: o contador (só ele, com a senha) exclui processos pela
+  // caixa (um, vários ou a pasta inteira), limpa toda a homologação (com a numeração zerada) e exclui setores de teste.
+  // Processo já enviado só se exclui com o modo homologação ligado (sistema/fluxos); na produção, o registro selado
+  // fica preservado.
+
+  const RECUSA_EXCLUSAO = 'O servidor recusou a exclusão. Confira se o modo homologação está ligado e se as regras do Firestore '
+    + 'foram republicadas no console do Firebase (Firestore › Regras).';
+  const erroExclusao = (e) => (e && e.code === 'permission-denied' ? new Error(RECUSA_EXCLUSAO) : I().erro(e));
+
+  /** Acompanha o modo homologação: cb(true | false). Sem o documento (ou sem leitura), desligado. */
+  function assinarHomologacao(cb) {
+    const { db } = I();
+    return db.doc('sistema/fluxos').onSnapshot((s) => cb(!!(s.exists && s.data().homologacao === true)), () => cb(false));
+  }
+
+  async function definirHomologacao(liga) {
+    const { db, usuario, ST, novoLog, logDoc } = I();
+    const b = db.batch();
+    b.set(db.doc('sistema/fluxos'), { homologacao: !!liga, atualizadoEm: ST(), atualizadoPor: usuario.uid, atualizadoPorNome: usuario.nome });
+    b.set(novoLog(), logDoc('fluxos_homologacao', liga
+      ? 'Ligou o modo homologação dos Fluxos (o contador pode excluir processos já enviados)'
+      : 'Desligou o modo homologação dos Fluxos (produção: processos enviados não se excluem)', { homologacao: !!liga }));
+    try { await b.commit(); } catch (e) { throw erroExclusao(e); }
+  }
+
+  /** null se o contador pode excluir o processo agora; senão, o motivo. */
+  function motivoNaoExcluir(f, u, homologacao) {
+    if (!u || u.perfil !== 'master') return 'Só o contador (perfil master) exclui processos.';
+    if (f.excluindo) return null; // exclusão interrompida: o mesmo caminho a conclui
+    if (f.status === 'rascunho' && (f.seq || 0) === 0) return null;
+    return homologacao ? null
+      : 'O processo já foi enviado: só o contador o exclui, e só com o modo homologação ligado (na produção, o registro selado é preservado).';
+  }
+
+  /**
+   * Exclusão definitiva (a senha é conferida antes, na tela): marca o processo como "em exclusão", apaga as
+   * visualizações, os anexos (com as partes) e os trâmites e, por último, o controle, com o registro no log. Se for
+   * interrompida, o mesmo caminho a conclui. Devolve quantos registros foram apagados.
+   */
+  async function excluirProcesso(f) {
+    const { db, usuario, ST, novoLog, logDoc } = I();
+    const ref = db.doc('fluxos/' + f.id);
+    try {
+      const atual = await ref.get({ source: 'server' });
+      if (!atual.exists) return 0;
+      const a = Object.assign({ id: f.id }, atual.data());
+      if (!a.excluindo) await ref.update({ excluindo: true, excluindoPor: usuario.uid, excluindoEm: ST() });
+      let apagados = 0;
+      const apagar = async (refs) => {
+        for (let i = 0; i < refs.length; i += 400) {
+          const b = db.batch();
+          refs.slice(i, i + 400).forEach((r) => b.delete(r));
+          await b.commit();
+        }
+        apagados += refs.length;
+      };
+      await apagar((await ref.collection('vistas').get({ source: 'server' })).docs.map((d) => d.ref));
+      // as partes são conhecidas pelo número gravado no anexo (não é preciso baixar os bytes para apagá-las)
+      for (const d of (await ref.collection('arquivos').get({ source: 'server' })).docs) {
+        const n = Math.min(Math.max(parseInt(d.data().partes, 10) || 0, 0), 5);
+        await apagar(Array.from({ length: n }, (_, i) => d.ref.collection('partes').doc('p' + i)).concat([d.ref]));
+      }
+      await apagar((await ref.collection('tramites').get({ source: 'server' })).docs.map((d) => d.ref));
+      const b = db.batch();
+      b.delete(ref);
+      b.set(novoLog(), logDoc('fluxo_excluido',
+        `Excluiu definitivamente ${identificacao(a)} – ${a.titulo || ''} (situação: ${a.status}${a.seq ? `; ${a.seq} trâmite(s)` : ''})`,
+        { fluxoId: f.id, ugId: a.ugId || '' }));
+      await b.commit();
+      return apagados + 1;
+    } catch (e) { throw erroExclusao(e); }
+  }
+
+  /** Exclui vários processos, um de cada vez. aoProgresso(feitos, total). Devolve { excluidos, falhas: [{ f, msg }] }. */
+  async function excluirProcessos(lista, aoProgresso) {
+    let excluidos = 0;
+    const falhas = [];
+    for (let i = 0; i < lista.length; i++) {
+      if (aoProgresso) aoProgresso(i, lista.length);
+      try { await excluirProcesso(lista[i]); excluidos++; } catch (e) { falhas.push({ f: lista[i], msg: e.message }); }
+    }
+    if (aoProgresso) aoProgresso(lista.length, lista.length);
+    return { excluidos, falhas };
+  }
+
+  /**
+   * Zera a numeração (processos por ano e comunicações por setor, tipo e ano, com os números registrados), só quando
+   * não resta nenhum processo nem comunicação: senão o próximo número repetiria um que existe. chavesExtras = chaves
+   * de comunicações já excluídas (o registro dos números pode existir sem o contador do setor).
+   */
+  async function zerarNumeracao(chavesExtras) {
+    const { db, novoLog, logDoc } = I();
+    try {
+      if (!(await db.collection('fluxos').limit(1).get({ source: 'server' })).empty) {
+        throw new Error('Ainda há processos ou comunicações: a numeração só é zerada depois que todos forem excluídos.');
+      }
+      const anos = (await db.collection('fluxosNum').get({ source: 'server' })).docs;
+      const chaves = new Set((await db.collection('comNum').get({ source: 'server' })).docs.map((d) => d.id).concat(chavesExtras || []));
+      for (const c of chaves) {
+        const usados = (await db.collection('comNum').doc(c).collection('usados').get({ source: 'server' })).docs.map((d) => d.ref);
+        for (let i = 0; i < usados.length; i += 400) {
+          const b = db.batch();
+          usados.slice(i, i + 400).forEach((r) => b.delete(r));
+          await b.commit();
+        }
+        await db.doc('comNum/' + c).delete();
+      }
+      const b = db.batch();
+      anos.forEach((d) => b.delete(d.ref));
+      b.set(novoLog(), logDoc('numeracao_zerada', `Zerou a numeração dos Fluxos (${anos.length} ano(s) de processos; ${chaves.size} sequência(s) de CI e ofício)`));
+      await b.commit();
+      try { localStorage.removeItem('rg-num-conferidos'); } catch (e) { /* sem armazenamento local */ }
+    } catch (e) { throw erroExclusao(e); }
+  }
+
+  /**
+   * Limpa toda a homologação: exclui todos os processos e comunicações e, se pedido, zera a numeração. Setores,
+   * assuntos, timbrados e pastas continuam (as pastas esquecem os processos movidos). o = { zerar, aoProgresso }.
+   */
+  async function limparHomologacao(o) {
+    o = o || {};
+    const { db, usuario, docDados, ST, logDoc } = I();
+    let todos;
+    try { todos = (await db.collection('fluxos').get({ source: 'server' })).docs.map(docDados); } catch (e) { throw erroExclusao(e); }
+    const chaves = [...new Set(todos.map((f) => f.docChave).filter(Boolean))];
+    const r = await excluirProcessos(todos, o.aoProgresso);
+    if (r.falhas.length) {
+      throw new Error(`${r.excluidos} de ${todos.length} processo(s) excluído(s); ${r.falhas.length} não: ${r.falhas[0].msg} Tente de novo: a limpeza continua de onde parou.`);
+    }
+    try {
+      for (const d of (await db.collection('pastasSetor').get({ source: 'server' })).docs) {
+        if (Object.keys(d.data().colocados || {}).length) await d.ref.update({ colocados: {}, atualizadoEm: ST(), atualizadoPor: usuario.uid });
+      }
+      const minhas = await db.doc('pastasUsuario/' + usuario.uid).get({ source: 'server' });
+      if (minhas.exists && Object.keys(minhas.data().colocados || {}).length) await minhas.ref.update({ colocados: {}, atualizadoEm: ST(), atualizadoPor: usuario.uid });
+    } catch (e) { /* as pastas só esquecem os processos movidos; não impedem a limpeza */ }
+    if (o.zerar) await zerarNumeracao(chaves);
+    try {
+      await db.collection('logs').add(logDoc('fluxos_limpeza', `Limpou a homologação dos Fluxos: ${r.excluidos} processo(s) e comunicação(ões) excluído(s)${o.zerar ? ', numeração zerada' : ''}`, { excluidos: r.excluidos }));
+    } catch (e) { /* o log de cada exclusão já foi gravado */ }
+    return r.excluidos;
+  }
+
+  /** Processos que mencionam o setor (com ele na caixa, que passaram por ele, arquivados nele ou numerados por ele). */
+  function processosDoSetor(fluxos, sid) {
+    return (fluxos || []).filter((f) => ['comSetores', 'participouSetores', 'arquivadoSetores'].some((c) => (f[c] || []).includes(sid)) || f.docSetor === sid);
+  }
+
+  /** Exclui um setor (de teste) e as pastas da caixa dele, se nenhum processo o mencionar. */
+  async function excluirSetor(setor) {
+    const { db, docDados, novoLog, logDoc } = I();
+    let todos;
+    try { todos = (await db.collection('fluxos').get({ source: 'server' })).docs.map(docDados); } catch (e) { throw erroExclusao(e); }
+    const usa = processosDoSetor(todos, setor.id);
+    if (usa.length) {
+      const nomes = usa.slice(0, 5).map((f) => identificacao(f)).join(', ') + (usa.length > 5 ? ` e mais ${usa.length - 5}` : '');
+      throw new Error(`O setor aparece em ${usa.length} processo(s) (${nomes}). Exclua esses processos antes (com o modo homologação ligado) ou apenas desative o setor.`);
+    }
+    const b = db.batch();
+    b.delete(db.doc('pastasSetor/' + setor.id));
+    b.delete(db.doc('setores/' + setor.id));
+    // os setores subordinados a este passam ao topo da estrutura
+    (await db.collection('setores').where('superior', '==', setor.id).get({ source: 'server' })).docs.forEach((d) => b.update(d.ref, { superior: '' }));
+    b.set(novoLog(), logDoc('setor_excluido', `Excluiu o setor ${setor.nome}${setor.abrev ? ` (${setor.abrev})` : ''}`, { setorId: setor.id }));
+    try { await b.commit(); } catch (e) { throw erroExclusao(e); }
+  }
+
   // ---------- Estado pessoal: lido, favorito, arquivar para mim e no setor ----------
 
   async function marcarVisto(fluxo) {
@@ -1020,7 +1188,9 @@
     setoresDoUsuario, montarDiretorio, destinosPossiveis, expandir, nomesCom,
     sugerirProximo, destinosDaResposta, resolverDestino,
     assinarFluxos, assinarFluxo, assinarTramites, assinarArquivos, assinarVistas, assinarSetores, assinarAssuntos,
-    criarProcesso, salvarConteudo, descartarRascunho, tramitar, receber, situacaoRecebimento, recebimentosPendentes,
+    criarProcesso, salvarConteudo, descartarRascunho,
+    assinarHomologacao, definirHomologacao, motivoNaoExcluir, excluirProcesso, excluirProcessos, zerarNumeracao, limparHomologacao,
+    processosDoSetor, excluirSetor, tramitar, receber, situacaoRecebimento, recebimentosPendentes,
     marcarVisto, marcarLido, marcarLidos, favoritar, arquivarParaMim, arquivarNoSetor,
     anexar, removerAnexo, lerAnexo, verificarSelos,
     salvarSetor, sincronizarSetor, salvarAssunto, instalarAssuntoReinf, instalarAssuntoGeral, instalarAssuntoComunicacoes, garantirAssuntoGeral,

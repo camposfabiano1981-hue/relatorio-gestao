@@ -272,6 +272,9 @@
     const $lote = h('div', { class: 'lote', hidden: true });
     const $lista = h('div');
     const $erro = h('div');
+    // modo homologação (só o contador vê): exclusão de processos já enviados e limpeza da homologação
+    let homolog = false;
+    const $homolog = h('div', { class: 'homolog' });
 
     $app.innerHTML = '';
     por($app, RG.acesso.topo('fluxos'), h('main', { class: 'pagina larga' },
@@ -281,7 +284,7 @@
         h('div', { class: 'pag-acoes' },
           h('button', { type: 'button', class: 'btn', onclick: () => dialogoComunicacao(est) }, '+ Nova comunicação'),
           h('button', { type: 'button', class: 'btn primary', onclick: () => dialogoNovo(est, { competencia: compAcomp }) }, '+ Novo processo'))),
-      $erro, $caixas, $pastas, $subpastas, $filtros, $lote, $lista));
+      $homolog, $erro, $caixas, $pastas, $subpastas, $filtros, $lote, $lista));
 
     const busca = h('input', { type: 'search', placeholder: 'Buscar por número, título, assunto ou nome…', 'aria-label': 'Buscar', oninput: (e) => { filtro.busca = X.semAcento(e.target.value.trim()); desenharLista(); } });
     const selModo = h('select', { 'aria-label': 'Filtro', onchange: (e) => { filtro.modo = e.target.value; desenharLista(); } }, FILTROS.map(([k, v]) => h('option', { value: k }, v)));
@@ -497,6 +500,7 @@
         menuMover,
         h('button', { type: 'button', class: 'btn small', onclick: marca(true) }, 'Marcar como lido'),
         h('button', { type: 'button', class: 'btn small', onclick: marca(false) }, 'Marcar como não lido'),
+        master && alvo().some(podeExcluir) ? h('button', { type: 'button', class: 'btn small danger excluir-lote', onclick: () => excluir(alvo()) }, 'Excluir…') : null,
         h('button', { type: 'button', class: 'btn small', onclick: () => { marcados.clear(); desenharLote(); desenharLista(); } }, 'Limpar seleção'));
     }
 
@@ -525,6 +529,13 @@
           !fora.length && avisos.length ? h('div', { class: 'notice warn aviso-roteiro' }, avisos.map((t) => h('p', {}, t))) : null,
           blocoFora(fora, avisos, true));
         return;
+      }
+      if (master && homolog && !acomp) {
+        const nomePasta = emPasta(pasta) ? (pp ? pp.nome : 'pasta') : ({ entrada: 'Caixa de Entrada', enviados: 'Itens Enviados', rascunhos: 'Rascunhos', arquivados: 'Arquivados', todos: 'Todos os processos' })[caixa === 'todos' ? 'todos' : pasta] || 'pasta';
+        por($lista, h('div', { class: 'esvaziar-barra' }, h('button', { type: 'button', class: 'btn small danger esvaziar', onclick: () => excluir(l, {
+          titulo: `Esvaziar “${nomePasta}”`,
+          aviso: `Serão excluídos os ${l.length} processo(s) listados em “${nomePasta}”${filtro.busca || filtro.modo !== 'todos' || filtro.assunto ? ', com a busca e os filtros atuais' : ''}. A exclusão vale para todos: eles somem também das caixas de quem os enviou ou recebeu.`,
+        }) }, `Esvaziar esta pasta (${l.length})…`)));
       }
       const todos = h('input', { type: 'checkbox', 'aria-label': 'Selecionar todos', checked: l.every((f) => marcados.has(f.id)) || null, onchange: (e) => { l.forEach((f) => (e.target.checked ? marcados.add(f.id) : marcados.delete(f.id))); desenharLote(); desenharLista(); } });
       por($lista, h('div', { class: 'scroll-x' }, h('table', { class: 'tab-painel lista-fluxos' },
@@ -637,6 +648,7 @@
         h('td', { class: 'num-proc' }, F.rotuloNumero(f)),
         h('td', {}, nao ? h('span', { class: 'ponto', title: 'Não lido', 'aria-label': 'Não lido' }) : null,
           h('a', { href: '#/fluxos/' + f.id, onclick: (e) => e.stopPropagation() }, f.titulo), nao ? h('span', { class: 'etiqueta-novo' }, 'Novo') : null,
+          f.excluindo ? h('span', { class: 'etiqueta-excluindo', title: 'A exclusão deste processo foi iniciada e não terminou.' }, 'Em exclusão') : null,
           voltou ? h('span', { class: 'etiqueta-voltou', title: `Estava na pasta “${nomeVoltou}” e voltou para a Caixa de Entrada porque alguém de fora da caixa acrescentou informação.` }, 'Informação nova') : null,
           h('div', { class: 'help' }, cat(f.assuntoNome, f.criadoPorNome ? `aberto por ${f.criadoPorNome}` : ''),
             voltou ? h('span', { class: 'voltou-acao' }, ' · ', h('button', { type: 'button', class: 'link', title: `Guardar de novo na pasta “${nomeVoltou}”`, onclick: (e) => { e.stopPropagation(); moverPara([f.id], voltou); } }, `devolver à pasta “${nomeVoltou}”`)) : null)),
@@ -644,7 +656,8 @@
         h('td', {}, X.seloSituacao(f)),
         h('td', {}, X.textoPrazo(f)),
         h('td', {}, f.atualizadoPorNome || '—', h('div', { class: 'help' }, UI.relativo(f.atualizadoEm))),
-        h('td', { class: 'act' }, arrasta ? h('button', { type: 'button', class: 'btn small porque', title: 'Por que este processo está nesta pasta?', 'aria-label': `Por que ${F.rotuloNumero(f)} está nesta pasta?`, onclick: (e) => { e.stopPropagation(); porQue(f); } }, '?') : null, botao));
+        h('td', { class: 'act' }, arrasta ? h('button', { type: 'button', class: 'btn small porque', title: 'Por que este processo está nesta pasta?', 'aria-label': `Por que ${F.rotuloNumero(f)} está nesta pasta?`, onclick: (e) => { e.stopPropagation(); porQue(f); } }, '?') : null, botao,
+          podeExcluir(f) ? h('button', { type: 'button', class: 'btn small danger excluir', title: f.excluindo ? 'Concluir a exclusão interrompida' : 'Excluir o processo (contador)', 'aria-label': `Excluir ${F.rotuloNumero(f) || f.titulo}`, onclick: (e) => { e.stopPropagation(); excluir([f]); } }, f.excluindo ? 'Concluir exclusão' : 'Excluir') : null));
     }
 
     /** Explica onde o processo está nas pastas da caixa e o resultado da triagem em cada pasta. */
@@ -704,7 +717,87 @@
           h('tbody', {}, linhas))) : h('div', { class: 'empty-state' }, 'Nenhuma UG cadastrada.'));
     }
 
-    function atualizar() { memo = new Map(); desenharCaixas(); desenharPastas(); desenharAssuntos(); desenharLista(); podar(); }
+    function atualizar() { memo = new Map(); desenharHomolog(); desenharCaixas(); desenharPastas(); desenharAssuntos(); desenharLista(); podar(); }
+
+    // --- Modo homologação e exclusão (só o contador) ---
+
+    const podeExcluir = (f) => master && F.motivoNaoExcluir(f, u, homolog) === null;
+
+    function desenharHomolog() {
+      $homolog.innerHTML = '';
+      if (!master) return;
+      if (!homolog) {
+        por($homolog, h('div', { class: 'homolog-off' }, h('button', { type: 'button', class: 'btn small link-homolog', title: 'Durante os testes: permite ao contador excluir processos já enviados e limpar toda a homologação', onclick: ligarHomolog }, 'Modo homologação…')));
+        return;
+      }
+      por($homolog, h('div', { class: 'notice warn homolog-on' },
+        h('div', {}, h('strong', {}, 'Modo homologação ligado. '),
+          'O contador pode excluir processos já enviados (botão Excluir na linha, na seleção em lote ou “Esvaziar esta pasta”) e limpar toda a homologação. Ao entrar em produção, desligue: processos enviados deixam de poder ser excluídos.'),
+        h('div', { class: 'homolog-acoes' },
+          h('button', { type: 'button', class: 'btn small danger', onclick: limparTudo }, 'Limpar toda a homologação…'),
+          h('button', { type: 'button', class: 'btn small', onclick: desligarHomolog }, 'Desligar (produção)'))));
+    }
+
+    async function ligarHomolog() {
+      const ok = await UI.confirmar([
+        'Com o modo homologação ligado, o contador pode excluir processos e comunicações já enviados e tramitados (com os trâmites selados e os anexos), esvaziar caixas e pastas, e limpar toda a homologação, zerando a numeração.',
+        'Use só durante os testes. Ao entrar em produção, desligue: a partir daí, processo enviado não pode mais ser excluído, e o registro selado fica preservado.',
+      ], { titulo: 'Ligar o modo homologação', ok: 'Ligar' });
+      if (!ok) return;
+      try { await F.definirHomologacao(true); RG.toast('Modo homologação ligado.'); } catch (e) { RG.toast(e.message, 'erro'); }
+    }
+
+    async function desligarHomolog() {
+      const ok = await UI.confirmar('Desligar o modo homologação? Os processos já enviados deixam de poder ser excluídos (só o rascunho que nunca foi enviado continua podendo ser excluído pelo contador).', { titulo: 'Desligar o modo homologação', ok: 'Desligar' });
+      if (!ok) return;
+      try { await F.definirHomologacao(false); RG.toast('Modo homologação desligado: produção.'); } catch (e) { RG.toast(e.message, 'erro'); }
+    }
+
+    /** Exclui os processos (os que o contador pode excluir agora); o diálogo pede a senha e mostra o progresso. */
+    async function excluir(lista, o) {
+      const ok = lista.filter(podeExcluir);
+      if (!ok.length) { RG.toast('Nenhum dos processos escolhidos pode ser excluído agora: os já enviados só com o modo homologação ligado.', 'erro'); return; }
+      const fora = lista.length - ok.length;
+      const aviso = [o && o.aviso, fora ? `${fora} dos processos escolhidos não ${fora === 1 ? 'pode' : 'podem'} ser excluído(s) agora e ${fora === 1 ? 'fica' : 'ficam'} de fora.` : ''].filter(Boolean).join(' ');
+      const n = await X.dialogoExcluir(ok, Object.assign({}, o, { aviso }));
+      if (!n) return;
+      ok.forEach((f) => marcados.delete(f.id));
+      desenharLote();
+      RG.toast(n === 1 ? 'Processo excluído.' : `${n} processos excluídos.`);
+    }
+
+    async function limparTudo() {
+      const l = est.fluxos || [];
+      const com = l.filter((f) => F.avulsa(f)).length;
+      const rasc = l.filter((f) => f.status === 'rascunho').length;
+      const $prog = h('p', { class: 'help excl-progresso', role: 'status' });
+      const r = await UI.dialogo({
+        titulo: 'Limpar toda a homologação', largo: true,
+        corpo: [
+          h('div', { class: 'notice warn' }, h('strong', {}, 'Exclusão definitiva de todos os processos e comunicações. '),
+            `Serão excluídos ${l.length} registro(s): ${l.length - com} processo(s) e ${com} comunicação(ões) (CI e ofício), ${rasc} deles ainda em rascunho, com os trâmites, anexos e recebimentos. Não há como desfazer; fica o registro no log de auditoria.`),
+          h('p', { class: 'help' }, 'Continuam como estão: usuários, UGs, setores, assuntos, timbrados, as pastas das caixas (sem os processos) e os relatórios de gestão.'),
+          h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'zerar', checked: true }),
+            h('span', {}, 'Zerar também a numeração', h('small', {}, ' (o próximo processo volta a ser o nº 1 do ano, e a próxima CI ou ofício de cada setor sugere 001)'))),
+          h('label', { class: 'field' }, h('span', { class: 'lbl' }, 'Para confirmar, digite LIMPAR'), h('input', { name: 'confirma', autocomplete: 'off', required: true })),
+          h('label', { class: 'field' }, h('span', { class: 'lbl' }, 'Sua senha (confirmação)'), h('input', { type: 'password', name: 'senha', required: true, autocomplete: 'current-password' })),
+          $prog,
+        ],
+        botoes: [{ rotulo: 'Cancelar', valor: null }, { rotulo: 'Limpar toda a homologação', valor: 'ok', perigo: true, enviar: true }],
+        validar: async (d, form) => {
+          if (String(d.confirma || '').trim().toUpperCase() !== 'LIMPAR') return 'Digite LIMPAR no campo de confirmação.';
+          const zerar = form.querySelector('input[name=zerar]').checked;
+          let n;
+          try {
+            await N.confirmarSenha(d.senha);
+            n = await F.limparHomologacao({ zerar, aoProgresso: (i, t) => { $prog.textContent = i < t ? `Excluindo ${i + 1} de ${t}…` : zerar ? 'Zerando a numeração…' : 'Concluindo…'; } });
+          } catch (e) { $prog.textContent = ''; return e.message; }
+          RG.toast(`Homologação limpa: ${n} registro(s) excluído(s)${zerar ? ' e numeração zerada' : ''}.`);
+          return null;
+        },
+      });
+      if (r) { marcados.clear(); desenharLote(); }
+    }
 
     // --- Pastas personalizadas: um ouvinte por caixa (a pessoal e a de cada setor do usuário) ---
 
@@ -746,6 +839,7 @@
       F.assinarAssuntos((l) => { est.assuntos = l; F.garantirAssuntoGeral(l); desenharLista(); }, falha),
       // o timbrado só é usado nas comunicações: se a leitura falhar, as demais telas continuam funcionando
       RG.timbrado.assinar((l) => { est.timbrados = l; }, () => { est.timbrados = []; }),
+      master ? F.assinarHomologacao((v) => { homolog = v; atualizar(); }) : () => {},
     ];
     return () => { paradas.forEach((p) => p()); Object.values(pOuvintes).forEach((p) => p()); };
   }

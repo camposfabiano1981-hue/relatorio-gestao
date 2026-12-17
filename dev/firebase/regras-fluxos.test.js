@@ -202,7 +202,7 @@ test('setores: o contador cadastra; os demais usuários só leem; setor inválid
   await assertFails(db(GER).doc('setores/tes').update({ nome: 'Outro nome' }));
   await assertFails(db(MASTER).doc('setores/tes3').set(Object.assign({}, novo, { membrosUids: [] }))); // listas de tamanhos diferentes
   await assertFails(db(MASTER).doc('setores/tes4').set(Object.assign({}, novo, { nome: '' })));
-  await assertFails(db(MASTER).doc('setores/tes').delete());
+  await assertFails(db(GER).doc('setores/tes').delete());
   await assertSucceeds(db(MASTER).doc('setores/tes').update({ ativo: false }));
 });
 
@@ -565,7 +565,7 @@ test('pastas da caixa do setor: o contador cria e altera; os membros leem e só 
   await assertSucceeds(mover(GER2, 'gafb', '2026-2', 'entrada'));
   await assertFails(ref(GER, 'gafb').get());
   await assertFails(ref(GER2, 'cont').set({ pastas: [], colocados: {}, atualizadoEm: ST(), atualizadoPor: 'ger2' })); // setor alheio
-  await assertFails(ref(MASTER, 'gafa').delete());
+  await assertFails(ref(GER, 'gafa').delete()); // só o contador apaga (ao excluir o setor)
 });
 
 test('movimentação para as pastas: a chegada (encaminhar e responder) e a informação gravam quem e quando; nada mais', async () => {
@@ -987,4 +987,113 @@ test('recebimento: só enquanto o processo tramita', async () => {
   await enviar(db(GER), GER, id, ['ger2']);
   await arquivar(db(GER2), GER2, id, 'Concluído.');
   await assertFails(receber(db(GER2), GER2, id)); // arquivado
+});
+
+// ---------- Exclusão pelo contador e modo homologação ----------
+
+const homologacao = (u, liga) => db(u).doc('sistema/fluxos').set({ homologacao: liga, atualizadoEm: ST(), atualizadoPor: u.uid, atualizadoPorNome: u.nome });
+const marcarExclusao = (u, id, o = {}) => db(u).doc(`fluxos/${id}`).update(Object.assign({ excluindo: true, excluindoPor: u.uid, excluindoEm: ST() }, o));
+
+/** Exclusão como em F.excluirProcesso: marca, apaga as subcoleções e, por último, o controle. */
+async function excluirTudo(u, id, o = {}) {
+  if (!o.jaMarcado) await marcarExclusao(u, id);
+  const d = db(u);
+  const ref = d.doc(`fluxos/${id}`);
+  for (const sub of ['vistas', 'tramites']) {
+    const s = await ref.collection(sub).get();
+    const b = d.batch();
+    s.docs.forEach((x) => b.delete(x.ref));
+    await b.commit();
+  }
+  for (const a of (await ref.collection('arquivos').get()).docs) {
+    const b = d.batch();
+    (await a.ref.collection('partes').get()).docs.forEach((p) => b.delete(p.ref));
+    b.delete(a.ref);
+    await b.commit();
+  }
+  await ref.delete();
+}
+
+test('modo homologação: só o contador liga e desliga; os usuários ativos leem', async () => {
+  await assertSucceeds(homologacao(MASTER, true));
+  await assertFails(homologacao(GER, false));
+  await assertSucceeds(db(GER).doc('sistema/fluxos').get());
+  await assertFails(db(null).doc('sistema/fluxos').get());
+  await assertFails(db(MASTER).doc('sistema/fluxos').set({ homologacao: 'sim', atualizadoEm: ST(), atualizadoPor: 'master1' }));
+  await assertFails(db(MASTER).doc('sistema/fluxos').set({ homologacao: true, outro: 1, atualizadoEm: ST(), atualizadoPor: 'master1' }));
+  await assertFails(db(MASTER).doc('sistema/fluxos').set({ homologacao: true, atualizadoEm: ST(), atualizadoPor: 'master2' }));
+  await assertFails(db(MASTER).doc('sistema/fluxos').delete());
+});
+
+test('exclusão: com o modo homologação, o contador exclui o processo já tramitado, com trâmites, anexos e vistas', async () => {
+  const id = await comoTramitando();
+  await anexo(db(MASTER), MASTER, id, { id: 'b1' });
+  await db(MASTER).doc(`fluxos/${id}/vistas/master1`).set({ uid: 'master1', nome: MASTER.nome, em: ST() });
+  await assertFails(marcarExclusao(MASTER, id)); // sem o modo homologação, processo enviado não se exclui
+  await homologacao(MASTER, true);
+  await assertFails(marcarExclusao(GER, id)); // só o contador
+  await assertFails(db(MASTER).doc(`fluxos/${id}/tramites/t-1`).delete()); // nada se apaga antes da marca
+  await assertFails(db(MASTER).doc(`fluxos/${id}`).delete());
+  await assertFails(marcarExclusao(MASTER, id, { status: 'arquivado' })); // só a marca, nada mais
+  await assertFails(marcarExclusao(MASTER, id, { excluindoPor: 'master2' }));
+  await assertSucceeds(marcarExclusao(MASTER, id));
+  // em exclusão, o processo não muda mais: nem trâmite, nem estado pessoal, nem anexo novo, nem visualização
+  await assertFails(passo(db(MASTER), MASTER, id, 'informacao', {}, { tramite: { texto: 'Mais uma informação.' } }));
+  await assertFails(db(MASTER2).doc(`fluxos/${id}`).update({ favoritoPor: FV.arrayUnion('master2') }));
+  await assertFails(anexo(db(MASTER2), MASTER2, id, { id: 'b2' }));
+  await assertFails(db(MASTER2).doc(`fluxos/${id}/vistas/master2`).set({ uid: 'master2', nome: MASTER2.nome, em: ST() }));
+  await assertFails(db(MASTER).doc(`fluxos/${id}`).update({ excluindo: false }));
+  await assertFails(db(GER).doc(`fluxos/${id}/tramites/t-1`).delete()); // o gerente não apaga
+  await assertFails(db(GER).doc(`fluxos/${id}`).delete());
+  await assertSucceeds(excluirTudo(MASTER, id, { jaMarcado: true }));
+  assert.equal(await ler(id), undefined);
+});
+
+test('exclusão: sem o modo homologação, o contador exclui só o rascunho que nunca foi enviado', async () => {
+  const id = await abrir(db(GER), GER);
+  await anexo(db(GER), GER, id);
+  await assertSucceeds(excluirTudo(MASTER, id));
+  assert.equal(await ler(id), undefined);
+  const id2 = await comoTramitando();
+  await assertFails(marcarExclusao(MASTER, id2));
+  await homologacao(MASTER, true);
+  await homologacao(MASTER, false);
+  await assertFails(marcarExclusao(MASTER, id2)); // desligado de novo (produção)
+});
+
+test('numeração: com o modo homologação, o contador zera os contadores de processos e de comunicações', async () => {
+  await abrir(db(GER), GER);
+  const c = await abrirCom(db(GER), GER);
+  await enviarNumerado(db(GER), GER, c, 'gafa', ['master1']);
+  await env.withSecurityRulesDisabled((ctx) => ctx.firestore().doc('comNum/gafa_ci_2026/usados/1').set({ numero: 1, texto: '001/2026', fluxoId: c }));
+  const apagar = (u, caminho) => db(u).doc(caminho).delete();
+  await assertFails(apagar(MASTER, 'fluxosNum/2026'));
+  await assertFails(apagar(MASTER, 'comNum/gafa_ci_2026'));
+  await assertFails(apagar(MASTER, 'comNum/gafa_ci_2026/usados/1'));
+  await homologacao(MASTER, true);
+  await assertFails(apagar(GER, 'fluxosNum/2026'));
+  await assertFails(apagar(GER, 'comNum/gafa_ci_2026'));
+  await assertFails(apagar(GER, 'comNum/gafa_ci_2026/usados/1'));
+  await assertFails(db(MASTER).doc('comNum/gafa_ci_2026/usados/1').update({ texto: 'outro' })); // o registro não se altera
+  await assertSucceeds(apagar(MASTER, 'comNum/gafa_ci_2026/usados/1'));
+  await assertSucceeds(apagar(MASTER, 'comNum/gafa_ci_2026'));
+  await assertSucceeds(apagar(MASTER, 'fluxosNum/2026'));
+  assert.equal(await lerNum(2026), 0);
+  assert.equal(await lerCom('gafa_ci_2026'), 0);
+});
+
+test('setores: só o contador exclui o setor e as pastas da caixa dele', async () => {
+  await env.withSecurityRulesDisabled((ctx) => ctx.firestore().doc('pastasSetor/gafb').set({ pastas: [], colocados: {} }));
+  await assertFails(db(GER2).doc('setores/gafb').delete());
+  await assertFails(db(GER2).doc('pastasSetor/gafb').delete());
+  await assertSucceeds(db(MASTER).doc('pastasSetor/gafb').delete());
+  await assertSucceeds(db(MASTER).doc('setores/gafb').delete());
+});
+
+test('log: a exclusão e a limpeza da homologação são registradas só pelo contador', async () => {
+  const log = (u, tipo) => db(u).collection('logs').doc().set({ tipo, texto: 'x', uid: u.uid, nome: u.nome, perfil: u.uid.startsWith('master') ? 'master' : 'gerente', em: ST() });
+  for (const tipo of ['fluxo_excluido', 'fluxos_homologacao', 'fluxos_limpeza', 'numeracao_zerada', 'setor_excluido']) {
+    await assertSucceeds(log(MASTER, tipo));
+    await assertFails(log(GER, tipo));
+  }
 });

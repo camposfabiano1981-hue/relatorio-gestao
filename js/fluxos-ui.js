@@ -127,5 +127,41 @@
     return { el: $raiz, valor: () => sel.slice(), definir, aoMudar: (fn) => aoMudar.push(fn) };
   }
 
-  RG.fluxosUI = { EXTENSOES, por, cat, kb, mono, semAcento, seloSituacao, textoPrazo, vencido, erroPagina, menuSuspenso, seletorDestinos };
+  /**
+   * Exclusão definitiva pelo contador: lista os processos, pede a senha e exclui um de cada vez, com o progresso no
+   * próprio diálogo (que só fecha quando termina). o = { titulo, aviso, ok }. Devolve o número de excluídos (0 se
+   * cancelado). Repetir depois de uma falha continua de onde parou.
+   */
+  async function dialogoExcluir(lista, o) {
+    o = o || {};
+    const MAX = 12;
+    const $prog = h('p', { class: 'help excl-progresso', role: 'status' });
+    let excluidos = 0;
+    const r = await UI.dialogo({
+      titulo: o.titulo || (lista.length === 1 ? 'Excluir o processo' : `Excluir ${lista.length} processos`),
+      largo: true,
+      corpo: [
+        h('div', { class: 'notice warn' }, h('strong', {}, 'Exclusão definitiva. '),
+          'O processo, os trâmites selados, os anexos e os registros de recebimento são apagados para todos os participantes, e não há como desfazer. Fica apenas o registro no log de auditoria.'),
+        o.aviso ? h('p', {}, o.aviso) : null,
+        h('ul', { class: 'excl-lista' }, lista.slice(0, MAX).map((f) => h('li', {},
+          h('strong', {}, F.rotuloNumero(f) || 'Rascunho'), ' – ', f.titulo || '', h('span', { class: 'help' }, ' · ', F.situacao(f).rotulo)))),
+        lista.length > MAX ? h('p', { class: 'help' }, `… e mais ${lista.length - MAX}.`) : null,
+        h('label', { class: 'field' }, h('span', { class: 'lbl' }, 'Sua senha (confirmação)'),
+          h('input', { type: 'password', name: 'senha', required: true, autocomplete: 'current-password' })),
+        $prog,
+      ],
+      botoes: [{ rotulo: 'Cancelar', valor: null }, { rotulo: o.ok || 'Excluir definitivamente', valor: 'ok', perigo: true, enviar: true }],
+      validar: async (d) => {
+        try { await RG.nuvem.confirmarSenha(d.senha); } catch (e) { return e.message; }
+        const res = await F.excluirProcessos(lista, (i, n) => { $prog.textContent = i < n ? `Excluindo ${i + 1} de ${n}…` : 'Exclusão concluída.'; });
+        excluidos = res.excluidos;
+        if (res.falhas.length) return `${res.falhas.length} de ${lista.length} processo(s) não foram excluídos: ${res.falhas[0].msg}`;
+        return null;
+      },
+    });
+    return r ? lista.length : excluidos;
+  }
+
+  RG.fluxosUI = { EXTENSOES, por, cat, kb, mono, semAcento, seloSituacao, textoPrazo, vencido, erroPagina, menuSuspenso, seletorDestinos, dialogoExcluir };
 })(window.RG = window.RG || {});

@@ -711,3 +711,11 @@ tr.linha-fluxo[draggable="true"] { cursor: grab; }
 .fora-pasta li { margin-bottom: 6px; }
 .aviso-roteiro p { margin: 0; }
 .avisos-roteiro .help { margin: 6px 0 0; }
+/* Exclusão pelo contador e modo homologação dos Fluxos */
+.homolog-off { display: flex; justify-content: flex-end; margin: -6px 0 8px; }
+.homolog-on { display: flex; gap: 12px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+.homolog-acoes { display: flex; gap: 8px; flex-wrap: wrap; }
+.esvaziar-barra { display: flex; justify-content: flex-end; margin: 0 0 8px; }
+.excl-lista { margin: 8px 0; padding-left: 18px; max-height: 240px; overflow: auto; }
+.excl-progresso { min-height: 1.2em; }
+.etiqueta-excluindo { display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 4px; font-size: 11px; font-weight: 600; background: #fde8e8; color: #a12020; }

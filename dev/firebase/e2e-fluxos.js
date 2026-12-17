@@ -1352,6 +1352,165 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   await ana.locator('tr.linha-fluxo', { hasText: 'FME' }).waitFor();
   ok('com a pasta na caixa pessoal da contadora, as retenções caem nela pela triagem');
 
+  // ===== 12. Exclusão de processos e modo homologação (só o contador) =====
+  console.log('Exclusão e modo homologação');
+  const existe = async (caminho) => { try { await rest('GET', caminho); return true; } catch (e) { return false; } };
+  async function listar(caminho) {
+    let todos = [], token = '';
+    do {
+      const r = await rest('GET', `${caminho}?pageSize=300${token ? '&pageToken=' + encodeURIComponent(token) : ''}`);
+      todos = todos.concat(r.documents || []);
+      token = r.nextPageToken || '';
+    } while (token);
+    return todos;
+  }
+  const logsDo = async (tipo) => (await listar('/logs')).filter((x) => x.fields.tipo && leitura(x.fields.tipo) === tipo).map((x) => Object.fromEntries(Object.entries(x.fields).map(([k, v]) => [k, leitura(v)])));
+  const linhaDe = (page, id) => page.locator(`tr.linha-fluxo:has(a[href="#/fluxos/${id}"])`);
+
+  // fora do modo homologação: o contador exclui o rascunho que nunca foi enviado, e só ele
+  await bruno.goto(BASE + '#/fluxos');
+  await bruno.click('button:has-text("+ Novo processo")');
+  d = dialogo(bruno);
+  await d.locator('select[name=assunto]').selectOption({ label: 'Processo geral (documentos e despachos)' });
+  await d.locator('input[name=titulo]').fill('Rascunho de teste para excluir');
+  await d.locator('button[type=submit]').click();
+  await bruno.locator('h1', { hasText: 'Rascunho de teste para excluir' }).waitFor();
+  const IDR = decodeURIComponent(bruno.url().split('#/fluxos/')[1]);
+  await bruno.goto(BASE + '#/fluxos');
+  await bruno.locator('tr.linha-fluxo, .empty-state').first().waitFor();
+  afirmar((await bruno.locator('.homolog-off, .homolog-on').count()) === 0 && (await bruno.locator('button.excluir').count()) === 0, 'o gerente não vê o modo homologação nem o botão Excluir');
+
+  await ana.goto(BASE + '#/fluxos');
+  await ana.locator('.caixa-aba', { hasText: 'Todos os processos' }).click();
+  await linhaDe(ana, IDR).waitFor();
+  await ana.locator('.homolog-off button', { hasText: 'Modo homologação…' }).waitFor();
+  afirmar((await linhaDe(ana, IDE).locator('button.excluir').count()) === 0, 'fora do modo homologação, processo já enviado não tem o botão Excluir');
+  await linhaDe(ana, IDR).locator('button.excluir').click();
+  d = dialogo(ana);
+  await d.locator('.excl-lista li', { hasText: 'Rascunho de teste para excluir' }).waitFor();
+  await assinar(ana, 'senha-errada', 'Excluir definitivamente');
+  await d.locator('.dlg-erro', { hasText: 'Senha incorreta' }).waitFor();
+  afirmar(await existe('/fluxos/' + IDR), 'com a senha errada, nada é excluído');
+  await assinar(ana, ANA.senha, 'Excluir definitivamente');
+  await toast(ana, 'Processo excluído');
+  await esperar(async () => !(await existe('/fluxos/' + IDR)));
+  await linhaDe(ana, IDR).waitFor({ state: 'detached' });
+  const lr = await logsDo('fluxo_excluido');
+  afirmar(lr.some((x) => x.fluxoId === IDR && x.uid === ANA.uid), 'o contador exclui o rascunho nunca enviado (com a senha), e fica o registro no log');
+
+  // liga o modo homologação
+  await ana.locator('.homolog-off button', { hasText: 'Modo homologação…' }).click();
+  d = dialogo(ana);
+  await d.locator('button[type=submit]', { hasText: 'Ligar' }).click();
+  await ana.locator('.homolog-on', { hasText: 'Modo homologação ligado' }).waitFor();
+  await esperar(async () => { try { return (await ler('/sistema/fluxos')).homologacao === true; } catch (e) { return false; } });
+  await linhaDe(ana, IDE).locator('button.excluir').waitFor();
+  await foto(ana, '29-modo-homologacao');
+  ok('o contador liga o modo homologação, e os processos já enviados ganham o botão Excluir');
+
+  // exclui um processo tramitado pela página dele (com trâmites, recebimento e anexo)
+  await ana.goto(BASE + '#/fluxos/' + IDE);
+  await aguardarSeq(IDE, 2); // o recebimento automático da contadora
+  afirmar((await listar(`/fluxos/${IDE}/arquivos`)).length > 0 && (await listar(`/fluxos/${IDE}/tramites`)).length === 3, 'o processo das retenções tem anexo e três trâmites (abertura, envio e recebimento)');
+  await menu(ana, 'Mais', 'Excluir o processo…');
+  d = dialogo(ana);
+  await d.locator('.notice.warn', { hasText: 'Exclusão definitiva' }).waitFor();
+  await foto(ana, '30-excluir-processo');
+  await assinar(ana, ANA.senha, 'Excluir definitivamente');
+  await toast(ana, 'Processo excluído');
+  await ana.waitForURL((url) => url.hash === '#/fluxos');
+  await esperar(async () => !(await existe('/fluxos/' + IDE)));
+  afirmar(!(await listar(`/fluxos/${IDE}/tramites`)).length && !(await listar(`/fluxos/${IDE}/arquivos`)).length && !(await listar(`/fluxos/${IDE}/vistas`)).length,
+    'excluir pela página do processo apaga também os trâmites, os anexos e as visualizações');
+
+  // seleção em lote
+  await ana.locator('.caixa-aba', { hasText: 'Todos os processos' }).click();
+  await linhaDe(ana, ID2).locator('td.col-sel input').check();
+  await linhaDe(ana, ID3).locator('td.col-sel input').check();
+  await ana.locator('.lote button.excluir-lote').click();
+  d = dialogo(ana);
+  afirmar((await d.locator('.excl-lista li').count()) === 2, 'o lote mostra os dois processos que serão excluídos');
+  await assinar(ana, ANA.senha, 'Excluir definitivamente');
+  await toast(ana, '2 processos excluídos');
+  await esperar(async () => !(await existe('/fluxos/' + ID2)) && !(await existe('/fluxos/' + ID3)));
+  ok('a seleção em lote exclui os processos marcados');
+
+  // esvaziar uma pasta da caixa do setor
+  await ana.locator('.caixa-aba', { hasText: 'CONT' }).click();
+  await ana.locator('.pasta.pasta-pers', { hasText: 'Comunicações' }).click();
+  await linhaDe(ana, ID6).waitFor();
+  const nCom = await ana.locator('tr.linha-fluxo').count();
+  await ana.locator('.esvaziar-barra button.esvaziar', { hasText: `Esvaziar esta pasta (${nCom})` }).click();
+  d = dialogo(ana);
+  await d.locator('h2', { hasText: 'Esvaziar “Comunicações”' }).waitFor();
+  await assinar(ana, ANA.senha, 'Excluir definitivamente');
+  await toast(ana, nCom === 1 ? 'Processo excluído' : `${nCom} processos excluídos`);
+  await esperar(async () => !(await existe('/fluxos/' + ID6)));
+  await ana.locator('.empty-state', { hasText: 'Nenhum processo nesta pasta' }).waitFor();
+  ok(`“Esvaziar esta pasta” exclui os ${nCom} processo(s) da pasta “Comunicações” da caixa do setor`);
+
+  // setores de teste
+  await gravar('/setores/teste', { nome: 'Setor de Teste', abrev: 'TST', ativo: true, superior: '', membros: [], membrosUids: [] });
+  await gravar('/setores/teste2', { nome: 'Núcleo de Teste', abrev: 'NTS', ativo: true, superior: 'teste', membros: [], membrosUids: [] });
+  await ana.goto(BASE + '#/setores');
+  const btnTeste = ana.locator('button[title="Excluir o setor Setor de Teste (setor de teste, sem processos)"]');
+  await btnTeste.click();
+  await dialogo(ana).locator('.notice.warn', { hasText: 'O setor Núcleo de Teste está subordinado a este e passa ao topo da estrutura' }).waitFor();
+  await assinar(ana, ANA.senha, 'Excluir');
+  await toast(ana, 'Setor Setor de Teste excluído');
+  await esperar(async () => !(await existe('/setores/teste')));
+  await btnTeste.waitFor({ state: 'detached' });
+  afirmar((await logsDo('setor_excluido')).some((x) => x.uid === ANA.uid), 'o contador exclui um setor de teste sem processos, com registro no log');
+  afirmar((await ler('/setores/teste2')).superior === '', 'o setor subordinado ao excluído passa ao topo da estrutura');
+  await rest('DELETE', '/setores/teste2');
+  await ana.locator('tr', { hasText: 'Contabilidade' }).locator('button.danger', { hasText: 'Excluir' }).click();
+  await assinar(ana, ANA.senha, 'Excluir');
+  d = dialogo(ana);
+  await d.locator('.dlg-erro', { hasText: 'O setor aparece em' }).waitFor();
+  await d.locator('button', { hasText: 'Cancelar' }).click();
+  afirmar(await existe('/setores/' + CONT), 'setor que aparece em processos não é excluído (a tela diz para excluir os processos antes ou desativar o setor)');
+
+  // limpar toda a homologação, zerando a numeração
+  const chavesNum = (await listar('/comNum')).map((x) => x.name.split('/').pop());
+  afirmar(chavesNum.length > 0 && (await listar('/fluxosNum')).length > 0, 'antes da limpeza há numeração de processos e de comunicações');
+  await ana.goto(BASE + '#/fluxos');
+  await ana.locator('.homolog-on button', { hasText: 'Limpar toda a homologação…' }).click();
+  d = dialogo(ana);
+  await d.locator('input[name=confirma]').fill('limpa');
+  await assinar(ana, ANA.senha, 'Limpar toda a homologação');
+  await d.locator('.dlg-erro', { hasText: 'Digite LIMPAR' }).waitFor();
+  await d.locator('input[name=confirma]').fill('LIMPAR');
+  await foto(ana, '31-limpar-homologacao');
+  await assinar(ana, ANA.senha, 'Limpar toda a homologação');
+  await ana.locator('.toast', { hasText: 'Homologação limpa' }).first().waitFor({ timeout: 90000 });
+  await esperar(async () => !(await listar('/fluxos')).length && !(await listar('/fluxosNum')).length && !(await listar('/comNum')).length, 30000);
+  for (const k of chavesNum) afirmar(!(await listar(`/comNum/${k}/usados`)).length, `a numeração ${k} foi zerada (com os números usados)`);
+  afirmar((await logsDo('fluxos_limpeza')).length === 1 && (await logsDo('numeracao_zerada')).length === 1, 'a limpeza e a numeração zerada ficam registradas no log');
+  const pcLimpa = await ler('/pastasSetor/' + CONT);
+  afirmar(!Object.keys(pcLimpa.colocados || {}).length && pcLimpa.pastas.length > 0, 'as pastas do setor continuam, sem os processos movidos');
+  await ana.locator('.caixa-aba', { hasText: 'Todos os processos' }).click();
+  await ana.locator('.empty-state').waitFor();
+  ok('“Limpar toda a homologação” exclui todos os processos e comunicações');
+
+  // depois da limpeza, a numeração recomeça
+  await bruno.goto(BASE + '#/fluxos');
+  await bruno.click('button:has-text("+ Novo processo")');
+  d = dialogo(bruno);
+  await d.locator('select[name=assunto]').selectOption({ label: 'Processo geral (documentos e despachos)' });
+  await d.locator('input[name=titulo]').fill('Primeiro processo depois da limpeza');
+  await d.locator('button[type=submit]').click();
+  await bruno.locator('h1', { hasText: 'Primeiro processo depois da limpeza' }).waitFor();
+  f = await esperar(async () => { try { return await fluxo(`${ANO}-1`); } catch (e) { return null; } });
+  afirmar(f.numero === 1 && f.titulo === 'Primeiro processo depois da limpeza', 'com a numeração zerada, o próximo processo volta a ser o nº 1 do ano');
+
+  // desliga o modo homologação (produção)
+  await ana.locator('.homolog-on button', { hasText: 'Desligar (produção)' }).click();
+  d = dialogo(ana);
+  await d.locator('button[type=submit]', { hasText: 'Desligar' }).click();
+  await ana.locator('.homolog-off').waitFor();
+  await esperar(async () => (await ler('/sistema/fluxos')).homologacao === false);
+  afirmar((await logsDo('fluxos_homologacao')).length === 2, 'o contador desliga o modo homologação; ligar e desligar ficam no log');
+
   const inesperados = toastsErro.filter((t) => !/Senha incorreta/.test(t));
   afirmar(!inesperados.length, 'nenhum aviso de erro inesperado durante o roteiro' + (inesperados.length ? ': ' + inesperados.join(' | ') : ''));
   await browser.close();

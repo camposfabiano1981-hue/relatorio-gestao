@@ -67,6 +67,13 @@ service cloud.firestore {
           == get(/databases/$(database)/documents/sistema/instalacao).data.email.lower();
     }
 
+    // Modo homologação dos Fluxos (sistema/fluxos): com ele ligado, o contador exclui processos já enviados e zera a
+    // numeração; desligado (produção), só o rascunho que nunca foi enviado pode ser excluído.
+    function homologacao() {
+      return exists(/databases/$(database)/documents/sistema/fluxos)
+        && get(/databases/$(database)/documents/sistema/fluxos).data.get('homologacao', false) == true;
+    }
+
     // ---------- Sistema ----------
 
     // E-mail do primeiro contador; só pode ser criado e alterado pelo console do Firebase.
@@ -85,6 +92,16 @@ service cloud.firestore {
     match /sistema/config {
       allow read: if ativo();
       allow create, update: if master();
+      allow delete: if false;
+    }
+
+    // Modo homologação dos Fluxos: o contador liga durante os testes e desliga ao entrar em produção.
+    match /sistema/fluxos {
+      allow read: if ativo();
+      allow create, update: if master()
+        && novo().keys().hasOnly(['homologacao', 'atualizadoEm', 'atualizadoPor', 'atualizadoPorNome'])
+        && novo().homologacao is bool
+        && novo().atualizadoEm == request.time && novo().atualizadoPor == request.auth.uid;
       allow delete: if false;
     }
 
@@ -334,10 +351,11 @@ service cloud.firestore {
         && s.membrosUids is list && s.membrosUids.size() == s.membros.size();
     }
 
+    // A exclusão do setor (de teste) é do contador; a tela confere antes que nenhum processo o mencione.
     match /setores/{sId} {
       allow read: if ativo();
       allow create, update: if master() && setorValido(novo());
-      allow delete: if false;
+      allow delete: if master();
     }
 
     function assuntoValido(a) {
@@ -416,7 +434,7 @@ service cloud.firestore {
       allow create: if ativo() && pastasValidas() && (master() || (membroDoSetor() && novo().get('pastas', []) == []));
       allow update: if ativo() && pastasValidas()
         && (master() || (membroDoSetor() && novo().get('pastas', []) == resource.data.get('pastas', [])));
-      allow delete: if false;
+      allow delete: if master();
     }
 
     match /fluxosNum/{ano} {
@@ -425,7 +443,8 @@ service cloud.firestore {
         && existsAfter(/databases/$(database)/documents/fluxos/$(ano + '-1'));
       allow update: if ativo() && novo().ultimo == resource.data.ultimo + 1
         && existsAfter(/databases/$(database)/documents/fluxos/$(ano + '-' + string(novo().ultimo)));
-      allow delete: if false;
+      // zerar a numeração ao limpar a homologação (a tela confere antes que não restou nenhum processo)
+      allow delete: if master() && homologacao();
     }
 
     // comNum/{setor_tipo_ano}  maior número de comunicação (CI ou ofício) do setor no ano e o texto dele (para sugerir
@@ -457,14 +476,15 @@ service cloud.firestore {
             || (master()
                 && get(/databases/$(database)/documents/fluxos/$(novo().fluxoId)).data.docNumero == novo().numero
                 && get(/databases/$(database)/documents/fluxos/$(novo().fluxoId)).data.docChave == chave));
-        allow update, delete: if false;
+        allow update: if false;
+        allow delete: if master() && homologacao();
       }
 
       allow read: if ativo();
       allow create: if ativo() && novo().ultimo is int && novo().ultimo >= 1 && novo().ultimo <= 999999 && numerou();
       allow update: if ativo() && novo().ultimo is int && novo().ultimo > resource.data.ultimo && novo().ultimo <= 999999
         && numerou();
-      allow delete: if false;
+      allow delete: if master() && homologacao();
     }
 
     // ---------- Fluxos de trabalho (tramitação de processos, no estilo do FlowDocs) ----------
@@ -506,7 +526,7 @@ service cloud.firestore {
       // Anexa quem elabora o rascunho ou quem tem acesso enquanto o processo tramita (e não está pausado).
       function podeAnexar() {
         let m = get(caminhoF()).data;
-        return ativo() && (
+        return ativo() && m.get('excluindo', false) != true && (
           (m.status == 'rascunho' && m.criadoPor == request.auth.uid)
           || (m.status == 'tramitando' && m.pausado == false && request.auth.uid in m.acesso));
       }
@@ -548,19 +568,36 @@ service cloud.firestore {
         && getAfter(caminhoT(0)).data.tipo == 'abertura'
         && novo().ultimoHash == getAfter(caminhoT(0)).data.hash;
 
-      // Descartar o rascunho de um processo que nunca foi enviado.
-      allow delete: if ativo() && rascunhoDoAutor(resource.data);
+      // Descartar o rascunho de um processo que nunca foi enviado; ou, pelo contador, apagar o controle do processo
+      // marcado como "em exclusão" (depois das subcoleções).
+      allow delete: if (master() && resource.data.get('excluindo', false) == true)
+        || (ativo() && rascunhoDoAutor(resource.data));
 
       // O diff do documento inteiro é caro (as regras têm limite de 1000 expressões por avaliação):
       // é calculado uma única vez e repassado, e o número do trâmite escolhe o caminho.
       function atualizacao() {
         let mudou = alterados();
         return novo().seq == resource.data.seq
-          ? (modoConteudo(mudou) || modoPessoal(mudou) || modoSincronia(mudou))
+          ? (modoConteudo(mudou) || modoPessoal(mudou) || modoSincronia(mudou) || modoExclusao(mudou))
           : modoTramite(mudou);
       }
 
-      allow update: if atualizacao();
+      // O processo em exclusão não muda mais: só falta apagá-lo.
+      allow update: if resource.data.get('excluindo', false) != true && atualizacao();
+
+      // (e) Exclusão pelo contador: marca o processo como "em exclusão"; as subcoleções são apagadas em seguida e o
+      // controle por último. Processo já enviado alguma vez só com o modo homologação ligado.
+      function modoExclusao(mudou) {
+        let a = resource.data;
+        return mudou.hasOnly(['excluindo', 'excluindoPor', 'excluindoEm'])
+          && master() && novo().excluindo == true
+          && novo().excluindoPor == request.auth.uid && novo().excluindoEm == request.time
+          && ((a.status == 'rascunho' && a.seq == 0) || homologacao());
+      }
+
+      function emExclusaoF() {
+        return master() && get(caminhoF()).data.get('excluindo', false) == true;
+      }
 
       // (a) Edição do conteúdo, sem trâmite: o autor, enquanto é rascunho ou o processo está com ele.
       function modoConteudo(mudou) {
@@ -804,7 +841,7 @@ service cloud.firestore {
           && (!('copia' in novo()) || (novo().copia is list && novo().copia.size() <= 60));
 
         allow update: if false;
-        allow delete: if ativo() && rascunhoDoAutor(get(caminhoF()).data);
+        allow delete: if emExclusaoF() || (ativo() && rascunhoDoAutor(get(caminhoF()).data));
       }
 
       match /arquivos/{aId} {
@@ -830,8 +867,8 @@ service cloud.firestore {
           && novo().tramite == getAfter(caminhoF()).data.seq
           && getAfter(caminhoF()).data.seq == get(caminhoF()).data.seq + 1;
 
-        allow delete: if resource.data.tramite == null && (resource.data.uid == request.auth.uid || master())
-          && podeAnexar();
+        allow delete: if emExclusaoF()
+          || (resource.data.tramite == null && (resource.data.uid == request.auth.uid || master()) && podeAnexar());
 
         match /partes/{pId} {
           allow read: if participanteF();
@@ -844,16 +881,18 @@ service cloud.firestore {
             && novo().dados.size() <= 800000;
 
           allow update: if false;
-          allow delete: if get(caminhoA()).data.tramite == null && (get(caminhoA()).data.uid == request.auth.uid || master())
-            && podeAnexar();
+          allow delete: if emExclusaoF()
+            || (get(caminhoA()).data.tramite == null && (get(caminhoA()).data.uid == request.auth.uid || master())
+              && podeAnexar());
         }
       }
 
       match /vistas/{uid} {
         allow read: if participanteF();
         allow create, update: if request.auth.uid == uid && participanteF()
+          && get(caminhoF()).data.get('excluindo', false) != true
           && novo().uid == uid && novo().nome == nomeDoAutor() && novo().em == request.time;
-        allow delete: if ativo() && rascunhoDoAutor(get(caminhoF()).data);
+        allow delete: if emExclusaoF() || (ativo() && rascunhoDoAutor(get(caminhoF()).data));
       }
     }
 
