@@ -369,6 +369,8 @@
       limparPagina = (partes[1] ? RG.fluxosProcesso.renderProcesso($app, partes[1]) : RG.fluxosCaixas.renderCaixas($app)) || null;
       return;
     }
+    // o servidor de setor usa só os Fluxos (a página inicial dele é a caixa de entrada)
+    if (u.perfil === 'servidor' && (pagina === '' || pagina === 'acompanhamento')) { location.hash = '#/fluxos'; return; }
     const paginas = { '': RG.painel.renderRelatorios, acompanhamento: RG.painel.renderAcompanhamento, timbrados: RG.fluxosAdmin.renderTimbrados };
     if (N.ehMaster()) Object.assign(paginas, { ugs: RG.admin.renderUGs, usuarios: RG.admin.renderUsuarios, setores: RG.fluxosAdmin.renderSetores, assuntos: RG.fluxosAdmin.renderAssuntos, logs: RG.historico.renderLogs });
     const render = paginas[pagina];

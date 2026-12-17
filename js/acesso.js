@@ -199,7 +199,7 @@
       type: 'button', class: 'menu-botao', 'aria-haspopup': 'true', 'aria-expanded': 'false',
       onclick: (e) => { e.stopPropagation(); if (lista.hidden) abrir(); else fechar(); },
     }, h('span', { class: 'avatar', 'aria-hidden': 'true' }, iniciais(u.nome)),
-    h('span', { class: 'menu-nome' }, h('strong', {}, u.nome.split(' ')[0]), h('small', {}, u.perfil === 'master' ? 'Contador' : 'Gerente de GAF')));
+    h('span', { class: 'menu-nome' }, h('strong', {}, u.nome.split(' ')[0]), h('small', {}, N.PERFIS_CURTOS[u.perfil] || u.perfil)));
     const fora = () => fechar();
     function abrir() { lista.hidden = false; botao.setAttribute('aria-expanded', 'true'); setTimeout(() => document.addEventListener('click', fora, { once: true })); }
     function fechar() { lista.hidden = true; botao.setAttribute('aria-expanded', 'false'); }
@@ -211,14 +211,17 @@
   /** Barra superior das páginas do modo online (fora do editor). */
   function topo(ativa) {
     const master = N.ehMaster();
-    const itens = [
+    const perfil = (N.usuario() || {}).perfil;
+    // o servidor de setor usa só os Fluxos: não vê as páginas dos relatórios de gestão
+    const itens = (perfil === 'servidor' ? [] : [
       ['relatorios', '#/', 'Relatórios'],
       ['acompanhamento', '#/acompanhamento', 'Acompanhamento'],
+    ]).concat([
       ['fluxos', '#/fluxos', 'Fluxos'],
       ['timbrados', '#/timbrados', 'Timbrados'],
-    ].concat(master ? [['ugs', '#/ugs', 'UGs'], ['usuarios', '#/usuarios', 'Usuários'], ['setores', '#/setores', 'Setores'], ['assuntos', '#/assuntos', 'Assuntos'], ['logs', '#/logs', 'Log de auditoria']] : []);
+    ]).concat(master ? [['ugs', '#/ugs', 'UGs'], ['usuarios', '#/usuarios', 'Usuários'], ['setores', '#/setores', 'Setores'], ['assuntos', '#/assuntos', 'Assuntos'], ['logs', '#/logs', 'Log de auditoria']] : []);
     return h('header', { class: 'topbar' },
-      marca(master ? 'Perfil: contador (master)' : 'Perfil: gerente de GAF'),
+      marca(`Perfil: ${({ master: 'contador (master)', gerente: 'gerente de GAF', servidor: 'servidor de setor' })[perfil] || perfil || ''}`),
       h('nav', { class: 'topnav', 'aria-label': 'Páginas' },
         itens.map(([id, href, rotulo]) => h('a', { href, class: id === ativa ? 'ativa' : null, 'aria-current': id === ativa ? 'page' : null }, rotulo))),
       menuUsuario());

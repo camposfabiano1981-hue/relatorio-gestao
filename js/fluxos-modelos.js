@@ -277,10 +277,47 @@
     return `${t.rotulo}${String(d.numero || '').trim() ? ' nº ' + String(d.numero).trim() : ''} – ${assunto}`.slice(0, 200);
   }
 
-  /** Número da comunicação avulsa, no padrão do Manual de Redação: 001/2026/SIGLA (vazio enquanto não enviada). */
+  /**
+   * Número da comunicação avulsa como aparece no documento. Desde 17/12/2026 é escrito por quem envia, do jeito que o
+   * setor numera (docTexto, ex.: "045/2026/LIQ"); antes era montado no padrão 001/2026/SIGLA. Vazio enquanto não enviada.
+   */
   function numeroDoc(f) {
     if (!f || !f.docNumero) return '';
+    if (f.docTexto) return String(f.docTexto);
     return `${String(f.docNumero).padStart(3, '0')}/${f.docAno}${f.docSigla ? '/' + f.docSigla : ''}`;
+  }
+
+  /** Limpa o número digitado: sem espaços nas pontas nem repetidos, até 40 caracteres. */
+  const limparNumeroDoc = (t) => String(t == null ? '' : t).replace(/\s+/g, ' ').trim().slice(0, 40);
+
+  /**
+   * Número de ordem dentro do texto do número (o que não pode repetir no setor e no ano): o primeiro grupo de
+   * algarismos que não é o ano ("045/2026/LIQ" → 45; "2026/045" → 45; "CI 12" → 12). null se não houver.
+   */
+  function numeroDaSequencia(texto, ano) {
+    const grupos = String(texto || '').match(/\d+/g) || [];
+    const g = grupos.find((x) => !(x.length === 4 && Number(x) === Number(ano))) || grupos[0];
+    const n = g == null ? NaN : Number(g);
+    return Number.isInteger(n) && n >= 1 && n <= 999999 ? n : null;
+  }
+
+  /**
+   * Sugestão do próximo número no formato que o setor usou por último: troca, no último texto, o número de ordem
+   * pelo seguinte, com os mesmos zeros à esquerda ("045/2026/LIQ" → "046/2026/LIQ"). Sem texto anterior: 001/AAAA/SIGLA.
+   */
+  function sugerirNumeroDoc(ultimo, ultimoTexto, ano, sigla) {
+    const proximo = (Number(ultimo) || 0) + 1;
+    const t = limparNumeroDoc(ultimoTexto);
+    if (t && numeroDaSequencia(t, ano) === Number(ultimo)) {
+      let feito = false;
+      const novo = t.replace(/\d+/g, (g) => {
+        if (feito || (g.length === 4 && Number(g) === Number(ano)) || Number(g) !== Number(ultimo)) return g;
+        feito = true;
+        return String(proximo).padStart(g.length, '0');
+      });
+      if (feito && numeroDaSequencia(novo, ano) === proximo) return novo.slice(0, 40);
+    }
+    return `${String(proximo).padStart(3, '0')}/${ano}${sigla ? '/' + sigla : ''}`;
   }
 
   /** ctx = { extra: { tipo, assunto, autor: { nome, cargo, setor }, timbradoId, local } }. */
@@ -356,6 +393,6 @@
     LAYOUTS, DECLARACOES, EVENTOS_REINF, TIPOS_PRAZO, TIPOS_DESTINO, TIPOS_CAMPO, COMP_RE,
     rotuloCompetencia, diaDoMesSeguinte, somarDias, somarUteis, calcularPrazo, rotuloPrazo, tituloReinf,
     assuntoReinf, assuntoGeral, ID_ASSUNTO_GERAL, assuntoComunicacoes, ID_ASSUNTO_COMUNICACOES, normalizarAssunto, ROTEIRO_VAZIO, numero,
-    TIPOS_COM, TIPOS_AVULSA, SUGESTOES_COM, tituloComunicacao, numeroDoc, dataValida,
+    TIPOS_COM, TIPOS_AVULSA, SUGESTOES_COM, tituloComunicacao, numeroDoc, limparNumeroDoc, numeroDaSequencia, sugerirNumeroDoc, dataValida,
   };
 })(window.RG = window.RG || {});

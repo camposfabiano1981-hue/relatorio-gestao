@@ -49,7 +49,7 @@
         h('input', { 'aria-label': `Cargo de ${m.nome}`, value: m.cargo || '', maxlength: 120, placeholder: 'Cargo (obrigatório)', oninput: (e) => { m.cargo = e.target.value; } }),
         h('button', { type: 'button', class: 'btn small danger', onclick: () => { membros.splice(i, 1); desenharMembros(); } }, 'Remover'))));
       selPessoa.innerHTML = '';
-      por(selPessoa, h('option', { value: '' }, '(escolha uma pessoa)'), pessoasLivres().map((u) => h('option', { value: u.uid }, `${u.nome} (${u.perfil === 'master' ? 'contador' : 'gerente'}) – ${u.email}`)));
+      por(selPessoa, h('option', { value: '' }, '(escolha uma pessoa)'), pessoasLivres().map((u) => h('option', { value: u.uid }, `${u.nome} (${String(N.PERFIS_CURTOS[u.perfil] || u.perfil).toLowerCase().replace('gaf', 'GAF')}) – ${u.email}`)));
     }
 
     const r = await UI.dialogo({

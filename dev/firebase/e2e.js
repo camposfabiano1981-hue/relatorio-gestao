@@ -210,6 +210,23 @@ async function editarCampo(page, rotulo, texto) {
   }
   await ana.locator('td', { hasText: DIEGO.email }).waitFor();
   ok('gerentes de GAF cadastrados com senha provisória');
+  // servidor de setor (Liquidação): perfil que usa só os Fluxos, sem UG
+  await ana.click('text=+ Novo usuário');
+  {
+    const d = dialogo(ana);
+    await d.locator('input[name=nome]').fill('Eva Liquidante');
+    await d.locator('input[name=email]').fill('eva.liquidacao@exemplo.gov.br');
+    await d.locator('input[name=cargo]').fill('Assistente administrativo – Liquidação');
+    await d.locator('select[name=perfil]').selectOption('servidor');
+    await d.locator('.perfil-explica', { hasText: 'usa só os Fluxos' }).waitFor();
+    afirmar(!(await d.locator('.field', { hasText: 'UGs em que preenche o relatório' }).isVisible()), 'no perfil servidor de setor o cadastro explica o perfil e não pede UG');
+    await d.locator('button[type=submit]').click();
+    await dialogo(ana).locator('textarea').waitFor();
+    await dialogo(ana).locator('button', { hasText: 'Fechar' }).click();
+  }
+  const linhaEva = ana.locator('tr', { hasText: 'eva.liquidacao@exemplo.gov.br' });
+  await linhaEva.waitFor();
+  afirmar((await linhaEva.textContent()).includes('Servidor de setor') && (await linhaEva.textContent()).includes('não se aplica (só Fluxos)'), 'servidor de setor cadastrado, sem UG vinculada');
   await foto(ana, '04-usuarios');
 
   // UGs

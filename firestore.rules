@@ -92,7 +92,7 @@ service cloud.firestore {
     function usuarioValido(u) {
       return u.nome is string && u.nome.size() > 0 && u.nome.size() <= 120
         && u.email is string && u.email.size() <= 200
-        && u.perfil in ['master', 'gerente']
+        && u.perfil in ['master', 'gerente', 'servidor']
         && u.ativo is bool;
     }
 
@@ -129,8 +129,10 @@ service cloud.firestore {
         && u.ativo is bool;
     }
 
+    // Toda pessoa ativa lê as UGs (nome, sigla, CNPJ, ordenador, contador e gerentes): nos Fluxos qualquer setor abre o
+    // processo das retenções de qualquer UG, e o roteiro sugere o contador da UG.
     match /ugs/{ugId} {
-      allow read: if master() || (ativo() && request.auth.uid in resource.data.gerentes);
+      allow read: if ativo();
       allow create, update: if master() && ugValida(novo());
       allow delete: if false;
     }
@@ -394,17 +396,36 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // comNum/{setor_tipo_ano}  último número de comunicação (CI ou ofício) do setor no ano. Só avança no mesmo lote
-    // do primeiro envio da comunicação que recebe o número (o controle dela passa de docNumero 0 para esse número).
-    // Quem envia pode escolher um número maior que o próximo (para continuar a numeração que o setor já usava);
-    // a sequência continua dali e nunca volta, então nenhum número se repete.
+    // comNum/{setor_tipo_ano}  maior número de comunicação (CI ou ofício) do setor no ano e o texto dele (para sugerir
+    // o seguinte no mesmo formato). Só avança no mesmo lote do primeiro envio da comunicação que recebe o número (o
+    // controle dela passa de docNumero 0 para esse número).
+    // comNum/{chave}/usados/{n}  cada número de ordem já dado no setor e no ano. Desde 17/12/2026 quem envia escreve o
+    // número como o setor numera (maior ou menor que o último); o registro, que não se altera nem se apaga, impede que
+    // o mesmo número seja dado duas vezes.
     match /comNum/{chave} {
       function numerou() {
         let antes = get(/databases/$(database)/documents/fluxos/$(novo().fluxoId)).data;
         let depois = getAfter(/databases/$(database)/documents/fluxos/$(novo().fluxoId)).data;
-        return novo().keys().hasOnly(['ultimo', 'fluxoId']) && novo().fluxoId is string
+        return novo().keys().hasOnly(['ultimo', 'fluxoId', 'texto']) && novo().fluxoId is string
+          && (!('texto' in novo()) || textoAte(novo().texto, 40))
           && antes.get('docNumero', 0) == 0
           && depois.docNumero == novo().ultimo && depois.docChave == chave;
+      }
+
+      match /usados/{n} {
+        allow read: if ativo();
+        // no lote do primeiro envio da comunicação que recebe o número; ou, pelo contador, o registro de um número
+        // dado antes de existir esta lista (a comunicação já tem o número)
+        allow create: if ativo()
+          && novo().keys().hasOnly(['numero', 'texto', 'fluxoId'])
+          && novo().numero is int && string(novo().numero) == n && novo().fluxoId is string && textoAte(novo().texto, 40)
+          && ((get(/databases/$(database)/documents/fluxos/$(novo().fluxoId)).data.get('docNumero', 0) == 0
+                && getAfter(/databases/$(database)/documents/fluxos/$(novo().fluxoId)).data.docNumero == novo().numero
+                && getAfter(/databases/$(database)/documents/fluxos/$(novo().fluxoId)).data.docChave == chave)
+            || (master()
+                && get(/databases/$(database)/documents/fluxos/$(novo().fluxoId)).data.docNumero == novo().numero
+                && get(/databases/$(database)/documents/fluxos/$(novo().fluxoId)).data.docChave == chave));
+        allow update, delete: if false;
       }
 
       allow read: if ativo();
@@ -480,7 +501,7 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/assuntos/$(novo().assuntoId)).data.layout == novo().layout
         && (novo().layout != 'retencoes_reinf' || (
               novo().competencia.matches('[0-9]{4}-(0[1-9]|1[0-2])')
-              && (master() || request.auth.uid in get(/databases/$(database)/documents/ugs/$(novo().ugId)).data.gerentes)))
+              && (master() || get(/databases/$(database)/documents/ugs/$(novo().ugId)).data.ativo == true)))
         && novo().status == 'rascunho' && novo().seq == 0 && novo().pausado == false && novo().etapa == 0
         && novo().emCaixaDe == [] && novo().comUids == [] && novo().comSetores == []
         && novo().copiaPara == [] && novo().interessados == []
@@ -607,8 +628,8 @@ service cloud.firestore {
       function tEnvio(t, a, mudou) {
         return a.status == 'rascunho' && a.criadoPor == request.auth.uid
           && mudou.hasOnly(chavesComuns().concat(['status', 'etapa', 'emCaixaDe', 'comUids', 'comSetores',
-            'copiaPara', 'acesso', 'prazo', 'enviadoEm', 'docNumero', 'docAno', 'docTipo', 'docSetor', 'docSigla', 'docChave']))
-          && (!mudou.hasAny(['docNumero', 'docAno', 'docTipo', 'docSetor', 'docSigla', 'docChave']) || numeraComunicacao(t, a))
+            'copiaPara', 'acesso', 'prazo', 'enviadoEm', 'docNumero', 'docTexto', 'docAno', 'docTipo', 'docSetor', 'docSigla', 'docChave']))
+          && (!mudou.hasAny(['docNumero', 'docTexto', 'docAno', 'docTipo', 'docSetor', 'docSigla', 'docChave']) || numeraComunicacao(t, a))
           && novo().status == 'tramitando'
           && novo().enviadoEm == request.time
           && t.dadosJSON == a.dadosJSON
@@ -616,16 +637,22 @@ service cloud.firestore {
           && destinosOk(t);
       }
 
-      // Comunicação avulsa: no primeiro envio recebe o próximo número do setor em nome do qual é enviada
-      // (sequência por setor, tipo e ano, no contador comNum gravado no mesmo lote). O número não muda depois.
+      // Comunicação avulsa: no primeiro envio recebe o número do setor em nome do qual é enviada (por setor, tipo e
+      // ano). O número não muda depois. Desde 17/12/2026 o número de ordem é escolhido por quem envia e registrado em
+      // comNum/{chave}/usados/{n} no mesmo lote (o registro só pode ser criado uma vez); antes, era o seguinte do
+      // contador (caminho mantido para o site antigo, ainda em cache, que avança o contador).
       function numeraComunicacao(t, a) {
         let n = novo();
         let c = getAfter(/databases/$(database)/documents/comNum/$(n.docChave)).data;
+        let usado = /databases/$(database)/documents/comNum/$(n.docChave)/usados/$(string(n.docNumero));
         return a.layout == 'comunicacao' && a.numero == 0 && a.get('docNumero', 0) == 0
           && n.docTipo in ['ci', 'oficio'] && n.docAno is int && n.docSetor is string && n.docSetor.size() > 0
           && n.docSetor == t.deSetor && setorDoUsuario(n.docSetor)
           && n.docChave == n.docSetor + '_' + n.docTipo + '_' + string(n.docAno)
-          && n.docNumero is int && n.docNumero == c.ultimo && c.fluxoId == fId
+          && n.docNumero is int && n.docNumero >= 1 && n.docNumero <= 999999
+          && ((n.docNumero == c.ultimo && c.fluxoId == fId)
+            || (!exists(usado) && getAfter(usado).data.fluxoId == fId))
+          && (!('docTexto' in n) || (n.docTexto is string && n.docTexto.size() >= 1 && n.docTexto.size() <= 40))
           && textoAte(n.docSigla, 30);
       }
 

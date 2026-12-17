@@ -70,7 +70,7 @@
   /** Identificação por extenso: "Processo 15/2026" ou "CI nº 001/2026/SIGLA". */
   function identificacao(f) {
     if (!f) return '';
-    if (avulsa(f)) return M.numeroDoc(f) ? `${tipoDoc(f).rotulo} nº ${M.numeroDoc(f)}` : `${tipoDoc(f).rotulo} (rascunho; o número é gerado no envio)`;
+    if (avulsa(f)) return M.numeroDoc(f) ? `${tipoDoc(f).rotulo} nº ${M.numeroDoc(f)}` : `${tipoDoc(f).rotulo} (rascunho; o número é dado no envio)`;
     return `Processo ${rotuloNumero(f)}`;
   }
 
@@ -106,6 +106,12 @@
       (g.gerentesNomes || []).forEach((x) => pessoa(x.uid, x.nome));
     });
     return dir;
+  }
+
+  /** UGs em que o usuário conectado é gerente de GAF (o timbrado da UG é sugerido a ele). */
+  function minhasUGs(ugs) {
+    const u = RG.nuvem.usuario();
+    return (ugs || []).filter((g) => u && (g.gerentes || []).includes(u.uid));
   }
 
   /** Quem pode receber o processo: setores ativos e pessoas (membros de setores, e contador e gerentes da UG do processo). */
@@ -556,7 +562,7 @@
 
     /** Grava, no lote ou na transação w, o controle, o trâmite selado, os anexos e o log. doc = número da comunicação. */
     async function escrever(w, doc) {
-      const extraObj = doc ? Object.assign({}, ef.extra || {}, { documento: { tipo: doc.tipo, numero: doc.numero, ano: doc.ano, setor: doc.setor, sigla: doc.sigla } }) : ef.extra;
+      const extraObj = doc ? Object.assign({}, ef.extra || {}, { documento: { tipo: doc.tipo, numero: doc.numero, texto: doc.texto, ano: doc.ano, setor: doc.setor, sigla: doc.sigla } }) : ef.extra;
       const extraJSON = ef.extraJSON || (extraObj ? JSON.stringify(extraObj) : '');
       if (extraJSON.length > 2000) throw new Error('Os dados do trâmite ficaram longos demais (despacho com campos muito extensos). Encurte o assunto, o interessado ou a assinatura.');
       const t = await montarTramite({
@@ -572,11 +578,11 @@
       // receber não é agir: o processo não passa para “Itens enviados” de quem só o recebeu
       if (!recebe) campos.participou = FV().arrayUnion(usuario.uid);
       if (meuSetor && !recebe) campos.participouSetores = FV().arrayUnion(meuSetor.id);
-      if (doc) Object.assign(campos, { docNumero: doc.numero, docAno: doc.ano, docTipo: doc.tipo, docSetor: doc.setor, docSigla: doc.sigla, docChave: doc.chave });
+      if (doc) Object.assign(campos, { docNumero: doc.numero, docTexto: doc.texto, docAno: doc.ano, docTipo: doc.tipo, docSetor: doc.setor, docSigla: doc.sigla, docChave: doc.chave });
       w.update(ref, campos);
       w.set(ref.collection('tramites').doc('t-' + seq), paraGravar(t));
       (o.anexos || []).forEach((a) => w.update(ref.collection('arquivos').doc(a.id), { tramite: seq }));
-      const resumo = doc ? `${ef.resumo} (${M.TIPOS_COM[doc.tipo].rotulo} nº ${M.numeroDoc({ docNumero: doc.numero, docAno: doc.ano, docSigla: doc.sigla })})` : ef.resumo;
+      const resumo = doc ? `${ef.resumo} (${M.TIPOS_COM[doc.tipo].rotulo} nº ${doc.texto})` : ef.resumo;
       w.set(novoLog(), logDoc(LOGS[tipo], resumo, { fluxoId: f.id, ugId: f.ugId || '' }));
       return t;
     }
@@ -588,21 +594,29 @@
         const ano = new Date().getFullYear();
         const chave = `${meuSetor.id}_${tipoD}_${ano}`;
         const sigla = String(meuSetor.abrev || '').trim().slice(0, 30);
-        // transação: se outra pessoa do setor numerar ao mesmo tempo, o Firestore repete com o número seguinte
+        // O número é escrito por quem envia, do jeito que o setor numera (o sistema sugere o seguinte ao último). Só não
+        // pode repetir o número de ordem no setor, no tipo e no ano: cada número usado ganha comNum/{chave}/usados/{n},
+        // criado na mesma transação; o contador comNum/{chave} guarda o maior número e o último texto (para a sugestão).
         await db.runTransaction(async (tx) => {
           const cref = db.doc('comNum/' + chave);
           const cs = await tx.get(cref);
           const atual = docDados(await tx.get(ref));
           if (!atual || atual.seq !== f.seq || atual.docNumero) throw new Error(CONFLITO);
-          const proximo = ((cs.exists && cs.data().ultimo) || 0) + 1;
-          // número escolhido por quem envia (só para frente: nunca repete nem volta na sequência do setor)
-          const escolhido = o.numeroDoc != null && o.numeroDoc !== o.numeroSugerido ? Number(o.numeroDoc) : null;
-          if (escolhido != null && (!Number.isInteger(escolhido) || escolhido < 1 || escolhido > 999999)) throw new Error('Informe um número inteiro entre 1 e 999999.');
-          if (escolhido != null && escolhido < proximo) throw new Error(`O número ${escolhido} não pode ser usado: o setor já chegou ao ${proximo - 1}. Use ${proximo} ou um número maior.`);
-          const numero = escolhido != null ? escolhido : proximo;
-          t = await escrever(tx, { tipo: tipoD, numero, ano, setor: meuSetor.id, sigla, chave });
-          numeroDado = numero;
-          tx.set(cref, { ultimo: numero, fluxoId: f.id });
+          const ultimo = (cs.exists && cs.data().ultimo) || 0;
+          const texto = M.limparNumeroDoc(o.numeroTexto) || M.sugerirNumeroDoc(ultimo, cs.exists ? cs.data().texto : '', ano, sigla);
+          const numero = M.numeroDaSequencia(texto, ano);
+          if (!numero) throw new Error('O número da comunicação precisa ter algarismos (por exemplo, 045/' + ano + (sigla ? '/' + sigla : '') + ').');
+          const uref = db.doc(`comNum/${chave}/usados/${numero}`);
+          const us = await tx.get(uref);
+          // o maior número já dado também conta como usado (os números dados antes de 17/12/2026 não têm "usados")
+          if (us.exists || numero === ultimo) {
+            const ja = us.exists ? us.data().texto : '';
+            throw new Error(`O número ${numero} já foi usado pelo setor ${meuSetor.nome} em ${ano}${ja ? ` (${M.TIPOS_COM[tipoD].rotulo} nº ${ja})` : ''}. Escolha outro número.`);
+          }
+          t = await escrever(tx, { tipo: tipoD, numero, texto, ano, setor: meuSetor.id, sigla, chave });
+          numeroDado = texto;
+          tx.set(uref, { numero, texto, fluxoId: f.id });
+          if (numero > ultimo) tx.set(cref, { ultimo: numero, texto, fluxoId: f.id });
         });
       } else {
         const b = db.batch();
@@ -631,11 +645,58 @@
     });
   }
 
-  /** Próximo número de CI ou ofício do setor no ano corrente (informativo; o número é dado no envio). */
-  async function proximoNumeroDoc(setorId, tipo) {
+  /**
+   * Sugestão de número de CI ou ofício do setor no ano corrente: o seguinte ao maior já dado, no formato do último
+   * (informativo; quem envia escreve o número). Devolve { texto, ultimo, ultimoTexto }.
+   */
+  async function proximoNumeroDoc(setor, tipo) {
     const { db } = I();
-    const s = await db.doc(`comNum/${setorId}_${tipo}_${new Date().getFullYear()}`).get({ source: 'server' });
-    return ((s.exists && s.data().ultimo) || 0) + 1;
+    const ano = new Date().getFullYear();
+    const s = await db.doc(`comNum/${setor.id}_${tipo}_${ano}`).get({ source: 'server' });
+    const ultimo = (s.exists && s.data().ultimo) || 0;
+    const ultimoTexto = (s.exists && s.data().texto) || (ultimo ? M.numeroDoc({ docNumero: ultimo, docAno: ano, docSigla: String(setor.abrev || '').trim() }) : '');
+    return { texto: M.sugerirNumeroDoc(ultimo, ultimoTexto, ano, String(setor.abrev || '').trim().slice(0, 30)), ultimo, ultimoTexto };
+  }
+
+  /** Confere se o número de ordem já foi usado pelo setor no ano (para avisar antes de assinar). */
+  async function numeroDocUsado(setor, tipo, numero) {
+    const { db } = I();
+    const chave = `${setor.id}_${tipo}_${new Date().getFullYear()}`;
+    const u = await db.doc(`comNum/${chave}/usados/${numero}`).get({ source: 'server' });
+    return u.exists ? (u.data().texto || String(numero)) : null;
+  }
+
+  /**
+   * Contador (master): registra em comNum/{chave}/usados os números de comunicação dados antes de 17/12/2026 (quando
+   * a sequência só avançava e não havia esse registro), para que ninguém escolha de novo um número antigo.
+   * Roda ao abrir os Fluxos; o que já foi conferido fica anotado neste navegador.
+   */
+  let registrando = false;
+  async function registrarNumerosAntigos(fluxos) {
+    const { db, usuario } = I();
+    if (!usuario || usuario.perfil !== 'master' || registrando) return;
+    registrando = true;
+    try { await registrarNumeros(db, fluxos); } finally { registrando = false; }
+  }
+
+  async function registrarNumeros(db, fluxos) {
+    const chaveLS = 'rg-num-conferidos';
+    let feitos;
+    try { feitos = new Set(JSON.parse(localStorage.getItem(chaveLS) || '[]')); } catch (e) { feitos = new Set(); }
+    const faltam = (fluxos || []).filter((f) => avulsa(f) && f.docNumero && f.docChave && !feitos.has(f.id));
+    for (const f of faltam) {
+      try {
+        const uref = db.doc(`comNum/${f.docChave}/usados/${f.docNumero}`);
+        await db.runTransaction(async (tx) => {
+          const u = await tx.get(uref);
+          if (!u.exists) tx.set(uref, { numero: f.docNumero, texto: M.numeroDoc(f), fluxoId: f.id });
+        });
+        feitos.add(f.id);
+      } catch (e) {
+        if (window.RG_CONFIG && window.RG_CONFIG.depurar) console.warn('Número antigo não registrado', f.id, e);
+      }
+    }
+    if (faltam.length) try { localStorage.setItem(chaveLS, JSON.stringify([...feitos].slice(-2000))); } catch (e) { /* sem espaço */ }
   }
 
   // ---------- Criação, edição e descarte ----------
@@ -925,7 +986,7 @@
 
   RG.fluxos = {
     TIPOS, ACOES, TIPOS_ENCAM,
-    situacao, rotuloNumero, identificacao, rotuloTramite, nomeArquivo, avulsa, tipoDoc, proximoNumeroDoc, avaliar, pode, ultimoEncaminhamento,
+    situacao, rotuloNumero, identificacao, rotuloTramite, nomeArquivo, avulsa, tipoDoc, proximoNumeroDoc, numeroDocUsado, registrarNumerosAntigos, minhasUGs, avaliar, pode, ultimoEncaminhamento,
     pastaPessoal, pastaSetor, prazoVigente,
     setoresDoUsuario, montarDiretorio, destinosPossiveis, expandir, nomesCom,
     sugerirProximo, destinosDaResposta, resolverDestino,

@@ -138,6 +138,10 @@ test('master cadastra e altera usuários; gerente não', async () => {
   await assertSucceeds(db(MASTER).doc('usuarios/g3').set(u));
   await assertFails(db(GER).doc('usuarios/g4').set(u));
   await assertFails(db(MASTER).doc('usuarios/g5').set(Object.assign({}, u, { perfil: 'admin' })));
+  // servidor de setor (Liquidação, Compras…): perfil que usa só os Fluxos
+  await assertSucceeds(db(MASTER).doc('usuarios/s1').set(Object.assign({}, u, { nome: 'Servidora da Liquidação', email: 's1@exemplo.gov.br', perfil: 'servidor' })));
+  await assertSucceeds(db(MASTER).doc('usuarios/g3').update({ perfil: 'servidor' }));
+  await assertFails(db(GER).doc('usuarios/ger1').update({ perfil: 'servidor' })); // ninguém muda o próprio perfil
   await assertSucceeds(db(MASTER).doc('usuarios/ger1').update({ ativo: false }));
   await assertFails(db(MASTER).doc('usuarios/ger2').update({ email: 'trocado@x.com' }));
   await assertFails(db(MASTER).doc('usuarios/ger2').delete());
@@ -164,12 +168,13 @@ test('usuário lê o próprio perfil e registra só último acesso e troca de se
 
 // ---------- UGs ----------
 
-test('gerente lê só as UGs a que está vinculado; usuário inativo não lê nada', async () => {
+test('todo usuário ativo lê as UGs (os Fluxos abrem retenções de qualquer UG); só o contador grava; inativo não lê', async () => {
   await assertSucceeds(db(GER).doc('ugs/ugA').get());
-  await assertFails(db(GER).doc('ugs/ugB').get());
+  await assertSucceeds(db(GER).doc('ugs/ugB').get());
   await assertSucceeds(db(GER).collection('ugs').where('gerentes', 'array-contains', 'ger1').get());
-  await assertFails(db(GER).collection('ugs').get());
+  await assertSucceeds(db(GER).collection('ugs').get());
   await assertFails(db(INATIVO).doc('ugs/ugA').get());
+  await assertFails(db(null).doc('ugs/ugA').get());
   await assertSucceeds(db(MASTER).collection('ugs').get());
   await assertFails(db(GER).doc('ugs/ugA').update({ gerentes: ['ger1', 'ger2'] }));
   await assertSucceeds(db(MASTER).doc('ugs/ugC').set({ nome: 'Fundo C', gerentes: [], ativo: true }));

@@ -22,6 +22,7 @@ const MASTER2 = { uid: 'master2', nome: 'Contador Dois', email: 'contador2@exemp
 const GER = { uid: 'ger1', nome: 'Gerente Um', email: 'gerente1@exemplo.gov.br' };
 const GER2 = { uid: 'ger2', nome: 'Gerente Dois', email: 'gerente2@exemplo.gov.br' };
 const OUTRO = { uid: 'out1', nome: 'Servidor Sem Setor', email: 'outro@exemplo.gov.br' };
+const SERV = { uid: 'serv1', nome: 'Servidora da Liquidação', email: 'liquidacao@exemplo.gov.br' };
 
 const UGS = {
   ugA: { nome: 'Secretaria A', gerentes: ['ger1'], ativo: true, contadorUid: 'master1', contadorNome: 'Contador Um' },
@@ -58,6 +59,7 @@ beforeEach(async () => {
     const d = ctx.firestore();
     for (const u of [MASTER, MASTER2]) await d.doc(`usuarios/${u.uid}`).set({ nome: u.nome, email: u.email, perfil: 'master', ativo: true });
     for (const u of [GER, GER2, OUTRO]) await d.doc(`usuarios/${u.uid}`).set({ nome: u.nome, email: u.email, perfil: 'gerente', ativo: true });
+    await d.doc(`usuarios/${SERV.uid}`).set({ nome: SERV.nome, email: SERV.email, perfil: 'servidor', ativo: true });
     for (const [id, ug] of Object.entries(UGS)) await d.doc(`ugs/${id}`).set(ug);
     await d.doc('setores/cont').set(setor('Contabilidade', [MASTER, MASTER2]));
     await d.doc('setores/gafa').set(setor('GAF A', [GER]));
@@ -103,7 +105,7 @@ async function abrir(d, autor, o = {}) {
   }
   b.set(ref, Object.assign({
     numero, ano, titulo: 'Solicitação de teste', assuntoId, assuntoNome: ASSUNTOS[assuntoId].nome, layout,
-    ugId: o.ugId || '', ugNome: o.ugId ? UGS[o.ugId].nome : '', ugSigla: '', competencia: o.comp || '',
+    ugId: o.ugId || '', ugNome: o.ugId ? (UGS[o.ugId] || { nome: o.ugId }).nome : '', ugSigla: '', competencia: o.comp || '',
     status: 'rascunho', pausado: false, etapa: 0, seq: 0, ultimoHash: hash,
     emCaixaDe: [], comUids: [], comSetores: [], copiaPara: [], interessados: [], acesso: [autor.uid],
     naoLidoPor: [], arquivadoPor: [], arquivadoSetores: [], favoritoPor: [], participou: [autor.uid], participouSetores: [],
@@ -263,9 +265,14 @@ test('abertura recusa dados adulterados: id, assunto, situação, acesso, listas
   await assertSucceeds(abrir(db(GER), GER)); // e o caminho correto continua valendo
 });
 
-test('retenções da EFD-Reinf: o gerente abre só para a UG que gerencia; o contador abre para qualquer uma', async () => {
+test('retenções da EFD-Reinf: qualquer usuário ativo abre para uma UG ativa (Liquidação, por exemplo); o contador para qualquer uma', async () => {
   await assertSucceeds(abrir(db(GER), GER, { assunto: 'retencoes', ugId: 'ugA', comp: '2026-11' }));
-  await assertFails(abrir(db(GER2), GER2, { assunto: 'retencoes', ugId: 'ugA', comp: '2026-10' }));
+  await assertSucceeds(abrir(db(GER2), GER2, { assunto: 'retencoes', ugId: 'ugA', comp: '2026-10' })); // não é gerente da ugA
+  await assertSucceeds(abrir(db(SERV), SERV, { assunto: 'retencoes', ugId: 'ugB', comp: '2026-10' })); // servidor de setor
+  await assertSucceeds(env.withSecurityRulesDisabled((ctx) => ctx.firestore().doc('ugs/ugInativa').set({ nome: 'UG encerrada', gerentes: ['ger1'], ativo: false })));
+  await assertFails(abrir(db(GER), GER, { assunto: 'retencoes', ugId: 'ugInativa', comp: '2026-09' })); // UG desativada
+  await assertFails(abrir(db(GER), GER, { assunto: 'retencoes', ugId: 'ugNaoExiste', comp: '2026-09' }));
+  await assertSucceeds(abrir(db(MASTER), MASTER, { assunto: 'retencoes', ugId: 'ugInativa', comp: '2026-09' }));
   await assertFails(abrir(db(GER), GER, { assunto: 'retencoes', ugId: 'ugA', comp: '2026-13' }));
   await assertFails(abrir(db(GER), GER, { assunto: 'retencoes', ugId: 'ugA', comp: '' }));
   await assertSucceeds(abrir(db(MASTER), MASTER, { assunto: 'retencoes', ugId: 'ugB', comp: '2026-10' }));
@@ -743,7 +750,7 @@ test('comunicação avulsa: o primeiro envio dá o próximo número do setor, po
   await assertSucceeds(enviarNumerado(db(GER), GER, s, 'gafa', ['master1'], { semDoc: true, semContador: true }));
 });
 
-test('comunicação avulsa: número repetido ou para trás, setor alheio, setor diferente do trâmite e contador solto são recusados', async () => {
+test('comunicação avulsa: número repetido ou sem registro, setor alheio, setor diferente do trâmite e contador solto são recusados', async () => {
   const id = await abrirCom(db(GER), GER);
   await assertSucceeds(env.withSecurityRulesDisabled((ctx) => ctx.firestore().doc('comNum/gafa_ci_2026').set({ ultimo: 4, fluxoId: 'x' })));
   await assertFails(enviarNumerado(db(GER), GER, id, 'gafa', ['master1'], { numero: 4 })); // repetiria o 4
@@ -782,7 +789,7 @@ test('comunicação avulsa: o número não muda depois (nem no reenvio após can
   assert.equal(await lerCom('gafa_ci_2026'), 1);
 });
 
-test('comunicação avulsa: quem envia pode escolher um número maior; a sequência continua dali e nunca volta', async () => {
+test('comunicação avulsa (site antigo, ainda em cache): número maior que o contador; a sequência continua dali', async () => {
   // o setor já usava a numeração fora do sistema: a primeira CI no sistema é a 246
   const a = await abrirCom(db(GER), GER);
   await assertSucceeds(enviarNumerado(db(GER), GER, a, 'gafa', ['master1'], { numero: 246 }));
@@ -796,6 +803,78 @@ test('comunicação avulsa: quem envia pode escolher um número maior; a sequên
   await assertFails(enviarNumerado(db(GER), GER, c, 'gafa', ['master1'], { numero: 1000000 })); // acima do limite
   await assertSucceeds(enviarNumerado(db(GER), GER, c, 'gafa', ['master1'], { numero: 300 }));
   assert.equal(await lerCom('gafa_ci_2026'), 300);
+});
+
+/**
+ * Primeiro envio como no aplicativo desde 17/12/2026: o número é escrito por quem envia (docTexto) e o número de ordem
+ * ganha o registro comNum/{chave}/usados/{n} no mesmo lote; o contador só sobe quando o número passa do maior.
+ */
+async function enviarLivre(d, autor, id, setorId, para, o = {}) {
+  const f = await ler(id);
+  const ano = 2026, tipo = o.tipo || 'ci';
+  const chave = `${setorId}_${tipo}_${ano}`;
+  const atual = await lerCom(chave);
+  const numero = o.numero;
+  const texto = o.texto != null ? o.texto : `${String(numero).padStart(3, '0')}/${ano}/SIGLA`;
+  const doc = { docNumero: numero, docTexto: texto, docAno: ano, docTipo: tipo, docSetor: setorId, docSigla: 'SIGLA', docChave: chave };
+  const campos = Object.assign({ status: 'tramitando', enviadoEm: ST() }, destinos(autor, para), doc, o.campos || {});
+  return passo(d, autor, id, 'envio', campos, {
+    tramite: { dadosJSON: f.dadosJSON, dadosHash: H(), para: DEST(para), deSetor: setorId },
+    lote: (b) => {
+      if (!o.semUsado) b.set(d.doc(`comNum/${chave}/usados/${o.usadoId || numero}`), Object.assign({ numero, texto, fluxoId: id }, o.usado || {}));
+      if (numero > atual && !o.semContador) b.set(d.doc(`comNum/${chave}`), { ultimo: numero, texto, fluxoId: id });
+    },
+  });
+}
+
+test('comunicação avulsa: quem envia escreve o número como o setor numera (maior ou menor); o mesmo número não se repete', async () => {
+  const a = await abrirCom(db(GER), GER);
+  await assertSucceeds(enviarLivre(db(GER), GER, a, 'gafa', ['master1'], { numero: 246, texto: '246/2026/GAF-A' }));
+  const fa = await ler(a);
+  assert.equal(fa.docNumero, 246);
+  assert.equal(fa.docTexto, '246/2026/GAF-A');
+  assert.equal(await lerCom('gafa_ci_2026'), 246);
+  const b = await abrirCom(db(GER), GER);
+  await assertFails(enviarLivre(db(GER), GER, b, 'gafa', ['master1'], { numero: 246, texto: 'CI 246' })); // repetido
+  await assertSucceeds(enviarLivre(db(GER), GER, b, 'gafa', ['master1'], { numero: 12, texto: '012/2026' })); // menor: permitido
+  assert.equal(await lerCom('gafa_ci_2026'), 246); // o maior continua sendo o 246
+  const c = await abrirCom(db(GER), GER);
+  await assertFails(enviarLivre(db(GER), GER, c, 'gafa', ['master1'], { numero: 12 }));
+  await assertFails(enviarLivre(db(GER), GER, c, 'gafa', ['master1'], { numero: 13, semUsado: true })); // sem o registro
+  await assertFails(enviarLivre(db(GER), GER, c, 'gafa', ['master1'], { numero: 13, usadoId: 14, usado: { numero: 14 } })); // registro de outro número
+  await assertFails(enviarLivre(db(GER), GER, c, 'gafa', ['master1'], { numero: 13, usado: { fluxoId: a } })); // registro de outra comunicação
+  await assertFails(enviarLivre(db(GER), GER, c, 'gafa', ['master1'], { numero: 13, texto: 'x'.repeat(41) }));
+  await assertFails(enviarLivre(db(GER), GER, c, 'gafa', ['master1'], { numero: 13, texto: '' }));
+  await assertFails(enviarLivre(db(GER), GER, c, 'gafa', ['master1'], { numero: 0 }));
+  await assertFails(enviarLivre(db(GER), GER, c, 'cont', ['master1'], { numero: 13 })); // setor alheio (GER não é da Contabilidade)
+  await assertSucceeds(enviarLivre(db(GER), GER, c, 'gafa', ['master1'], { numero: 300 }));
+  assert.equal(await lerCom('gafa_ci_2026'), 300);
+  const o1 = await abrirCom(db(GER), GER);
+  await assertSucceeds(enviarLivre(db(GER), GER, o1, 'gafa', ['master1'], { numero: 12, tipo: 'oficio' })); // o ofício tem sequência própria
+  // o registro não se altera, não se apaga e não se cria fora do envio (ninguém reserva número)
+  await assertSucceeds(db(GER2).doc('comNum/gafa_ci_2026/usados/12').get());
+  await assertFails(db(GER).doc('comNum/gafa_ci_2026/usados/12').update({ texto: 'outro' }));
+  await assertFails(db(MASTER).doc('comNum/gafa_ci_2026/usados/12').delete());
+  await assertFails(db(GER).doc('comNum/gafa_ci_2026/usados/50').set({ numero: 50, texto: '050', fluxoId: a }));
+  await assertFails(db(MASTER).doc('comNum/gafa_ci_2026/usados/50').set({ numero: 50, texto: '050', fluxoId: a }));
+  // o texto não muda depois do envio
+  await assertFails(encaminhar(db(MASTER), MASTER, a, ['ger2'], { campos: { docTexto: '999/2026' } }));
+});
+
+test('comunicação avulsa: o contador registra os números dados pela sequência antiga, que então não se repetem', async () => {
+  const a = await abrirCom(db(GER), GER);
+  await assertSucceeds(enviarNumerado(db(GER), GER, a, 'gafa', ['master1'])); // 1, sem registro (site antigo)
+  const b = await abrirCom(db(GER), GER);
+  await assertSucceeds(enviarNumerado(db(GER), GER, b, 'gafa', ['master1'])); // 2
+  await assertFails(db(GER).doc('comNum/gafa_ci_2026/usados/1').set({ numero: 1, texto: '001/2026/SIGLA', fluxoId: a })); // só o contador
+  await assertFails(db(MASTER).doc('comNum/gafa_ci_2026/usados/1').set({ numero: 1, texto: '001/2026/SIGLA', fluxoId: b })); // b tem o 2
+  await assertFails(db(MASTER).doc('comNum/cont_ci_2026/usados/1').set({ numero: 1, texto: '001/2026/SIGLA', fluxoId: a })); // chave de outro setor
+  await assertSucceeds(db(MASTER).doc('comNum/gafa_ci_2026/usados/1').set({ numero: 1, texto: '001/2026/SIGLA', fluxoId: a }));
+  await assertFails(db(MASTER).doc('comNum/gafa_ci_2026/usados/1').set({ numero: 1, texto: '001/2026/SIGLA', fluxoId: a })); // não se regrava
+  const c = await abrirCom(db(GER), GER);
+  await assertFails(enviarLivre(db(GER), GER, c, 'gafa', ['master1'], { numero: 1 }));
+  await assertSucceeds(enviarLivre(db(GER), GER, c, 'gafa', ['master1'], { numero: 7 }));
+  assert.equal(await lerCom('gafa_ci_2026'), 7);
 });
 
 // ---------- Recebimento ----------

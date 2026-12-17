@@ -183,6 +183,10 @@
       const meu = (f.acesso || []).includes(u.uid);
       const arqMim = (f.arquivadoPor || []).includes(u.uid);
       const meusSetores = F.setoresDoUsuario(est.setores || [], u.uid).filter((s) => (f.comSetores || []).includes(s.id) || (f.participouSetores || []).includes(s.id));
+      // a barra é redesenhada a cada atualização do processo (por exemplo, quando outra pessoa o abre): o menu que estava
+      // aberto continua aberto, senão ele fecharia sozinho na mão de quem ia escolher uma ação
+      const menuAberto = $barra.querySelector('.menu-susp-lista:not([hidden])');
+      const rotuloAberto = menuAberto ? menuAberto.parentNode.querySelector('button').textContent : null;
       $barra.innerHTML = '';
       if (a.envio === null) por($barra, botao('Enviar', acaoEnviar, 'primary'));
       if (a.encaminhamento === null) por($barra, botao('Encaminhar', () => acaoDestino('encaminhamento'), 'primary'));
@@ -225,6 +229,10 @@
       if (a.descartar === null) mais.push(null, { rotulo: 'Descartar rascunho', acao: acaoDescartar, perigo: true });
       por($barra, X.menuSuspenso('⋮ Mais', mais, { titulo: 'Mais ações' }),
         h('button', { type: 'button', class: 'btn small ajuda-acoes', title: 'Por que não vejo uma ação?', 'aria-label': 'Por que não vejo uma ação?', onclick: acaoPorQue }, '?'), $estado);
+      if (rotuloAberto) {
+        const igual = [...$barra.querySelectorAll('.menu-susp > button')].find((b) => b.textContent === rotuloAberto);
+        if (igual) igual.click();
+      }
     }
 
     async function estadoPessoal(fn, msg) {
@@ -276,7 +284,7 @@
         aoAbrir: o.aoAbrir,
         validar: async (d, form) => {
           try {
-            const msg = o.conferir ? o.conferir(d, form) : null;
+            const msg = o.conferir ? await o.conferir(d, form) : null;
             if (msg) return msg;
             // Com preparo antes do trâmite (anexos), confirma a senha primeiro para não deixar anexos soltos.
             if (o.extra) await N.confirmarSenha(d.senha);
@@ -312,7 +320,7 @@
       const meus = F.setoresDoUsuario(est.setores || [], u.uid);
       const s0 = meus.find((s) => s.id === setorId) || meus[0];
       const cargo0 = s0 ? ((s0.membros || []).find((m) => m.uid === u.uid) || {}).cargo || '' : '';
-      const sug = RG.timbrado.sugerido(est.timbrados || [], N.ehMaster() ? [] : est.ugs);
+      const sug = RG.timbrado.sugerido(est.timbrados || [], N.ehMaster() ? [] : F.minhasUGs(est.ugs));
       const selT = h('select', { name: 'dTimbrado' }, h('option', { value: '' }, '(sem timbrado)'),
         (est.timbrados || []).filter((t) => t.ativo !== false).map((t) => h('option', { value: t.id, selected: t.id === sug || null }, `${t.padrao ? '★ ' : ''}${t.nome}${t.ugNome ? ' – ' + t.ugNome : ''}`)));
       const inp = (name, value, max, dica) => h('input', { name, value: value || '', maxlength: max, placeholder: dica || null });
@@ -387,30 +395,37 @@
       const podePular = !resp && a.permitePular && (a.roteiro || []).length > (f.etapa || 0) + 1;
       const selSetor = h('select', { name: 'setor' }, numerar ? null : h('option', { value: '' }, '(nenhum)'), meusSetores.map((s) => h('option', { value: s.id }, s.nome)));
       selSetor.value = padraoSetor;
-      // Número da comunicação: o próximo do setor, sugerido; quem envia pode pôr um número maior (só para frente).
+      // Número da comunicação: escrito por quem envia, do jeito que o setor numera; o sistema sugere o seguinte ao último
+      // e só não deixa repetir o número de ordem no setor e no ano.
       const td = F.tipoDoc(f);
-      const inNum = h('input', { type: 'number', name: 'numeroDoc', inputmode: 'numeric', required: numerar || null, class: 'num-doc', 'aria-label': 'Número da comunicação' });
-      const $sufixo = h('span', { class: 'num-doc-sufixo' });
+      const anoDoc = new Date().getFullYear();
+      const inNum = h('input', { type: 'text', name: 'numeroTexto', maxlength: 40, required: numerar || null, class: 'num-doc', autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Número da comunicação', placeholder: `Ex.: 045/${anoDoc}` });
+      const $ordem = h('p', { class: 'help num-doc-ordem' });
       const $numInfo = h('p', { class: 'help' });
-      let sugerido = null;
       const $num = h('div', { class: 'notice info bloco-numero', hidden: !numerar },
         h('label', { class: 'field' }, h('span', { class: 'lbl' }, `Número ${td.id === 'ci' ? 'da CI' : 'do ofício'}`),
-          h('span', { class: 'num-doc-linha' }, `${td.rotulo} nº `, inNum, $sufixo)),
-        $numInfo);
+          h('span', { class: 'num-doc-linha' }, `${td.rotulo} nº `, inNum)),
+        $ordem, $numInfo);
+      const mostrarOrdem = () => {
+        const n = M.numeroDaSequencia(inNum.value, anoDoc);
+        $ordem.textContent = !String(inNum.value).trim() ? '' : n ? `Número de ordem no setor: ${n} (é ele que não pode se repetir em ${anoDoc}).` : /\d/.test(inNum.value) ? 'O número de ordem deve ficar entre 1 e 999999.' : 'O número precisa ter algarismos.';
+        $ordem.classList.toggle('n-erro', !!String(inNum.value).trim() && !n);
+      };
+      inNum.addEventListener('input', mostrarOrdem);
       async function mostrarNumero() {
         if (!numerar) return;
         const s = meusSetores.find((x) => x.id === selSetor.value);
         if (!s) return;
-        $sufixo.textContent = `/${new Date().getFullYear()}${String(s.abrev || '').trim() ? '/' + String(s.abrev).trim() : ''}`;
-        $numInfo.textContent = 'Consultando o próximo número do setor…';
+        $numInfo.textContent = 'Consultando o último número do setor…';
         try {
-          sugerido = await F.proximoNumeroDoc(s.id, td.id);
-          inNum.value = sugerido; // sem "min" no campo: a conferência abaixo explica em português por que o menor não vale
-          $numInfo.textContent = `Sugerido: ${sugerido}, o próximo da sequência do setor ${s.nome}. Você pode trocar por um número maior (por exemplo, para continuar a numeração que o setor já usava fora do sistema); a sequência continua a partir dele. Números menores não podem ser usados, e o número não muda depois do envio. Se você deixar o sugerido e outra pessoa do setor enviar antes, a comunicação fica com o seguinte.`;
+          const sg = await F.proximoNumeroDoc(s, td.id);
+          inNum.value = sg.texto;
+          $numInfo.textContent = (sg.ultimo ? `O último número do setor ${s.nome} em ${anoDoc} foi ${sg.ultimoTexto || sg.ultimo}; sugerimos o seguinte. ` : `É ${td.id === 'ci' ? 'a primeira CI' : 'o primeiro ofício'} do setor ${s.nome} em ${anoDoc} no sistema. `)
+            + 'Escreva o número como o seu setor numera (pode ser outro, maior ou menor, e em outro formato). O sistema só não deixa repetir um número já usado pelo setor no ano, e o número não muda depois do envio.';
         } catch (e) {
-          sugerido = null;
-          $numInfo.textContent = 'Não foi possível consultar o próximo número do setor. Informe o número ou tente de novo.';
+          $numInfo.textContent = 'Não foi possível consultar o último número do setor. Escreva o número da comunicação.';
         }
+        mostrarOrdem();
       }
       selSetor.addEventListener('change', mostrarNumero);
 
@@ -450,15 +465,25 @@
           desp ? desp.rodape : null,
           campoArquivo('anexoNovo')],
         aoAbrir: () => { descreverSugestao(); mostrarNumero(); },
-        conferir: (d) => {
+        conferir: async (d) => {
           if (!sdest.valor().length) return 'Escolha pelo menos um destinatário.';
           if (numerar && !d.setor) return 'Escolha o setor em nome do qual a comunicação é enviada: o número segue a sequência do setor.';
           if (numerar) {
-            const n = Number(d.numeroDoc);
-            if (!Number.isInteger(n) || n < 1 || n > 999999) return 'Informe o número da comunicação (inteiro, a partir de 1).';
-            if (sugerido != null && n < sugerido) return `O número não pode ser menor que ${sugerido}: os anteriores do setor já foram usados (a sequência só avança).`;
+            const n = M.numeroDaSequencia(d.numeroTexto, anoDoc);
+            if (!String(d.numeroTexto || '').trim()) return 'Informe o número da comunicação.';
+            if (!n) return /\d/.test(d.numeroTexto) ? 'O número de ordem da comunicação deve ficar entre 1 e 999999.' : `O número da comunicação precisa ter algarismos (por exemplo, 045/${anoDoc}).`;
           }
-          return desp ? desp.conferir(d) : null;
+          const msgDesp = desp ? desp.conferir(d) : null;
+          if (msgDesp) return msgDesp;
+          if (numerar) {
+            // aviso antecipado (o servidor confere de novo na gravação)
+            const n = M.numeroDaSequencia(d.numeroTexto, anoDoc);
+            const s = meusSetores.find((x) => x.id === d.setor);
+            let ja = null;
+            try { ja = await F.numeroDocUsado(s, td.id, n); } catch (e) { /* sem conexão: a gravação confere */ }
+            if (ja) return `O número ${n} já foi usado pelo setor ${s.nome} em ${anoDoc} (${td.rotulo} nº ${ja}). Escolha outro número.`;
+          }
+          return null;
         },
         extra: async (d, form) => {
           const novos = await anexoDoDialogo(form, 'anexoNovo');
@@ -466,7 +491,7 @@
           return {
             para: sdest.valor(), copia: scopia.valor(), prazo: d.prazo || null, etapa: nova, deSetor: d.setor || '',
             dadosJSON: dadosParaSelar, anexosNovos: novos, extra: desp ? { despacho: desp.ler(d) } : null,
-            numeroDoc: numerar ? Number(d.numeroDoc) : null, numeroSugerido: sugerido,
+            numeroTexto: numerar ? M.limparNumeroDoc(d.numeroTexto) : null,
           };
         },
       });
@@ -783,7 +808,7 @@
       selTimbrado.addEventListener('change', () => { d.timbradoId = selTimbrado.value; if (selTimbrado.value) RG.storage.setPref('timbrado-escolhido', selTimbrado.value); agendar(); atualizarVerificacao(); });
       const rotNumero = { ci: 'Nº da CI (ex.: 045/2026)', oficio: 'Nº do ofício (ex.: 012/2026)', despacho: 'Nº do despacho (opcional)' }[tipo.id];
       const T = (rotulo, chave, o) => campo(rotulo, liga(h('input', { value: d[chave] || '', maxlength: (o && o.max) || 200, placeholder: (o && o.dica) || null, list: (o && o.lista) || null }), d, chave), (o && o.cls) || 'cel');
-      const numeroAuto = () => campo('Número', h('input', { value: M.numeroDoc(est.f) ? `${tipo.rotulo} nº ${M.numeroDoc(est.f)}` : 'Gerado no envio (o próximo do setor; pode ser ajustado ao enviar)', readonly: true, class: 'valor-fixo', 'aria-readonly': 'true' }), 'wide');
+      const numeroAuto = () => campo('Número', h('input', { value: M.numeroDoc(est.f) ? `${tipo.rotulo} nº ${M.numeroDoc(est.f)}` : 'Definido no envio: você escreve o número como o setor numera (o sistema sugere o seguinte ao último)', readonly: true, class: 'valor-fixo', 'aria-readonly': 'true' }), 'wide');
       por($conteudo,
         h('div', { class: 'doc-barra' }, h('p', { class: 'help' }, 'Redija o documento; o papel timbrado é aplicado ao gerar o PDF e o Word.'), barraDocumento()),
         dlFecho.el, dlVoc.el, dlTrat.el,
@@ -933,7 +958,7 @@
             h('div', { class: 'help' }, `${t.nome}${t.cargo ? ' – ' + t.cargo : ''}`, (t.para || []).length ? ` → ${lista(t.para)}` : '', (t.copia || []).length ? ` · cópia: ${lista(t.copia)}` : ''),
             t.texto && t.tipo !== 'abertura' ? h('p', { class: 'tramite-texto' }, t.texto) : null,
             extra && extra.transmissao ? h('div', { class: 'help' }, `Recibo ${extra.transmissao.recibo}${extra.transmissao.data ? ' · ' + U.dateBR(extra.transmissao.data) : ''}${(extra.transmissao.eventos || []).length ? ' · ' + extra.transmissao.eventos.join(', ') : ''}`) : null,
-            extra && extra.documento ? h('div', { class: 'help' }, `Número dado: ${(M.TIPOS_COM[extra.documento.tipo] || M.TIPOS_COM.ci).rotulo} nº ${M.numeroDoc({ docNumero: extra.documento.numero, docAno: extra.documento.ano, docSigla: extra.documento.sigla })}`) : null,
+            extra && extra.documento ? h('div', { class: 'help' }, `Número dado: ${(M.TIPOS_COM[extra.documento.tipo] || M.TIPOS_COM.ci).rotulo} nº ${M.numeroDoc({ docNumero: extra.documento.numero, docTexto: extra.documento.texto, docAno: extra.documento.ano, docSigla: extra.documento.sigla })}`) : null,
             extra && extra.despacho ? linhaDespacho(t) : null,
             (t.anexos || []).length ? h('ul', { class: 'lista-simples' }, t.anexos.map((a) => h('li', {}, '📎 ', a.nome))) : null,
             h('div', { class: 'help' }, 'Selo ', mono(t.hash), t.confirmacao === 'senha' ? ' · senha confirmada' : t.tipo === 'recebimento' ? ' · registrado ao abrir, com o login da sessão' : ''));
@@ -966,7 +991,7 @@
       F.assinarArquivos(id, (l) => { est.arquivos = l; carregou.a = true; atualizar(); }, falha),
       F.assinarVistas(id, (l) => { est.vistas = l; if (Object.values(carregou).every(Boolean) && est.f) desenharPartic(); }, () => {}),
       F.assinarSetores((l) => { est.setores = l; carregou.s = true; atualizar(); }, falha),
-      N.assinarUGs((l) => { est.ugs = l; carregou.g = true; atualizar(); }, falha),
+      N.assinarTodasUGs((l) => { est.ugs = l; carregou.g = true; atualizar(); }, falha),
       F.assinarAssuntos((l) => { est.assuntos = l; carregou.as = true; atualizar(); }, falha),
       // o timbrado só é usado nas comunicações: se a leitura falhar, as demais telas continuam funcionando
       RG.timbrado.assinar((l) => { est.timbrados = l; carregou.tb = true; atualizar(); if ($previa) atualizarPrevia(); }, () => { est.timbrados = []; est.tbErro = true; carregou.tb = true; atualizar(); }),

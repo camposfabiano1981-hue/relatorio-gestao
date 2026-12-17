@@ -366,7 +366,8 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   afirmar((await d.locator('select[name=assunto] option').count()) === 3 && (await d.locator('select[name=assunto] option', { hasText: 'Processo geral (documentos e despachos)' }).count()) === 1 && (await d.locator('select[name=assunto] option', { hasText: 'Comunicações' }).count()) === 0, 'o gerente pode abrir os três assuntos de processo, inclusive o “Processo geral” que o sistema instala sozinho; CI e ofício ficam no botão “Nova comunicação”');
   await d.locator('select[name=assunto]').selectOption({ label: 'Retenções do mês – EFD-Reinf' });
   afirmar(!(await d.locator('input[name=titulo]').isVisible()) && (await d.locator('input[name=competencia]').isVisible()), 'ao escolher as retenções, o diálogo esconde o campo “Título” e mostra a competência');
-  afirmar((await d.locator('select[name=ug] option').count()) === 1, 'o gerente só pode abrir processo da sua própria UG');
+  afirmar((await d.locator('select[name=ug] option').count()) === 2 && (await d.locator('select[name=ug]').inputValue()) === 'ugFMS'
+    && (await d.locator('select[name=ug] optgroup[label^="Minhas UGs"] option').allTextContents()).join() === 'FMS – Fundo Municipal de Saúde', 'o gerente vê todas as UGs ativas, com as suas primeiro (já escolhida)');
   afirmar((await d.locator('select[name=setor]').inputValue()) === 'gafsaude', 'o processo é aberto, por padrão, em nome do setor do gerente');
   await d.locator('input[name=competencia]').fill(COMP);
   await d.locator('button[type=submit]').click();
@@ -804,7 +805,7 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   const numAntes = (await ler(`/fluxosNum/${ANO}`)).ultimo;
   await bruno.click('button:has-text("+ Nova comunicação")');
   d = dialogo(bruno);
-  await d.locator('p.help', { hasText: `CI nº 001/${ANO}/GAF-S` }).waitFor();
+  await d.locator('p.help', { hasText: `CI nº 045/${ANO}/GAF-S); o sistema sugere` }).waitFor();
   afirmar((await d.locator('select[name=tipo] option').count()) === 2 && (await d.locator('select[name=setor]').inputValue()) === 'gafsaude', 'a nova comunicação pede só o tipo (CI ou ofício), o setor e o assunto, e explica que o número segue a sequência do setor');
   await d.locator('select[name=tipo]').selectOption('oficio');
   await d.locator('input[name=assunto]').fill('Solicitação de documentos');
@@ -815,7 +816,7 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   let dc = JSON.parse(f.dadosJSON);
   afirmar(/^c-[A-Za-z0-9]{20}$/.test(ID4) && f.numero === 0 && (await ler(`/fluxosNum/${ANO}`)).ultimo === numAntes, 'a comunicação não abre processo nem gasta número de processo');
   afirmar(f.layout === 'comunicacao' && f.status === 'rascunho' && dc.tipo === 'oficio' && dc.assNome === BRUNO.nome && dc.assCargo === 'Gerente de GAF' && dc.timbradoId === TFMS, 'a comunicação nasce com o assinante (nome e cargo no setor) e o timbrado da UG do gerente');
-  afirmar((await bruno.locator('.num-proc-cab').textContent()).includes('Ofício (rascunho') && (await campoDoc(bruno, 'Número').inputValue()).includes('Gerado no envio'), 'antes do envio a comunicação não tem número: ele é gerado no envio');
+  afirmar((await bruno.locator('.num-proc-cab').textContent()).includes('Ofício (rascunho') && (await campoDoc(bruno, 'Número').inputValue()).includes('Definido no envio'), 'antes do envio a comunicação não tem número: ele é escrito no envio');
   await foto(bruno, '20-oficio-rascunho');
   await barra(bruno, 'Enviar').click();
   d = dialogo(bruno);
@@ -849,8 +850,9 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   // envio assinado ao contador: o ofício recebe o número do setor
   await barra(bruno, 'Enviar').click();
   d = dialogo(bruno);
-  await d.locator('.bloco-numero p', { hasText: 'Sugerido: 1, o próximo da sequência do setor GAF – Saúde' }).waitFor();
-  afirmar((await d.locator('select[name=setor] option', { hasText: '(nenhum)' }).count()) === 0 && (await d.locator('input[name=numeroDoc]').inputValue()) === '1' && (await d.locator('.num-doc-sufixo').textContent()) === `/${ANO}/GAF-S`, 'no envio da comunicação o setor é obrigatório e o número sugerido (o próximo do setor) vem num campo editável');
+  await d.locator('.bloco-numero p', { hasText: 'É o primeiro ofício do setor GAF – Saúde' }).waitFor();
+  afirmar((await d.locator('select[name=setor] option', { hasText: '(nenhum)' }).count()) === 0 && (await d.locator('input[name=numeroTexto]').inputValue()) === `001/${ANO}/GAF-S`
+    && (await d.locator('.num-doc-ordem').textContent()).includes('Número de ordem no setor: 1'), 'no envio da comunicação o setor é obrigatório e o número sugerido vem num campo livre, com o número de ordem conferido');
   await d.locator('.sel-busca').first().fill('Ana');
   await d.locator('.sug-item', { hasText: 'Ana Contadora' }).first().click();
   await assinar(bruno, BRUNO.senha, 'Assinar e enviar');
@@ -858,8 +860,9 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   f = await aguardarSeq(ID4, 1);
   let tc = await ler(`/fluxos/${ID4}/tramites/t-1`);
   let cn = await ler(`/comNum/gafsaude_oficio_${ANO}`);
-  afirmar(f.comUids.join() === ANA.uid && f.status === 'tramitando' && f.docNumero === 1 && f.docAno === ANO && f.docSigla === 'GAF-S' && f.docSetor === 'gafsaude' && f.docTipo === 'oficio' && cn.ultimo === 1 && cn.fluxoId === ID4, 'no envio o ofício recebe o nº 001 do setor (contador por setor, tipo e ano) e chega ao contador');
-  afirmar(JSON.parse(tc.extraJSON).documento.numero === 1 && tc.deSetor === 'gafsaude', 'o número dado consta do trâmite selado');
+  afirmar(f.comUids.join() === ANA.uid && f.status === 'tramitando' && f.docNumero === 1 && f.docTexto === `001/${ANO}/GAF-S` && f.docAno === ANO && f.docSigla === 'GAF-S' && f.docSetor === 'gafsaude' && f.docTipo === 'oficio' && cn.ultimo === 1 && cn.fluxoId === ID4
+    && (await ler(`/comNum/gafsaude_oficio_${ANO}/usados/1`)).fluxoId === ID4, 'no envio o ofício recebe o nº 001 do setor (registrado como usado, por setor, tipo e ano) e chega ao contador');
+  afirmar(JSON.parse(tc.extraJSON).documento.numero === 1 && JSON.parse(tc.extraJSON).documento.texto === `001/${ANO}/GAF-S` && tc.deSetor === 'gafsaude', 'o número dado consta do trâmite selado');
   await bruno.locator('.num-proc-cab', { hasText: `Ofício nº 001/${ANO}/GAF-S` }).waitFor();
   await bruno.locator('.previa-doc .pc-selo', { hasText: 'Documento selado eletronicamente' }).waitFor();
   afirmar((await bruno.locator('.previa-doc .pc-numero', { hasText: `Ofício nº 001/${ANO}/GAF-S` }).count()) === 1 && (await bruno.locator('.previa-doc .pc-selo').textContent()).includes('não é assinatura digital ICP-Brasil'), 'depois do envio o documento mostra o número, o selo e o aviso de que não é assinatura ICP-Brasil');
@@ -895,20 +898,24 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   await foto(bruno, '22-ci-rascunho');
   await barra(bruno, 'Enviar').click();
   d = dialogo(bruno);
-  await d.locator('.bloco-numero p', { hasText: 'Sugerido: 1' }).waitFor();
-  afirmar((await d.locator('input[name=numeroDoc]').inputValue()) === '1', 'a CI tem sequência própria no setor: o sugerido é o 1');
+  await d.locator('.bloco-numero p', { hasText: 'É a primeira CI do setor' }).waitFor();
+  afirmar((await d.locator('input[name=numeroTexto]').inputValue()) === `001/${ANO}/GAF-S`, 'a CI tem sequência própria no setor: o sugerido é o 001');
   await escolherDestino(bruno, 'Contab', 'Contabilidade');
-  // o setor já usava a numeração de CI fora do sistema: quem envia troca o sugerido por um número maior
-  await d.locator('input[name=numeroDoc]').fill('0');
+  // cada setor numera do seu jeito: quem envia escreve o número (aqui, no formato do setor e continuando a numeração de fora)
+  await d.locator('input[name=numeroTexto]').fill('sem número');
   await assinar(bruno, BRUNO.senha, 'Assinar e enviar');
-  await d.locator('.dlg-erro', { hasText: 'Informe o número da comunicação' }).waitFor();
-  await d.locator('input[name=numeroDoc]').fill('15');
+  await d.locator('.dlg-erro', { hasText: 'precisa ter algarismos' }).waitFor();
+  await d.locator('input[name=numeroTexto]').fill('0');
+  await assinar(bruno, BRUNO.senha, 'Assinar e enviar');
+  await d.locator('.dlg-erro', { hasText: 'entre 1 e 999999' }).waitFor();
+  await d.locator('input[name=numeroTexto]').fill(`015/${ANO} – GAF/SAÚDE`);
+  await d.locator('.num-doc-ordem', { hasText: 'Número de ordem no setor: 15' }).waitFor();
   await foto(bruno, '22b-numero-editavel');
   await assinar(bruno, BRUNO.senha, 'Assinar e enviar');
-  await toast(bruno, 'Comunicação enviada com o número 15');
+  await toast(bruno, `Comunicação enviada com o número 015/${ANO} – GAF/SAÚDE`);
   f = await aguardarSeq(ID5, 1);
-  afirmar(f.docNumero === 15 && f.docTipo === 'ci' && (await ler(`/comNum/gafsaude_ci_${ANO}`)).ultimo === 15 && (await ler(`/comNum/gafsaude_oficio_${ANO}`)).ultimo === 1, 'a CI recebe o número escolhido (015) e a sequência de CI do setor continua dali; a do ofício não muda');
-  await bruno.locator('.num-proc-cab', { hasText: `CI nº 015/${ANO}/GAF-S` }).waitFor();
+  afirmar(f.docNumero === 15 && f.docTexto === `015/${ANO} – GAF/SAÚDE` && f.docTipo === 'ci' && (await ler(`/comNum/gafsaude_ci_${ANO}`)).ultimo === 15 && (await ler(`/comNum/gafsaude_ci_${ANO}`)).texto === `015/${ANO} – GAF/SAÚDE` && (await ler(`/comNum/gafsaude_oficio_${ANO}`)).ultimo === 1, 'a CI recebe o número escrito por quem envia (no formato do setor); a sequência de CI registra o maior e a do ofício não muda');
+  await bruno.locator('.num-proc-cab', { hasText: `CI nº 015/${ANO} – GAF/SAÚDE` }).waitFor();
 
   // o contador abre o ofício: lista com o número, timbrado da UG do remetente e despacho de volta ao remetente
   await ana.goto(BASE + '#/fluxos');
@@ -980,6 +987,61 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   afirmar((await dialogo(ana).locator('.n-erro', { hasText: 'foi alterado' }).count()) === 1, 'trâmite adulterado direto no banco é apontado na conferência dos selos');
   await foto(ana, '17-adulteracao-detectada');
   await dialogo(ana).locator('button', { hasText: 'Fechar' }).click();
+
+  // ===== 9. Número da CI escrito pelo setor: menor que o último, no formato do setor, sem repetir =====
+  console.log('Número livre da CI: menor que o último, sem repetir');
+  await bruno.goto(BASE + '#/fluxos');
+  await bruno.click('button:has-text("+ Nova comunicação")');
+  d = dialogo(bruno);
+  await d.locator('input[name=assunto]').fill('CI feita em papel e lançada depois');
+  await d.locator('button[type=submit]').click();
+  await bruno.locator('h1', { hasText: 'CI feita em papel' }).waitFor();
+  const ID6 = decodeURIComponent(bruno.url().split('#/fluxos/')[1]);
+  await campoDoc(bruno, 'Para (destinatário)').fill('Setor de Contabilidade');
+  await campoDoc(bruno, 'Texto (separe').fill('Encaminhamos a relação pedida.');
+  await salvo(bruno);
+  await barra(bruno, 'Enviar').click();
+  d = dialogo(bruno);
+  await d.locator('.bloco-numero p', { hasText: `O último número do setor GAF – Saúde em ${ANO} foi 015/${ANO} – GAF/SAÚDE` }).waitFor();
+  afirmar((await d.locator('input[name=numeroTexto]').inputValue()) === `016/${ANO} – GAF/SAÚDE`, 'a sugestão segue o formato do último número do setor (016, com o mesmo complemento)');
+  await escolherDestino(bruno, 'Contab', 'Contabilidade');
+  await d.locator('input[name=numeroTexto]').fill(`15/${ANO}`);
+  await assinar(bruno, BRUNO.senha, 'Assinar e enviar');
+  await d.locator('.dlg-erro', { hasText: 'O número 15 já foi usado pelo setor GAF – Saúde' }).waitFor();
+  ok('o mesmo número de ordem não se repete no setor, mesmo escrito de outro jeito');
+  await d.locator('input[name=numeroTexto]').fill(`007/${ANO}/GAF-S`);
+  await assinar(bruno, BRUNO.senha, 'Assinar e enviar');
+  await toast(bruno, `Comunicação enviada com o número 007/${ANO}/GAF-S`);
+  f = await aguardarSeq(ID6, 1);
+  afirmar(f.docNumero === 7 && (await ler(`/comNum/gafsaude_ci_${ANO}`)).ultimo === 15 && (await ler(`/comNum/gafsaude_ci_${ANO}/usados/7`)).fluxoId === ID6, 'um número menor que o último (ainda não usado) é aceito, e o maior do setor continua sendo o 15');
+
+  // ===== 10. Servidor de setor (Liquidação): só Fluxos, retenções de qualquer UG =====
+  console.log('Servidor de setor: Liquidação abre as retenções');
+  const EVA = { nome: 'Eva Liquidante', email: 'eva.liquidacao@exemplo.gov.br', senha: 'SenhaDaEva2026', perfil: 'servidor', cargo: 'Assistente administrativo' };
+  await criarConta(EVA);
+  await gravar('/setores/liquidacao', { nome: 'Setor de Liquidação', abrev: 'LIQ', ativo: true, superior: '', membros: [{ uid: EVA.uid, nome: EVA.nome, cargo: 'Assistente administrativo' }], membrosUids: [EVA.uid] });
+  const eva = await novaPagina(browser, 'eva');
+  await entrar(eva, EVA);
+  await eva.waitForURL(/#\/fluxos$/);
+  const menuEva = await eva.locator('.topnav a').allTextContents();
+  afirmar(!menuEva.includes('Relatórios') && !menuEva.includes('Acompanhamento') && menuEva.includes('Fluxos') && (await eva.locator('.brand small').textContent()).includes('servidor de setor'),
+    'o servidor de setor entra direto nos Fluxos, sem as páginas dos relatórios de gestão');
+  await eva.click('button:has-text("+ Novo processo")');
+  d = dialogo(eva);
+  await d.locator('select[name=assunto]').selectOption('retencoes-reinf');
+  const ugsEva = await d.locator('select[name=ug] option').allTextContents();
+  afirmar(ugsEva.length === 2 && ugsEva.some((t) => t.includes('FMS')) && ugsEva.some((t) => t.includes('FME')), 'quem não é gerente de GAF vê todas as UGs ativas ao abrir as retenções');
+  await d.locator('select[name=ug]').selectOption('ugFME');
+  await d.locator('input[name=competencia]').fill('2026-10');
+  await d.locator('select[name=setor]').selectOption('liquidacao');
+  await foto(eva, '23-servidor-novo-reinf');
+  await d.locator('button[type=submit]').click();
+  await eva.locator('h1', { hasText: 'FME' }).waitFor();
+  const IDE = decodeURIComponent(eva.url().split('#/fluxos/')[1]);
+  f = await esperar(async () => { try { return await fluxo(IDE); } catch (e) { return null; } });
+  afirmar(f.ugId === 'ugFME' && f.criadoPor === EVA.uid && f.layout === 'retencoes_reinf' && f.competencia === '2026-10', 'a Liquidação abre o processo das retenções de uma UG que não gerencia');
+  await eva.locator('.help', { hasText: 'Destino sugerido: Ana Contadora' }).waitFor();
+  ok('o roteiro sugere o contador da UG (o servidor lê o cadastro da UG)');
 
   const inesperados = toastsErro.filter((t) => !/Senha incorreta/.test(t));
   afirmar(!inesperados.length, 'nenhum aviso de erro inesperado durante o roteiro' + (inesperados.length ? ': ' + inesperados.join(' | ') : ''));

@@ -20,7 +20,9 @@
     aprovado: 'Aprovado',
   };
   const STATUS_EDITAVEL = ['nao_iniciado', 'em_preenchimento', 'devolvido'];
-  const PERFIS = { master: 'Contador (master)', gerente: 'Gerente de GAF' };
+  const PERFIS = { master: 'Contador (master)', gerente: 'Gerente de GAF', servidor: 'Servidor de setor' };
+  /** Rótulo curto do perfil (barra superior e menu do usuário). */
+  const PERFIS_CURTOS = { master: 'Contador', gerente: 'Gerente de GAF', servidor: 'Servidor' };
   const SECOES = ['capa', 'declaracao', 's1', 's2', 's3', 's4', 's5', 's6', 's7', 's8'];
   const ESPERA_MS = 4000; // salva 4 s depois da última alteração…
   const ESPERA_MAX_MS = 30000; // …ou a cada 30 s durante digitação contínua
@@ -340,11 +342,25 @@
 
   // ---------- Unidades gestoras ----------
 
+  const ordemUG = (a, b) => String(a.sigla || a.nome || '').localeCompare(String(b.sigla || b.nome || ''), 'pt-BR');
+
+  /** UGs do usuário: todas para o contador; para os demais, aquelas em que é gerente de GAF (relatórios e timbrados). */
   function assinarUGs(cb, falha) {
     const q = usuario.perfil === 'master' ? db.collection('ugs') : db.collection('ugs').where('gerentes', 'array-contains', usuario.uid);
-    return q.onSnapshot(
-      (s) => cb(s.docs.map(docDados).sort((a, b) => String(a.sigla || a.nome || '').localeCompare(String(b.sigla || b.nome || ''), 'pt-BR'))),
-      (e) => falha && falha(mensagem(e)));
+    return q.onSnapshot((s) => cb(s.docs.map(docDados).sort(ordemUG)), (e) => falha && falha(mensagem(e)));
+  }
+
+  /**
+   * Todas as UGs, para qualquer pessoa ativa (nos Fluxos qualquer setor abre as retenções de qualquer UG e o roteiro
+   * sugere o contador da UG). Se as regras publicadas ainda não permitirem, cai para as UGs do próprio usuário.
+   */
+  function assinarTodasUGs(cb, falha) {
+    if (usuario.perfil === 'master') return assinarUGs(cb, falha);
+    let parar = db.collection('ugs').onSnapshot((s) => cb(s.docs.map(docDados).sort(ordemUG)), (e) => {
+      if (e && e.code === 'permission-denied') { parar = assinarUGs(cb, falha); return; }
+      if (falha) falha(mensagem(e));
+    });
+    return () => parar();
   }
 
   const camposDaUG = (ug) => ({
@@ -1037,7 +1053,7 @@
   const atrasado = (m) => !!(m && m.prazo && STATUS_EDITAVEL.includes(m.status) && m.prazo < U.todayISO());
 
   RG.nuvem = {
-    ativo, STATUS, STATUS_EDITAVEL, PERFIS, SECOES,
+    ativo, STATUS, STATUS_EDITAVEL, PERFIS, PERFIS_CURTOS, SECOES,
     iniciar, entrar, sair, instalar, redefinirSenha, alterarSenha, lerPublico,
     usuario: () => usuario,
     ehMaster: () => !!(usuario && usuario.perfil === 'master'),
@@ -1045,7 +1061,7 @@
     aoMudarUsuario: (fn) => { ouvintes.add(fn); return () => ouvintes.delete(fn); },
     registrarLog, listarLogs, lerConfig, salvarConfig,
     assinarUsuarios, criarUsuario, atualizarUsuario, enviarRedefinicao, vincularGerente,
-    assinarUGs, salvarUG,
+    assinarUGs, assinarTodasUGs, salvarUG,
     assinarRelatorios, existeRelatorio, lerConteudo, criarRelatorio, arquivar, definirPrazo, abrirRelatorio,
     confirmarSenha, excluirRelatorio,
     calcularProgresso, atrasado, mensagem,

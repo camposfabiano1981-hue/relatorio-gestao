@@ -30,11 +30,26 @@
     return (assuntos || []).filter((a) => a.ativo !== false && (!(a.aberturaSetores || []).length || a.aberturaSetores.some((s) => meus.includes(s))));
   }
 
+  /**
+   * Espera os dados que o diálogo usa (assuntos, UGs, setores...) chegarem do servidor, em vez de recusar o clique:
+   * numa conexão lenta o botão parecia "travado". Devolve false se não chegarem a tempo ou se a leitura falhar.
+   */
+  async function esperarDados(est, chaves, ms) {
+    const pronto = () => chaves.every((k) => est[k]);
+    if (pronto()) return true;
+    RG.toast('Carregando os dados do servidor…');
+    const fim = Date.now() + (ms || 20000);
+    while (!pronto() && !est.erro && Date.now() < fim) await new Promise((r) => setTimeout(r, 200));
+    if (pronto()) return true;
+    RG.toast(est.erro ? `Não foi possível carregar os dados: ${est.erro}` : 'O servidor não respondeu a tempo. Confira a conexão e tente de novo.', 'erro');
+    return false;
+  }
+
   // ---------- Novo processo ----------
 
   async function dialogoNovo(est, pre) {
     pre = pre || {};
-    if (!est.assuntos || !est.ugs || !est.setores) { RG.toast('Aguarde o carregamento.', 'erro'); return; }
+    if (!(await esperarDados(est, ['assuntos', 'ugs', 'setores']))) return;
     const u = N.usuario();
     // CI e ofício têm botão próprio (Nova comunicação), sem número de processo
     const assuntos = assuntosAbriveis(est.assuntos, est.setores, u.uid).filter((a) => a.layout !== 'comunicacao');
@@ -42,12 +57,19 @@
       RG.toast(N.ehMaster() ? 'Nenhum assunto cadastrado. Cadastre em “Assuntos” (ou instale o modelo das retenções da EFD-Reinf).' : 'Nenhum assunto disponível para você abrir. Fale com o contador.', 'erro');
       return;
     }
-    const ugs = est.ugs.filter((g) => g.ativo !== false);
+    // qualquer pessoa abre as retenções de qualquer UG ativa; as UGs em que ela é gerente de GAF vêm primeiro
+    const minhas = F.minhasUGs(est.ugs).map((g) => g.id);
+    const ugs = est.ugs.filter((g) => g.ativo !== false).sort((a, b) => (minhas.includes(b.id) ? 1 : 0) - (minhas.includes(a.id) ? 1 : 0));
     const meusSetores = F.setoresDoUsuario(est.setores, u.uid);
     const selAssunto = h('select', { name: 'assunto', required: true }, assuntos.map((a) => h('option', { value: a.id, selected: a.id === pre.assuntoId || null }, a.nome)));
     const descricao = h('p', { class: 'help' });
     const titulo = h('input', { name: 'titulo', maxlength: 200, placeholder: 'Ex.: Solicitação de material de expediente' });
-    const selUG = h('select', { name: 'ug' }, ugs.map((g) => h('option', { value: g.id, selected: g.id === pre.ugId || null }, g.sigla ? `${g.sigla} – ${g.nome}` : g.nome)));
+    const rotuloUG = (g) => (g.sigla ? `${g.sigla} – ${g.nome}` : g.nome);
+    const selUG = h('select', { name: 'ug' }, ugs.length ? null : h('option', { value: '' }, '(nenhuma UG ativa cadastrada)'),
+      minhas.length && ugs.length > minhas.length
+        ? [h('optgroup', { label: 'Minhas UGs (gerente de GAF)' }, ugs.filter((g) => minhas.includes(g.id)).map((g) => h('option', { value: g.id, selected: g.id === pre.ugId || null }, rotuloUG(g)))),
+          h('optgroup', { label: 'Demais UGs' }, ugs.filter((g) => !minhas.includes(g.id)).map((g) => h('option', { value: g.id, selected: g.id === pre.ugId || null }, rotuloUG(g))))]
+        : ugs.map((g) => h('option', { value: g.id, selected: g.id === pre.ugId || null }, rotuloUG(g))));
     const mes = h('input', { type: 'month', name: 'competencia', value: pre.competencia || competenciaAnterior() });
     const selSetor = h('select', { name: 'setor' }, h('option', { value: '' }, '(minha caixa pessoal)'), meusSetores.map((s) => h('option', { value: s.id }, s.nome)));
     if (meusSetores.length) selSetor.value = meusSetores[0].id;
@@ -64,8 +86,10 @@
       $geral.hidden = reinf; $reinf.hidden = !reinf;
       descricao.textContent = (a && a.descricao) || '';
       const g = ugs.find((x) => x.id === selUG.value);
-      aviso.hidden = !(reinf && g && !g.contadorUid);
-      aviso.textContent = 'Esta UG ainda não tem contador responsável: o roteiro não terá destinatário sugerido. Você poderá escolher o destinatário ao enviar.';
+      aviso.hidden = !(reinf && (!ugs.length || (g && !g.contadorUid)));
+      aviso.textContent = !ugs.length
+        ? (N.ehMaster() ? 'Nenhuma UG ativa cadastrada. Cadastre a UG na página UGs.' : 'Nenhuma UG ativa cadastrada. Peça ao contador para cadastrar a UG.')
+        : 'Esta UG ainda não tem contador responsável: o roteiro não terá destinatário sugerido. Você poderá escolher o destinatário ao enviar.';
     }
     selAssunto.addEventListener('change', mudou);
     selUG.addEventListener('change', mudou);
@@ -91,17 +115,46 @@
           const igual = (est.fluxos || []).find((f) => f.assuntoId === a.id && f.ugId === g.id && f.competencia === d.competencia && f.status !== 'arquivado');
           if (igual) { criado = igual.id; return null; } // já existe: apenas abre
         } else if (String(d.titulo || '').trim().length < 3) return 'Informe o título do processo.';
-        try { criado = await F.criarProcesso({ assunto: a, titulo: d.titulo, ug: g, competencia: d.competencia, deSetor: d.setor || '' }); } catch (e) { return e.message; }
-        return null;
+        return abrindo(() => F.criarProcesso({ assunto: a, titulo: d.titulo, ug: g, competencia: d.competencia, deSetor: d.setor || '' }), (id) => { criado = id; });
       },
     });
     if (r && criado) location.hash = '#/fluxos/' + criado;
   }
 
+  /**
+   * Cria o processo mostrando o andamento no próprio diálogo. Se o servidor demorar mais de 25 s, devolve uma mensagem
+   * (o diálogo volta a aceitar cliques) e, se a criação terminar depois, abre o processo criado.
+   */
+  async function abrindo(criar, aoCriar, texto) {
+    const dlg = document.querySelector('dialog[open]');
+    const msg = dlg && dlg.querySelector('.dlg-erro');
+    const status = h('p', { class: 'help dlg-andamento', role: 'status' }, texto || 'Abrindo o processo no servidor…');
+    if (msg) msg.before(status);
+    let atrasou = false;
+    const p = criar();
+    try {
+      const id = await Promise.race([p, new Promise((res) => setTimeout(() => res(null), 25000))]);
+      if (id) { aoCriar(id); return null; }
+      atrasou = true;
+      p.then((id2) => {
+        if (!id2) return;
+        RG.toast('O processo foi aberto.');
+        const aberto = document.querySelector('dialog[open]');
+        if (aberto) aberto.close();
+        location.hash = '#/fluxos/' + id2;
+      }).catch(() => {});
+      return 'O servidor está demorando para responder. Aguarde: se o processo for aberto, ele aparece sozinho; se não, confira a conexão e tente de novo.';
+    } catch (e) {
+      return e.message;
+    } finally {
+      if (!atrasou) status.remove(); else status.textContent = '';
+    }
+  }
+
   // ---------- Nova comunicação (CI ou ofício, sem número de processo) ----------
 
   async function dialogoComunicacao(est) {
-    if (!est.assuntos || !est.setores) { RG.toast('Aguarde o carregamento.', 'erro'); return; }
+    if (!(await esperarDados(est, ['assuntos', 'setores']))) return;
     const u = N.usuario();
     const abriveis = assuntosAbriveis(est.assuntos, est.setores, u.uid).filter((a) => a.layout === 'comunicacao');
     const assunto = abriveis.find((a) => a.id === M.ID_ASSUNTO_COMUNICACOES) || abriveis[0];
@@ -117,7 +170,7 @@
     const mostrarExemplo = () => {
       const s = meusSetores.find((x) => x.id === selSetor.value);
       const t = M.TIPOS_COM[selTipo.value];
-      exemplo.textContent = s ? `O número é gerado quando você enviar, na sequência do setor: por exemplo, ${t.rotulo} nº 001/${new Date().getFullYear()}${s.abrev ? '/' + s.abrev : ''}. Não é preciso abrir processo.` : '';
+      exemplo.textContent = s ? `O número é escrito por você no envio, do jeito que o setor numera (por exemplo, ${t.rotulo} nº 045/${new Date().getFullYear()}${s.abrev ? '/' + s.abrev : ''}); o sistema sugere o seguinte ao último do setor e não deixa repetir. Não é preciso abrir processo.` : '';
     };
     selTipo.addEventListener('change', mostrarExemplo);
     selSetor.addEventListener('change', mostrarExemplo);
@@ -131,7 +184,7 @@
         h('label', { class: 'field full' }, h('span', { class: 'lbl' }, 'Assunto'), inpAssunto),
         exemplo,
         h('p', { class: 'help' }, 'Destinatário, texto, assinatura e papel timbrado são preenchidos em seguida; o documento sai em PDF e em Word. O despacho é feito dentro de um processo (botão Despacho).'),
-      ] : [h('div', { class: 'notice warn' }, 'Você ainda não é membro de nenhum setor. O número da comunicação segue a sequência do setor; peça ao contador para incluí-lo em um setor (página Setores).')],
+      ] : [h('div', { class: 'notice warn' }, 'Você ainda não é membro de nenhum setor. A comunicação é numerada pelo setor; peça ao contador para incluí-lo em um setor (página Setores).')],
       botoes: meusSetores.length ? [{ rotulo: 'Cancelar', valor: null }, { rotulo: 'Criar e redigir', valor: 'ok', primario: true, enviar: true }] : [{ rotulo: 'Fechar', valor: null }],
       aoAbrir: mostrarExemplo,
       validar: async (d) => {
@@ -142,10 +195,9 @@
         const membro = (setor.membros || []).find((m) => m.uid === u.uid);
         const extra = {
           tipo: d.tipo, assunto: d.assunto, autor: { nome: u.nome, cargo: membro ? membro.cargo : '', setor: setor.nome },
-          timbradoId: RG.timbrado.sugerido(est.timbrados || [], N.ehMaster() ? [] : est.ugs),
+          timbradoId: RG.timbrado.sugerido(est.timbrados || [], N.ehMaster() ? [] : F.minhasUGs(est.ugs)),
         };
-        try { criado = await F.criarProcesso({ assunto, deSetor: setor.id, extra }); } catch (e) { return e.message; }
-        return null;
+        return abrindo(() => F.criarProcesso({ assunto, deSetor: setor.id, extra }), (id) => { criado = id; }, 'Criando a comunicação no servidor…');
       },
     });
     if (r && criado) location.hash = '#/fluxos/' + criado;
@@ -387,8 +439,8 @@
 
     const falha = (m) => { est.erro = m; desenharLista(); };
     const paradas = [
-      F.assinarFluxos((l) => { est.fluxos = l; atualizar(); }, falha),
-      N.assinarUGs((l) => { est.ugs = l; atualizar(); }, falha),
+      F.assinarFluxos((l) => { est.fluxos = l; atualizar(); if (master) F.registrarNumerosAntigos(l); }, falha),
+      N.assinarTodasUGs((l) => { est.ugs = l; atualizar(); }, falha),
       F.assinarSetores((l) => { est.setores = l; atualizar(); }, falha),
       F.assinarAssuntos((l) => { est.assuntos = l; F.garantirAssuntoGeral(l); desenharLista(); }, falha),
       // o timbrado só é usado nas comunicações: se a leitura falhar, as demais telas continuam funcionando

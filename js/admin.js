@@ -211,7 +211,7 @@
     const ugsDoUsuario = est.ugs.filter((x) => (x.gerentes || []).includes(u.uid)).map((x) => x.id);
     const nome = h('input', { name: 'nome', required: true, maxlength: 120, value: u.nome || '' });
     const email = novo ? h('input', { name: 'email', type: 'email', required: true, maxlength: 200 }) : h('input', { value: u.email, disabled: true });
-    const cargo = h('input', { name: 'cargo', maxlength: 120, value: u.cargo || '', placeholder: 'Ex.: Gerente de GAF – Secretaria de Saúde' });
+    const cargo = h('input', { name: 'cargo', maxlength: 120, value: u.cargo || '', placeholder: 'Ex.: Gerente de GAF – Secretaria de Saúde; Assistente administrativo – Liquidação' });
     const telefone = h('input', { name: 'telefone', maxlength: 40, value: u.telefone || '' });
     const perfil = h('select', { name: 'perfil', disabled: proprio || null }, Object.entries(N.PERFIS).map(([k, v]) => h('option', { value: k, selected: k === u.perfil || null }, v)));
     const senha = h('input', { name: 'senha', required: true, minlength: RG.acesso.SENHA_MIN, value: novo ? UI.senhaAleatoria() : '' });
@@ -222,7 +222,13 @@
       ? ugsAtivas.map((x) => h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'ugs', value: x.id, checked: ugsDoUsuario.includes(x.id) }), h('span', {}, rotuloUG(x))))
       : h('p', { class: 'help' }, 'Nenhuma UG cadastrada ainda (menu UGs).'));
     const blocoUG = h('div', { class: 'field full' }, h('span', { class: 'lbl' }, 'UGs em que preenche o relatório (gerente de GAF)'), listaUG);
-    const ajustar = () => { blocoUG.hidden = perfil.value !== 'gerente'; };
+    const explicaPerfil = h('p', { class: 'help perfil-explica' });
+    const EXPLICA = {
+      master: 'Contador: cadastra UGs, usuários, setores e assuntos e acompanha todos os relatórios e processos.',
+      gerente: 'Gerente de GAF: preenche o relatório de gestão das UGs marcadas abaixo e usa os Fluxos (processos e comunicações).',
+      servidor: 'Servidor de setor (Liquidação, Compras, Almoxarifado…): usa só os Fluxos, com a caixa pessoal e a dos setores de que é membro; não acessa os relatórios de gestão. Inclua-o no setor, com o cargo, na página Setores.',
+    };
+    const ajustar = () => { blocoUG.hidden = perfil.value !== 'gerente'; explicaPerfil.textContent = EXPLICA[perfil.value] || ''; };
     perfil.addEventListener('change', ajustar);
     const r = await UI.dialogo({
       titulo: novo ? 'Novo usuário' : `Editar usuário – ${u.nome}`,
@@ -234,6 +240,7 @@
           campo('Cargo / função', cargo, { wide: true }),
           campo('Telefone', telefone),
           campo('Perfil', perfil, { ajuda: proprio ? 'Você não pode alterar o próprio perfil.' : 'Contadores têm perfil master: cadastram e acompanham tudo.' })),
+        explicaPerfil,
         novo ? h('div', { class: 'grid' },
           campo('Senha provisória', h('span', { class: 'com-botao' }, senha, h('button', { type: 'button', class: 'btn small', onclick: () => { senha.value = UI.senhaAleatoria(); } }, 'Gerar')),
             { wide: true, ajuda: `Mínimo de ${RG.acesso.SENHA_MIN} caracteres. Será mostrada para você repassar ao usuário.` })) : null,
@@ -258,7 +265,8 @@
             await N.atualizarUsuario(u.uid, campos, u);
             if (nomeV !== u.nome) await atualizarNomesNasUGs(u.uid, nomeV, est.ugs);
             const mudouUG = ids.length !== ugsDoUsuario.length || ids.some((x) => !ugsDoUsuario.includes(x));
-            if (mudouUG || (campos.perfil === 'master' && ugsDoUsuario.length)) await N.vincularGerente(u.uid, nomeV, ids, est.ugs);
+            // quem deixa de ser gerente de GAF sai das UGs em que estava
+            if (mudouUG || (campos.perfil && campos.perfil !== 'gerente' && ugsDoUsuario.length)) await N.vincularGerente(u.uid, nomeV, ids, est.ugs);
           }
         } catch (e) { return e.message; }
         return null;
@@ -274,7 +282,7 @@
     let est = null;
     const corpo = h('div', {}, UI.carregando());
     pagina($app, 'usuarios', 'Usuários',
-      'Contadores (perfil master) cadastram UGs e usuários e acompanham todos os relatórios. Gerentes de GAF acessam somente os relatórios das UGs a que estão vinculados.',
+      'Contadores (perfil master) cadastram UGs e usuários e acompanham todos os relatórios. Gerentes de GAF acessam somente os relatórios das UGs a que estão vinculados. Servidores de setor (Liquidação, Compras, Almoxarifado…) usam só os Fluxos.',
       [h('button', { type: 'button', class: 'btn primary', onclick: () => (est && pronto(est) ? dialogoUsuario(est) : RG.toast('Aguarde: carregando os dados…')) }, '+ Novo usuário')],
       corpo);
     const eu = N.usuario();
@@ -304,7 +312,7 @@
             h('td', {}, h('span', { class: 'forte' }, u.nome), u.cargo ? h('div', { class: 'help' }, u.cargo) : null),
             h('td', {}, u.email),
             h('td', {}, N.PERFIS[u.perfil] || u.perfil),
-            h('td', {}, u.perfil === 'master' ? h('span', { class: 'help' }, 'todas (contador)') : ugs.join(', ') || h('span', { class: 'n-erro' }, 'nenhuma')),
+            h('td', {}, u.perfil === 'master' ? h('span', { class: 'help' }, 'todas (contador)') : u.perfil === 'servidor' ? (ugs.join(', ') || h('span', { class: 'help' }, 'não se aplica (só Fluxos)')) : ugs.join(', ') || h('span', { class: 'n-erro' }, 'nenhuma')),
             h('td', {}, h('span', { class: 'selo ' + (u.ativo ? 'sit-ok' : 'sit-inativo') }, u.ativo ? 'Ativo' : 'Desativado'),
               u.trocarSenha ? h('div', { class: 'help' }, 'aguardando 1º acesso') : null),
             h('td', {}, u.ultimoAcesso ? UI.dataHora(u.ultimoAcesso) : h('span', { class: 'help' }, 'nunca')),

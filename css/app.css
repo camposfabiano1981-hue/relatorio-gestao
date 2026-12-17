@@ -632,7 +632,10 @@ input.valor-fixo { background: var(--line-soft); color: inherit; }
 .tramite.tp-recebimento::before { background: var(--ok); width: 8px; height: 8px; left: -21px; top: 7px; }
 .bloco-numero .field { margin: 0 0 4px; }
 .num-doc-linha { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-weight: 600; }
-input.num-doc { width: 7.5em; }
+input.num-doc { width: 16em; max-width: 100%; font-weight: 600; }
+.num-doc-ordem { margin: 2px 0; }
+.dlg-andamento { margin: 8px 0 0; font-weight: 600; }
+.perfil-explica { margin: -4px 0 8px; }
 .lista-receb { list-style: none; margin: 0; padding: 0; }
 .lista-receb li { margin: 0 0 2px; }
 .receb-ok { color: var(--ok); }
