@@ -25,22 +25,38 @@
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
   }
 
-  /** Assuntos que o usuário pode abrir: ativos e, se o assunto restringe, de um setor a que ele pertence. */
-  function assuntosAbriveis(assuntos, setores, uid) {
+  const restrito = (a) => !!((a.aberturaSetores || []).length || a.aberturaGerentes);
+  /** A pessoa só abre o assunto por ser gerente de GAF (não é do setor liberado nem contador): abre só para as UGs dela. */
+  function soComoGerente(a, setores, uid) {
+    if (!restrito(a) || N.ehMaster()) return false;
     const meus = F.setoresDoUsuario(setores, uid).map((s) => s.id);
-    return (assuntos || []).filter((a) => a.ativo !== false && (!(a.aberturaSetores || []).length || a.aberturaSetores.some((s) => meus.includes(s))));
+    return !(a.aberturaSetores || []).some((s) => meus.includes(s));
+  }
+  /**
+   * Assuntos que o usuário pode abrir: ativos e, se o assunto restringe quem abre, o contador, quem é de um setor
+   * marcado e, com "Gerentes de GAF" marcado, quem é gerente de GAF de alguma UG ativa (ugs).
+   */
+  function assuntosAbriveis(assuntos, setores, uid, ugs) {
+    const meus = F.setoresDoUsuario(setores, uid).map((s) => s.id);
+    const gerente = F.minhasUGs(ugs).some((g) => g.ativo !== false);
+    return (assuntos || []).filter((a) => a.ativo !== false && (!restrito(a) || N.ehMaster()
+      || (a.aberturaSetores || []).some((s) => meus.includes(s)) || (!!a.aberturaGerentes && gerente)));
   }
 
-  /** Assuntos ativos (de processo) que existem mas só podem ser abertos por setores dos quais a pessoa não é membro. */
+  /** Assuntos ativos (de processo) que existem, mas que a pessoa não pode abrir por causa de "Quem pode abrir". */
   function restritosParaMim(est, uid) {
-    const meus = F.setoresDoUsuario(est.setores, uid).map((s) => s.id);
-    return (est.assuntos || []).filter((a) => a.ativo !== false && a.layout !== 'comunicacao'
-      && (a.aberturaSetores || []).length && !a.aberturaSetores.some((s) => meus.includes(s)));
+    const pode = new Set(assuntosAbriveis(est.assuntos, est.setores, uid, est.ugs).map((a) => a.id));
+    return (est.assuntos || []).filter((a) => a.ativo !== false && a.layout !== 'comunicacao' && !pode.has(a.id));
   }
   function textoRestritos(restritos, est) {
     const nomeSetor = (id) => { const s = (est.setores || []).find((x) => x.id === id); return s ? s.nome : 'um setor excluído'; };
-    const linhas = restritos.map((a) => `“${a.nome}” só pode ser aberto por quem é ${a.aberturaSetores.length > 1 ? 'dos setores ' : 'do setor '}${a.aberturaSetores.map(nomeSetor).join(', ')}`);
-    return `${linhas.join('; ')}. Você não aparece ${restritos.length > 1 ? 'nesses setores' : 'nesse setor'}; ${N.ehMaster() ? 'para liberar, edite o assunto em Assuntos (“Quem pode abrir este assunto”) ou inclua a pessoa no setor.' : 'se precisar abrir, peça ao contador para liberar o assunto ou incluí-lo no setor.'}`;
+    const quem = (a) => {
+      const l = a.aberturaSetores || [];
+      const setores = l.length ? `quem é ${l.length > 1 ? 'dos setores ' : 'do setor '}${l.map(nomeSetor).join(', ')}` : '';
+      return [setores, a.aberturaGerentes ? 'os gerentes de GAF (para as próprias UGs)' : ''].filter(Boolean).join(' ou por ');
+    };
+    const linhas = restritos.map((a) => `“${a.nome}” só pode ser aberto por ${quem(a)}`);
+    return `${linhas.join('; ')}. ${N.ehMaster() ? 'Para liberar, edite o assunto em Assuntos (“Quem pode abrir este assunto”) ou inclua a pessoa no setor.' : 'Se precisar abrir, peça ao contador para liberar o assunto em Assuntos ou para incluí-lo no setor.'}`;
   }
   async function avisoRestritos(restritos, est) {
     await UI.dialogo({ titulo: 'Novo processo', corpo: [h('div', { class: 'notice warn restritos' }, textoRestritos(restritos, est))], botoes: [{ rotulo: 'Fechar', valor: null, primario: true }] });
@@ -68,7 +84,7 @@
     if (!(await esperarDados(est, ['assuntos', 'ugs', 'setores']))) return;
     const u = N.usuario();
     // CI e ofício têm botão próprio (Nova comunicação), sem número de processo
-    const assuntos = assuntosAbriveis(est.assuntos, est.setores, u.uid).filter((a) => a.layout !== 'comunicacao');
+    const assuntos = assuntosAbriveis(est.assuntos, est.setores, u.uid, est.ugs).filter((a) => a.layout !== 'comunicacao');
     const restritos = restritosParaMim(est, u.uid);
     if (!assuntos.length) {
       if (restritos.length) { await avisoRestritos(restritos, est); return; }
@@ -83,11 +99,14 @@
     const descricao = h('p', { class: 'help' });
     const titulo = h('input', { name: 'titulo', maxlength: 200, placeholder: 'Ex.: Solicitação de material de expediente' });
     const rotuloUG = (g) => (g.sigla ? `${g.sigla} – ${g.nome}` : g.nome);
-    const selUG = h('select', { name: 'ug' }, ugs.length ? null : h('option', { value: '' }, '(nenhuma UG ativa cadastrada)'),
-      minhas.length && ugs.length > minhas.length
-        ? [h('optgroup', { label: 'Minhas UGs (gerente de GAF)' }, ugs.filter((g) => minhas.includes(g.id)).map((g) => h('option', { value: g.id, selected: g.id === pre.ugId || null }, rotuloUG(g)))),
-          h('optgroup', { label: 'Demais UGs' }, ugs.filter((g) => !minhas.includes(g.id)).map((g) => h('option', { value: g.id, selected: g.id === pre.ugId || null }, rotuloUG(g))))]
-        : ugs.map((g) => h('option', { value: g.id, selected: g.id === pre.ugId || null }, rotuloUG(g))));
+    const opcoesUG = (lista, sel) => (!lista.length ? h('option', { value: '' }, '(nenhuma UG ativa cadastrada)')
+      : minhas.length && lista.length > minhas.length
+        ? [h('optgroup', { label: 'Minhas UGs (gerente de GAF)' }, lista.filter((g) => minhas.includes(g.id)).map((g) => h('option', { value: g.id, selected: g.id === sel || null }, rotuloUG(g)))),
+          h('optgroup', { label: 'Demais UGs' }, lista.filter((g) => !minhas.includes(g.id)).map((g) => h('option', { value: g.id, selected: g.id === sel || null }, rotuloUG(g))))]
+        : lista.map((g) => h('option', { value: g.id, selected: g.id === sel || null }, rotuloUG(g))));
+    const ugsDoAssunto = (a) => (a && soComoGerente(a, est.setores, u.uid) ? ugs.filter((g) => minhas.includes(g.id)) : ugs);
+    const selUG = h('select', { name: 'ug' }, opcoesUG(ugs, pre.ugId));
+    let listaUG = ugs;
     const mes = h('input', { type: 'month', name: 'competencia', value: pre.competencia || competenciaAnterior() });
     const selSetor = h('select', { name: 'setor' }, h('option', { value: '' }, '(minha caixa pessoal)'), meusSetores.map((s) => h('option', { value: s.id }, s.nome)));
     if (meusSetores.length) selSetor.value = meusSetores[0].id;
@@ -101,6 +120,13 @@
     function mudou() {
       const a = atual();
       const reinf = a && a.layout === 'retencoes_reinf';
+      const lista = ugsDoAssunto(a);
+      if (lista !== listaUG) {
+        const antes = selUG.value;
+        listaUG = lista;
+        selUG.innerHTML = '';
+        por(selUG, opcoesUG(lista, antes));
+      }
       $geral.hidden = reinf; $reinf.hidden = !reinf;
       descricao.textContent = (a && a.descricao) || '';
       const g = ugs.find((x) => x.id === selUG.value);
@@ -127,7 +153,7 @@
         const a = atual();
         if (!a) return 'Escolha o assunto.';
         const reinf = a.layout === 'retencoes_reinf';
-        const g = ugs.find((x) => x.id === d.ug);
+        const g = ugsDoAssunto(a).find((x) => x.id === d.ug);
         if (reinf) {
           if (!g) return 'Escolha a unidade gestora.';
           if (!M.COMP_RE.test(d.competencia)) return 'Informe a competência (mês e ano).';
@@ -175,7 +201,7 @@
   async function dialogoComunicacao(est) {
     if (!(await esperarDados(est, ['assuntos', 'setores']))) return;
     const u = N.usuario();
-    const abriveis = assuntosAbriveis(est.assuntos, est.setores, u.uid).filter((a) => a.layout === 'comunicacao');
+    const abriveis = assuntosAbriveis(est.assuntos, est.setores, u.uid, est.ugs).filter((a) => a.layout === 'comunicacao');
     const assunto = abriveis.find((a) => a.id === M.ID_ASSUNTO_COMUNICACOES) || abriveis[0];
     if (!assunto) {
       RG.toast(N.ehMaster() ? 'O assunto “Comunicações” está desativado ou não existe. Ative-o em “Assuntos”.' : 'As comunicações ainda não estão disponíveis. Peça ao contador para abrir a página Fluxos uma vez (o sistema instala o assunto).', 'erro');

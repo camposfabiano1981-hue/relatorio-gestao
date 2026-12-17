@@ -137,6 +137,7 @@
     // os setores ativos e, se o assunto estiver restrito a um setor inativo ou excluído, também ele (para poder desmarcá-lo)
     const opcoesAb = est.setores.filter((s) => s.ativo !== false || a.aberturaSetores.includes(s.id)).map((s) => [s.id, s.nome + (s.ativo === false ? ' (setor inativo)' : '')])
       .concat(a.aberturaSetores.filter((id) => !est.setores.some((s) => s.id === id)).map((id) => [id, 'Setor excluído (desmarque)']));
+    const gerentesAb = h('input', { type: 'checkbox', name: 'aberturaGerentes', checked: !!a.aberturaGerentes || null, onchange: (e) => { a.aberturaGerentes = e.target.checked; } });
     const $setoresAb = h('div', { class: 'lista-checks' }, opcoesAb.map(([id, rotulo]) => h('label', { class: 'check' },
       h('input', { type: 'checkbox', value: id, checked: a.aberturaSetores.includes(id) || null, onchange: (e) => { a.aberturaSetores = e.target.checked ? a.aberturaSetores.concat(id) : a.aberturaSetores.filter((x) => x !== id); } }), rotulo)));
 
@@ -206,8 +207,10 @@
           h('label', { class: 'check' }, exige, h('span', {}, 'Exigir pelo menos um anexo para enviar')),
           h('label', { class: 'check' }, pula, h('span', {}, 'Permitir pular etapas do roteiro'))),
         h('div', { class: 'field full' }, h('span', { class: 'lbl' }, 'Prazo para elaborar e enviar (primeira etapa, do autor)'), h('div', { class: 'passo-linha' }, selPrazoAb, numPrazoAb)),
-        h('div', { class: 'field full' }, h('span', { class: 'lbl' }, 'Quem pode abrir este assunto'), $setoresAb,
-          h('span', { class: 'help' }, 'Deixe todos desmarcados para que qualquer usuário possa abrir. Marcando setores, o assunto só é oferecido a quem pertence a eles (as demais pessoas não o veem no “Novo processo”). Nas retenções da EFD-Reinf, deixe desmarcado: GAFs, Liquidação e outros setores abrem o processo.')),
+        h('div', { class: 'field full' }, h('span', { class: 'lbl' }, 'Quem pode abrir este assunto'),
+          h('label', { class: 'check' }, gerentesAb, h('span', {}, 'Gerentes de GAF das UGs', h('small', {}, ' (cada um abre para as UGs que gerencia)'))),
+          $setoresAb,
+          h('span', { class: 'help' }, 'Deixe tudo desmarcado para que qualquer usuário possa abrir. Marcando “Gerentes de GAF” ou setores, o assunto só é oferecido a eles (e ao contador); as demais pessoas não o veem no “Novo processo”. Nas retenções da EFD-Reinf, deixe tudo desmarcado ou marque “Gerentes de GAF das UGs” junto com os setores que também abrem o processo (por exemplo, a Liquidação).')),
         h('div', { class: 'field full' }, h('span', { class: 'lbl' }, 'Roteiro (apenas sugere destinatário e prazo; quem encaminha escolhe livremente)'), $roteiro,
           h('button', { type: 'button', class: 'btn', onclick: () => { if (a.roteiro.length >= 20) return; a.roteiro.push(M.ROTEIRO_VAZIO()); desenharRoteiro(); } }, '+ Adicionar etapa')),
         h('div', { class: 'field full' }, h('span', { class: 'lbl' }, 'Campos adicionais (processo geral)'), $campos,
@@ -251,12 +254,12 @@
     /** Quem pode abrir o assunto: todos, ou os setores marcados (setor inativo ou excluído fica em destaque). */
     function quemAbre(a) {
       const l = a.aberturaSetores || [];
-      if (!l.length) return 'Todos';
+      if (!l.length && !a.aberturaGerentes) return 'Todos';
       return l.map((id) => {
         const s = est.setores.find((x) => x.id === id);
         if (!s) return h('span', { class: 'aviso-inline', title: 'Edite o assunto e desmarque este setor' }, 'setor excluído');
         return s.ativo === false ? h('span', { class: 'aviso-inline' }, (s.abrev || s.nome) + ' (inativo)') : (s.abrev || s.nome);
-      }).reduce((acc, x, i) => acc.concat(i ? [', ', x] : [x]), [h('span', { class: 'help' }, 'Só: ')]);
+      }).concat(a.aberturaGerentes ? ['gerentes de GAF'] : []).reduce((acc, x, i) => acc.concat(i ? [', ', x] : [x]), [h('span', { class: 'help' }, 'Só: ')]);
     }
     function desenhar() {
       if (est.erro) { pagina($app, 'assuntos', 'Assuntos', '', null, h('div', { class: 'notice warn' }, est.erro)); return; }

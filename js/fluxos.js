@@ -956,7 +956,7 @@
     const dados = {
       nome: nome.slice(0, 160), tipo: String(a.tipo || '').trim().slice(0, 80), descricao: String(a.descricao || '').trim().slice(0, 600),
       layout: a.layout || 'geral', ativo: a.ativo !== false, exigeAnexo: !!a.exigeAnexo, permitePular: !!a.permitePular,
-      prazoAbertura: a.prazoAbertura || { tipo: 'sem', valor: 0 }, aberturaSetores: a.aberturaSetores || [],
+      prazoAbertura: a.prazoAbertura || { tipo: 'sem', valor: 0 }, aberturaSetores: a.aberturaSetores || [], aberturaGerentes: !!a.aberturaGerentes,
       roteiro: (a.roteiro || []).map((e) => ({
         descricao: String(e.descricao || '').trim().slice(0, 300), destino: e.destino || { tipo: 'livre', id: '', nome: '' },
         prazo: e.prazo || { tipo: 'sem', valor: 0 }, arquivar: !!e.arquivar,

@@ -162,7 +162,7 @@
     a = a || {};
     return Object.assign({
       nome: '', tipo: '', descricao: '', layout: 'geral', ativo: true, exigeAnexo: false, permitePular: false,
-      prazoAbertura: { tipo: 'sem', valor: 0 }, aberturaSetores: [], campos: [], roteiro: [],
+      prazoAbertura: { tipo: 'sem', valor: 0 }, aberturaSetores: [], aberturaGerentes: false, campos: [], roteiro: [],
     }, a, {
       roteiro: (a.roteiro || []).map((e) => Object.assign(ROTEIRO_VAZIO(), e)),
       campos: (a.campos || []).slice(),

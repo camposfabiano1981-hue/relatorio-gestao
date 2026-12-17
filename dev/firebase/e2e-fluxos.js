@@ -1057,6 +1057,47 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   await eva.locator('.help', { hasText: 'Destino sugerido: Ana Contadora' }).waitFor();
   ok('o roteiro sugere o contador da UG (o servidor lê o cadastro da UG)');
 
+  // retenções restritas à Liquidação: o GAF não as vê; com “Gerentes de GAF das UGs”, abre só para as próprias UGs
+  const editarReinf = async (rotulo) => {
+    await ana.goto(BASE + '#/assuntos');
+    await ana.locator('tr', { hasText: 'Retenções do mês' }).locator('button', { hasText: 'Editar' }).click();
+    const dr = dialogo(ana);
+    await dr.locator('.field', { hasText: 'Quem pode abrir este assunto' }).locator('label.check', { hasText: rotulo }).locator('input').check();
+    await dr.locator('button[type=submit]').click();
+    await toast(ana, 'Assunto atualizado');
+  };
+  // a alteração do assunto chega ao navegador do gerente pelo ouvinte em tempo real: reabre o diálogo até ela chegar
+  const novoProcessoAte = (page, teste) => esperar(async () => {
+    await page.click('button:has-text("+ Novo processo")');
+    d = dialogo(page);
+    await d.locator('select[name=assunto]').waitFor();
+    if (await teste(d)) return true;
+    await d.locator('button', { hasText: 'Cancelar' }).click();
+    await page.waitForTimeout(300);
+    return false;
+  });
+  await editarReinf('Setor de Liquidação');
+  await esperar(async () => (await ler('/assuntos/retencoes-reinf')).aberturaSetores.join() === 'liquidacao');
+  await bruno.goto(BASE + '#/fluxos');
+  await novoProcessoAte(bruno, async (x) => (await x.locator('.notice.restritos', { hasText: '“Retenções do mês – EFD-Reinf” só pode ser aberto por quem é do setor Setor de Liquidação' }).count()) === 1);
+  afirmar((await d.locator('select[name=assunto] option', { hasText: 'Retenções do mês' }).count()) === 0, 'com as retenções restritas à Liquidação, o gerente de GAF não as vê e o “Novo processo” diz por quê');
+  await d.locator('button', { hasText: 'Cancelar' }).click();
+  await editarReinf('Gerentes de GAF das UGs');
+  const rr = await esperar(async () => { const x = await ler('/assuntos/retencoes-reinf'); return x.aberturaGerentes === true && x; });
+  await ana.locator('tr', { hasText: 'Retenções do mês' }).locator('td.quem-abre', { hasText: 'LIQ, gerentes de GAF' }).waitFor();
+  afirmar(rr.aberturaSetores.join() === 'liquidacao', 'o assunto guarda “Gerentes de GAF das UGs” junto com o setor liberado, e a lista mostra quem abre');
+  await novoProcessoAte(bruno, async (x) => (await x.locator('select[name=assunto] option[value="retencoes-reinf"]').count()) === 1);
+  await d.locator('select[name=assunto]').selectOption('retencoes-reinf');
+  const ugsBruno = await d.locator('select[name=ug] option').allTextContents();
+  afirmar(ugsBruno.length === 1 && ugsBruno[0].includes('FMS'), 'liberado aos gerentes de GAF, o gerente abre as retenções só das UGs que gerencia');
+  await d.locator('button', { hasText: 'Cancelar' }).click();
+  await eva.goto(BASE + '#/fluxos');
+  await eva.click('button:has-text("+ Novo processo")');
+  d = dialogo(eva);
+  await d.locator('select[name=assunto]').selectOption('retencoes-reinf');
+  afirmar((await d.locator('select[name=ug] option').count()) === 2, 'quem é do setor liberado (Liquidação) continua abrindo as retenções de todas as UGs');
+  await d.locator('button', { hasText: 'Cancelar' }).click();
+
   // ===== 11. Pastas com triagem automática (como no FlowDocs) =====
   console.log('Pastas com triagem automática');
   // o contador cria as pastas da caixa do setor Contabilidade na página Setores
