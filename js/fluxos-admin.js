@@ -134,8 +134,11 @@
     const ativo = h('input', { type: 'checkbox', checked: a.ativo !== false });
     const exige = h('input', { type: 'checkbox', checked: !!a.exigeAnexo });
     const pula = h('input', { type: 'checkbox', checked: !!a.permitePular });
-    const $setoresAb = h('div', { class: 'lista-checks' }, est.setores.filter((s) => s.ativo !== false).map((s) => h('label', { class: 'check' },
-      h('input', { type: 'checkbox', value: s.id, checked: a.aberturaSetores.includes(s.id) || null, onchange: (e) => { a.aberturaSetores = e.target.checked ? a.aberturaSetores.concat(s.id) : a.aberturaSetores.filter((x) => x !== s.id); } }), s.nome)));
+    // os setores ativos e, se o assunto estiver restrito a um setor inativo ou excluído, também ele (para poder desmarcá-lo)
+    const opcoesAb = est.setores.filter((s) => s.ativo !== false || a.aberturaSetores.includes(s.id)).map((s) => [s.id, s.nome + (s.ativo === false ? ' (setor inativo)' : '')])
+      .concat(a.aberturaSetores.filter((id) => !est.setores.some((s) => s.id === id)).map((id) => [id, 'Setor excluído (desmarque)']));
+    const $setoresAb = h('div', { class: 'lista-checks' }, opcoesAb.map(([id, rotulo]) => h('label', { class: 'check' },
+      h('input', { type: 'checkbox', value: id, checked: a.aberturaSetores.includes(id) || null, onchange: (e) => { a.aberturaSetores = e.target.checked ? a.aberturaSetores.concat(id) : a.aberturaSetores.filter((x) => x !== id); } }), rotulo)));
 
     // Prazo para a elaboração e envio (etapa do autor)
     const selPrazoAb = h('select', { 'aria-label': 'Prazo de elaboração' }, Object.entries(M.TIPOS_PRAZO).map(([k, v]) => h('option', { value: k, selected: k === a.prazoAbertura.tipo || null }, v)));
@@ -204,7 +207,7 @@
           h('label', { class: 'check' }, pula, h('span', {}, 'Permitir pular etapas do roteiro'))),
         h('div', { class: 'field full' }, h('span', { class: 'lbl' }, 'Prazo para elaborar e enviar (primeira etapa, do autor)'), h('div', { class: 'passo-linha' }, selPrazoAb, numPrazoAb)),
         h('div', { class: 'field full' }, h('span', { class: 'lbl' }, 'Quem pode abrir este assunto'), $setoresAb,
-          h('span', { class: 'help' }, 'Deixe todos desmarcados para que qualquer usuário possa abrir. Marcando setores, o assunto só é oferecido a quem pertence a eles.')),
+          h('span', { class: 'help' }, 'Deixe todos desmarcados para que qualquer usuário possa abrir. Marcando setores, o assunto só é oferecido a quem pertence a eles (as demais pessoas não o veem no “Novo processo”). Nas retenções da EFD-Reinf, deixe desmarcado: GAFs, Liquidação e outros setores abrem o processo.')),
         h('div', { class: 'field full' }, h('span', { class: 'lbl' }, 'Roteiro (apenas sugere destinatário e prazo; quem encaminha escolhe livremente)'), $roteiro,
           h('button', { type: 'button', class: 'btn', onclick: () => { if (a.roteiro.length >= 20) return; a.roteiro.push(M.ROTEIRO_VAZIO()); desenharRoteiro(); } }, '+ Adicionar etapa')),
         h('div', { class: 'field full' }, h('span', { class: 'lbl' }, 'Campos adicionais (processo geral)'), $campos,
@@ -245,6 +248,16 @@
         RG.toast(r.jaExistia ? 'O modelo das retenções da EFD-Reinf já está instalado.' : 'Modelo instalado: “Retenções do mês – EFD-Reinf”.');
       } catch (e) { RG.toast(e.message, 'erro'); }
     }
+    /** Quem pode abrir o assunto: todos, ou os setores marcados (setor inativo ou excluído fica em destaque). */
+    function quemAbre(a) {
+      const l = a.aberturaSetores || [];
+      if (!l.length) return 'Todos';
+      return l.map((id) => {
+        const s = est.setores.find((x) => x.id === id);
+        if (!s) return h('span', { class: 'aviso-inline', title: 'Edite o assunto e desmarque este setor' }, 'setor excluído');
+        return s.ativo === false ? h('span', { class: 'aviso-inline' }, (s.abrev || s.nome) + ' (inativo)') : (s.abrev || s.nome);
+      }).reduce((acc, x, i) => acc.concat(i ? [', ', x] : [x]), [h('span', { class: 'help' }, 'Só: ')]);
+    }
     function desenhar() {
       if (est.erro) { pagina($app, 'assuntos', 'Assuntos', '', null, h('div', { class: 'notice warn' }, est.erro)); return; }
       if (!est.assuntos || !est.setores || !est.usuarios) { pagina($app, 'assuntos', 'Assuntos', 'Modelos de processo dos Fluxos.', null, UI.carregando()); return; }
@@ -254,11 +267,12 @@
         [!temReinf ? h('button', { type: 'button', class: 'btn', onclick: instalar }, 'Instalar modelo: Retenções EFD-Reinf') : null,
           h('button', { type: 'button', class: 'btn primary', onclick: () => dialogoAssunto(est, null) }, '+ Novo assunto')],
         ordem.length ? h('div', { class: 'scroll-x' }, h('table', { class: 'tab-painel' },
-          h('thead', {}, h('tr', {}, ['Assunto', 'Tipo', 'Conteúdo', 'Etapas', 'Situação', ''].map((t) => h('th', {}, t)))),
+          h('thead', {}, h('tr', {}, ['Assunto', 'Tipo', 'Conteúdo', 'Quem abre', 'Etapas', 'Situação', ''].map((t) => h('th', {}, t)))),
           h('tbody', {}, ordem.map((a) => h('tr', {},
             h('td', {}, h('strong', {}, a.nome), a.descricao ? h('div', { class: 'help' }, a.descricao) : null),
             h('td', {}, a.tipo || '—'),
             h('td', {}, (M.LAYOUTS[a.layout] || {}).nome || a.layout),
+            h('td', { class: 'quem-abre' }, quemAbre(a)),
             h('td', {}, String((a.roteiro || []).length)),
             h('td', {}, a.ativo !== false ? h('span', { class: 'selo sit-ok' }, 'Ativo') : h('span', { class: 'selo' }, 'Inativo')),
             h('td', { class: 'act' }, h('button', { type: 'button', class: 'btn small', onclick: () => dialogoAssunto(est, a) }, 'Editar')))))))

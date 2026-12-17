@@ -1027,8 +1027,21 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   const menuEva = await eva.locator('.topnav a').allTextContents();
   afirmar(!menuEva.includes('Relatórios') && !menuEva.includes('Acompanhamento') && menuEva.includes('Fluxos') && (await eva.locator('.brand small').textContent()).includes('servidor de setor'),
     'o servidor de setor entra direto nos Fluxos, sem as páginas dos relatórios de gestão');
+  // assunto restrito a um setor: some do “Novo processo” de quem não é dele, com o aviso do motivo
+  await ana.goto(BASE + '#/assuntos');
+  await ana.locator('tr', { hasText: 'Solicitação de material' }).locator('button', { hasText: 'Editar' }).click();
+  d = dialogo(ana);
+  await d.locator('.field', { hasText: 'Quem pode abrir este assunto' }).locator('label.check', { hasText: 'Contabilidade' }).locator('input').check();
+  await d.locator('button[type=submit]').click();
+  await toast(ana, 'Assunto atualizado');
+  await esperar(async () => (await ler('/assuntos/' + GERAL)).aberturaSetores.join() === CONT);
+  await ana.locator('tr', { hasText: 'Solicitação de material' }).locator('td.quem-abre', { hasText: 'CONT' }).waitFor();
+  afirmar((await ana.locator('tr', { hasText: 'Retenções do mês' }).locator('td.quem-abre').textContent()) === 'Todos', 'a lista de assuntos mostra quem pode abrir cada um (todos ou só os setores marcados)');
   await eva.click('button:has-text("+ Novo processo")');
   d = dialogo(eva);
+  await d.locator('.notice.restritos', { hasText: '“Solicitação de material” só pode ser aberto por quem é do setor Contabilidade' }).waitFor();
+  afirmar((await d.locator('select[name=assunto] option', { hasText: 'Solicitação de material' }).count()) === 0 && (await d.locator('select[name=assunto] option', { hasText: 'Retenções do mês' }).count()) === 1,
+    'o assunto restrito não aparece para quem é de outro setor, e o “Novo processo” explica o motivo');
   await d.locator('select[name=assunto]').selectOption('retencoes-reinf');
   const ugsEva = await d.locator('select[name=ug] option').allTextContents();
   afirmar(ugsEva.length === 2 && ugsEva.some((t) => t.includes('FMS')) && ugsEva.some((t) => t.includes('FME')), 'quem não é gerente de GAF vê todas as UGs ativas ao abrir as retenções');

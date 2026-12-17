@@ -31,6 +31,21 @@
     return (assuntos || []).filter((a) => a.ativo !== false && (!(a.aberturaSetores || []).length || a.aberturaSetores.some((s) => meus.includes(s))));
   }
 
+  /** Assuntos ativos (de processo) que existem mas só podem ser abertos por setores dos quais a pessoa não é membro. */
+  function restritosParaMim(est, uid) {
+    const meus = F.setoresDoUsuario(est.setores, uid).map((s) => s.id);
+    return (est.assuntos || []).filter((a) => a.ativo !== false && a.layout !== 'comunicacao'
+      && (a.aberturaSetores || []).length && !a.aberturaSetores.some((s) => meus.includes(s)));
+  }
+  function textoRestritos(restritos, est) {
+    const nomeSetor = (id) => { const s = (est.setores || []).find((x) => x.id === id); return s ? s.nome : 'um setor excluído'; };
+    const linhas = restritos.map((a) => `“${a.nome}” só pode ser aberto por quem é ${a.aberturaSetores.length > 1 ? 'dos setores ' : 'do setor '}${a.aberturaSetores.map(nomeSetor).join(', ')}`);
+    return `${linhas.join('; ')}. Você não aparece ${restritos.length > 1 ? 'nesses setores' : 'nesse setor'}; ${N.ehMaster() ? 'para liberar, edite o assunto em Assuntos (“Quem pode abrir este assunto”) ou inclua a pessoa no setor.' : 'se precisar abrir, peça ao contador para liberar o assunto ou incluí-lo no setor.'}`;
+  }
+  async function avisoRestritos(restritos, est) {
+    await UI.dialogo({ titulo: 'Novo processo', corpo: [h('div', { class: 'notice warn restritos' }, textoRestritos(restritos, est))], botoes: [{ rotulo: 'Fechar', valor: null, primario: true }] });
+  }
+
   /**
    * Espera os dados que o diálogo usa (assuntos, UGs, setores...) chegarem do servidor, em vez de recusar o clique:
    * numa conexão lenta o botão parecia "travado". Devolve false se não chegarem a tempo ou se a leitura falhar.
@@ -54,7 +69,9 @@
     const u = N.usuario();
     // CI e ofício têm botão próprio (Nova comunicação), sem número de processo
     const assuntos = assuntosAbriveis(est.assuntos, est.setores, u.uid).filter((a) => a.layout !== 'comunicacao');
+    const restritos = restritosParaMim(est, u.uid);
     if (!assuntos.length) {
+      if (restritos.length) { await avisoRestritos(restritos, est); return; }
       RG.toast(N.ehMaster() ? 'Nenhum assunto cadastrado. Cadastre em “Assuntos” (ou instale o modelo das retenções da EFD-Reinf).' : 'Nenhum assunto disponível para você abrir. Fale com o contador.', 'erro');
       return;
     }
@@ -101,6 +118,7 @@
       corpo: [
         h('label', { class: 'field full' }, h('span', { class: 'lbl' }, 'Assunto'), selAssunto), descricao, $geral, $reinf, aviso,
         h('p', { class: 'help' }, 'Para uma CI ou um ofício, use “Nova comunicação”: ela não abre processo e recebe o número do setor no envio.'),
+        restritos.length ? h('div', { class: 'notice warn restritos' }, textoRestritos(restritos, est)) : null,
         meusSetores.length ? h('label', { class: 'field full' }, h('span', { class: 'lbl' }, 'Abrir em nome do setor'), selSetor) : null,
       ],
       botoes: [{ rotulo: 'Cancelar', valor: null }, { rotulo: 'Abrir processo', valor: 'ok', primario: true, enviar: true }],
