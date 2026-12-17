@@ -351,7 +351,7 @@
         // as pastas personalizadas ficam logo depois da Caixa de Entrada
         if (p === 'entrada') {
           arv.filter((x) => x.nivel === 1).forEach((x) => por($pastas, aba('p:' + x.pasta.id, x.pasta.nome, naPasta(caixa, x.pasta.id), x.pasta.id === topoAtivo,
-            { pers: true, destino: x.pasta.id, titulo: P.temTriagem(x.pasta) ? 'Pasta com triagem automática' : 'Pasta' })));
+            { pers: true, destino: x.pasta.id, titulo: P.temTriagem(x.pasta) ? 'Pasta com triagem automática' : 'Pasta sem triagem automática (os processos entram por “Mover para” ou arrastando)' })));
         }
       });
       if (podeGerenciar()) {
@@ -466,8 +466,13 @@
       if (acomp) { por($lista, acompanhamento()); return; }
       const l = visiveis();
       if (!l.length) {
+        // pasta personalizada vazia e sem critério de triagem: explica por que nada entra nela sozinho
+        const pp = emPasta(pasta) ? pastasPers().find((x) => x.id === pasta.slice(2)) : null;
+        const dica = pp && P.semCriterio(pp)
+          ? `A pasta “${pp.nome}” não tem critério de triagem, então nenhum processo entra nela sozinho. ${podeGerenciar() ? 'Em “⚙ Pastas”' : 'O contador pode, em Setores › Pastas,'} marcar o assunto (ou a UG, ou quem abre o processo) para os processos irem direto para ela; ou mova-os para cá com “Mover para” ou arrastando.`
+          : 'Use “Novo processo” para abrir um processo ou “Nova comunicação” para redigir uma CI ou um ofício.';
         por($lista, h('div', { class: 'empty-state' }, pasta === 'entrada' && caixa !== 'todos' ? 'Sua caixa de entrada está vazia.' : 'Nenhum processo nesta pasta.',
-          h('div', { class: 'help' }, 'Use “Novo processo” para abrir um processo ou “Nova comunicação” para redigir uma CI ou um ofício.')));
+          h('div', { class: 'help' + (pp && P.semCriterio(pp) ? ' aviso-inline' : '') }, dica)));
         return;
       }
       const todos = h('input', { type: 'checkbox', 'aria-label': 'Selecionar todos', checked: l.every((f) => marcados.has(f.id)) || null, onchange: (e) => { l.forEach((f) => (e.target.checked ? marcados.add(f.id) : marcados.delete(f.id))); desenharLote(); desenharLista(); } });

@@ -36,6 +36,7 @@
   const limparPasta = (p) => ({
     id: String(p.id), nome: String(p.nome || '').trim().slice(0, 60), superior: String(p.superior || ''),
     assuntos: lista(p.assuntos).slice(0, 50), ugs: lista(p.ugs).slice(0, 100), remetentes: lista(p.remetentes).slice(0, 50),
+    manual: p.manual === true,
   });
 
   function normalizar(d) {
@@ -179,8 +180,12 @@
     if (p.assuntos.length) partes.push((p.assuntos.length > 1 ? 'assuntos ' : 'assunto ') + p.assuntos.map(nm.assunto).join(' ou '));
     if (p.ugs.length) partes.push((p.ugs.length > 1 ? 'UGs ' : 'UG ') + p.ugs.map(nm.ug).join(' ou '));
     if (p.remetentes.length) partes.push('aberto por ' + p.remetentes.map(nm.pessoa).join(' ou '));
-    return partes.length ? 'Triagem: ' + partes.join(' e ') : 'Sem triagem automática (só Mover para ou arrastar)';
+    if (partes.length) return 'Triagem: ' + partes.join(' e ');
+    return p.manual ? 'Sem triagem automática: pasta de organização manual (Mover para ou arrastar)'
+      : 'Sem critério de triagem: nenhum processo entra sozinho nesta pasta. Clique em Editar e marque o assunto.';
   }
+  /** Pasta sem critério e sem a escolha de "organização manual" (criada antes do aviso, ou por engano). */
+  const semCriterio = (p) => !temTriagem(p) && !p.manual;
 
   /** Caixas de marcar (o FormData do diálogo guarda só um valor por nome, então são lidas direto do formulário). */
   function marcas(classe, itens, marcados) {
@@ -214,10 +219,12 @@
           h('select', { name: 'superior' }, h('option', { value: '' }, '(nenhuma: pasta principal)'),
             supOpcoes.map((x) => h('option', { value: x.pasta.id, selected: x.pasta.id === p.superior || null }, '— '.repeat(x.nivel - 1) + x.pasta.nome)))),
         h('h3', { class: 'dlg-sub' }, 'Triagem automática'),
-        h('p', { class: 'help' }, 'Os processos da Caixa de Entrada que combinam com os critérios abaixo vão direto para esta pasta. Deixe tudo em branco para uma pasta só de organização manual (Mover para ou arrastar). Critérios de tipos diferentes valem juntos (por exemplo, o assunto e a UG); dentro de um mesmo tipo, basta um. A subpasta só recebe o que também combina com a pasta de cima.'),
+        h('p', { class: 'help' }, 'Os processos da Caixa de Entrada que combinam com os critérios abaixo vão direto para esta pasta, inclusive os que já estão nela. Para separar um processo rotineiro, marque o assunto dele (se ele é aberto como “Processo geral”, cadastre antes um assunto próprio na página Assuntos). Critérios de tipos diferentes valem juntos (por exemplo, o assunto e a UG); dentro de um mesmo tipo, basta um. A subpasta só recebe o que também combina com a pasta de cima.'),
         h('div', { class: 'field full' }, h('span', { class: 'lbl' }, 'Assuntos'), marcas('m-assuntos', assuntos, p.assuntos)),
         h('div', { class: 'field full' }, h('span', { class: 'lbl' }, 'Unidades gestoras do processo'), marcas('m-ugs', ugs, p.ugs)),
         h('div', { class: 'field full' }, h('span', { class: 'lbl' }, 'Remetente inicial (quem abriu o processo)'), remet.el),
+        h('label', { class: 'check full' }, h('input', { type: 'checkbox', name: 'manual', checked: (p.manual && !temTriagem(p)) || null }),
+          h('span', {}, 'Pasta só para organização manual, sem triagem automática', h('small', {}, ' (os processos entram nela por “Mover para” ou arrastando)'))),
       ],
       botoes: [{ rotulo: 'Cancelar', valor: null }, { rotulo: 'Aplicar', valor: 'ok', primario: true, enviar: true }],
       validar: (d, form) => {
@@ -226,7 +233,14 @@
         const superior = d.superior || '';
         const igual = todas.find((x) => x.id !== p.id && (x.superior || '') === superior && x.nome.toLowerCase() === nome.toLowerCase());
         if (igual) return `Já existe a pasta “${igual.nome}” neste nível. Escolha outro nome.`;
-        res = limparPasta({ id: p.id, nome, superior, assuntos: marcados(form, 'm-assuntos'), ugs: marcados(form, 'm-ugs'), remetentes: remet.valor().map((x) => x.id) });
+        const crit = { assuntos: marcados(form, 'm-assuntos'), ugs: marcados(form, 'm-ugs'), remetentes: remet.valor().map((x) => x.id) };
+        const tem = crit.assuntos.length || crit.ugs.length || crit.remetentes.length;
+        const manual = !!(form.querySelector('input[name=manual]') || {}).checked;
+        if (!tem && !manual) {
+          return 'Nenhum critério de triagem marcado: assim, nenhum processo vai sozinho para esta pasta. Marque o assunto do processo '
+            + '(ou a UG, ou quem o abre). Se a pasta for só para organizar à mão, marque “Pasta só para organização manual”.';
+        }
+        res = limparPasta(Object.assign({ id: p.id, nome, superior, manual: !tem && manual }, crit));
         return null;
       },
     });
@@ -286,7 +300,7 @@
         const b = (rot, titulo, acao, des) => h('button', { type: 'button', class: 'btn small', title: titulo, 'aria-label': titulo, disabled: des || null, onclick: acao }, rot);
         por($arv, h('div', { class: 'pasta-item', style: `padding-left:${8 + (nivel - 1) * 24}px` },
           h('span', { class: 'pasta-ico', 'aria-hidden': 'true' }),
-          h('div', { class: 'pasta-item-txt' }, h('strong', {}, pasta.nome), h('div', { class: 'help' }, resumoCriterios(pasta, nm))),
+          h('div', { class: 'pasta-item-txt' }, h('strong', {}, pasta.nome), h('div', { class: 'help' + (semCriterio(pasta) ? ' aviso-inline' : '') }, resumoCriterios(pasta, nm))),
           h('div', { class: 'pasta-item-acoes' },
             b('↑', `Subir “${pasta.nome}”`, () => trocar(pasta, irmas[i - 1]), i === 0),
             b('↓', `Descer “${pasta.nome}”`, () => trocar(pasta, irmas[i + 1]), i === irmas.length - 1),
@@ -335,7 +349,7 @@
   RG.fluxosPastas = {
     MAX_PASTAS, MAX_NIVEL,
     assinar, ler, salvarPastas, mover, limpar,
-    arvore, subarvore, triar, pastaDe, nomeDaPasta, temTriagem,
+    arvore, subarvore, triar, pastaDe, nomeDaPasta, temTriagem, semCriterio,
     gerenciar, gerenciarSetor,
   };
 })(window.RG = window.RG || {});

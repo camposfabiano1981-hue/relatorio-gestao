@@ -1072,12 +1072,17 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   ok('duas pastas com o mesmo nome no mesmo nível são recusadas');
   await dp.locator('input[name=nome]').fill('Acompanhar');
   await dp.locator('button[type=submit]', { hasText: 'Aplicar' }).click();
-  await d.locator('.pasta-item', { hasText: 'Acompanhar' }).locator('.help', { hasText: 'Sem triagem automática' }).waitFor();
+  await dp.locator('.dlg-erro', { hasText: 'Nenhum critério de triagem marcado' }).waitFor();
+  ok('pasta sem critério de triagem só é aceita marcando “organização manual”');
+  await dp.locator('input[name=manual]').check();
+  await dp.locator('button[type=submit]', { hasText: 'Aplicar' }).click();
+  await d.locator('.pasta-item', { hasText: 'Acompanhar' }).locator('.help', { hasText: 'Sem triagem automática: pasta de organização manual' }).waitFor();
   await foto(ana, '24-pastas-do-setor');
   await d.locator('button[type=submit]', { hasText: 'Salvar as pastas' }).click();
   await toast(ana, 'Pastas salvas');
   const pcont = await esperar(async () => { try { const x = await ler('/pastasSetor/' + CONT); return x.pastas && x.pastas.length === 3 && x; } catch (e) { return null; } });
   const PCOM = pcont.pastas.find((x) => x.nome === 'Comunicações'), PGAF = pcont.pastas.find((x) => x.nome === 'GAF – Saúde'), PACOMP = pcont.pastas.find((x) => x.nome === 'Acompanhar');
+  afirmar(PACOMP.manual === true && PCOM.manual === false, 'a escolha de organização manual fica gravada na pasta');
   afirmar(PCOM.assuntos.join() === 'comunicacoes' && PGAF.superior === PCOM.id && PGAF.remetentes.join() === BRUNO.uid && PACOMP.superior === '' && !PACOMP.assuntos.length, 'as pastas do setor ficam gravadas com a triagem (assunto; subpasta por remetente inicial; pasta sem triagem)');
 
   // a triagem leva a CI do Bruno da Caixa de Entrada do setor para a pasta (e a subpasta do remetente)
