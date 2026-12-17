@@ -719,3 +719,98 @@ tr.linha-fluxo[draggable="true"] { cursor: grab; }
 .excl-lista { margin: 8px 0; padding-left: 18px; max-height: 240px; overflow: auto; }
 .excl-progresso { min-height: 1.2em; }
 .etiqueta-excluindo { display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 4px; font-size: 11px; font-weight: 600; background: #fde8e8; color: #a12020; }
+
+/* ---------- Visualizador de documentos (Fluxos): folhas, marcas e painel ---------- */
+body.vis-aberto { overflow: hidden; }
+.vis { position: fixed; inset: 0; z-index: 45; display: flex; flex-direction: column; background: #3b4252; color: var(--text); }
+.vis-barra { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 8px 12px; background: var(--navy); color: #fff; }
+.vis-barra .help { color: #d7def0; }
+.vis-titulo { flex: 1 1 260px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vis-ctl { display: flex; align-items: center; gap: 6px; }
+.vis-ctl .btn { background: rgba(255, 255, 255, .12); color: #fff; border-color: rgba(255, 255, 255, .35); }
+.vis-ctl .btn:hover { background: rgba(255, 255, 255, .22); }
+.vis-ctl .menu-susp-lista .btn, .vis-ctl .menu-susp-lista button { color: var(--text); }
+.vis-pg, .vis-zoom { min-width: 64px; text-align: center; font-variant-numeric: tabular-nums; }
+.vis-corpo { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) 360px; min-height: 0; }
+.vis-esq { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.vis-aviso:empty { display: none; }
+.vis-aviso .notice { margin: 8px 12px 0; }
+.vis-paginas { flex: 1; overflow: auto; padding: 20px; display: flex; flex-direction: column; align-items: center; gap: 18px; outline: none; }
+.vis-folha { position: relative; background: #fff; box-shadow: 0 2px 12px rgba(0, 0, 0, .35); flex: none; }
+.vis-folha.img { padding: 0; }
+.vis-canvas { display: block; }
+.vis-img { display: block; max-width: 100%; height: auto; }
+.vis-camada { position: absolute; inset: 0; }
+.vis-fl { position: absolute; top: -16px; right: 0; font-size: 11px; color: #d7def0; }
+.vis-msg { color: #fff; text-align: center; margin-top: 40px; }
+.vis-msg .n-erro { color: #ffb4ab; }
+.vis-marca { position: absolute; color: var(--cor, #1f3864); cursor: default; }
+.vis-marca.nova { outline: 2px dashed #e07b00; outline-offset: 2px; cursor: move; touch-action: none; }
+.vis-marca.nova:focus { outline-style: solid; }
+.vis-marca-in { transform-origin: 0 0; display: flex; align-items: stretch; font-family: Helvetica, Arial, sans-serif; overflow: hidden; }
+.vis-marca.assinatura .vis-marca-in { gap: 4px; padding: 3px; background: rgba(255, 255, 255, .88); border: 1px solid var(--cor, #1f3864); }
+.vis-ass-txt { display: flex; flex-direction: column; justify-content: center; min-width: 0; font-size: 6.5px; line-height: 1.25; color: #222; }
+.vis-ass-txt strong { font-size: 7.5px; }
+.vis-ass-txt .cor { color: var(--cor, #1f3864); }
+.vis-ass-txt small { font-size: 5.5px; color: #555; white-space: nowrap; }
+.vis-qr { flex: none; align-self: center; display: flex; align-items: center; justify-content: center; }
+.vis-qr svg { width: 100%; height: 100%; display: block; }
+.vis-qr.vazio { border: 1px dashed var(--cor, #1f3864); font-size: 8px; color: var(--cor, #1f3864); }
+.vis-car { flex: 1; display: flex; align-items: center; gap: 4px; padding: 3px 5px; color: var(--cor, #1f3864); }
+.vis-car.borda { border: 3px double var(--cor, #1f3864); border-radius: 3px; }
+.vis-car-txt { flex: 1; min-width: 0; text-align: center; font-size: 7px; line-height: 1.25; }
+.vis-car-tit { font-weight: 700; font-size: 10px; letter-spacing: .5px; }
+.vis-car .vis-qr { width: 38px; height: 38px; font-size: 7px; }
+.vis-painel { display: flex; flex-direction: column; min-height: 0; background: var(--card); border-left: 1px solid var(--line); }
+.vis-abas { display: flex; border-bottom: 1px solid var(--line); background: var(--bg); }
+.vis-aba { flex: 1; padding: 9px 4px; border: 0; border-bottom: 3px solid transparent; background: none; font: inherit; font-size: 13px; color: var(--muted); cursor: pointer; }
+.vis-aba.ativa { color: var(--navy); border-bottom-color: var(--navy); font-weight: 600; background: #fff; }
+.vis-painel-corpo { flex: 1; overflow: auto; padding: 12px 14px; }
+.vis-painel-corpo h3 { font-size: 14px; margin: 14px 0 6px; color: var(--navy); }
+.vis-painel-corpo h3:first-child { margin-top: 0; }
+.vis-lista { list-style: none; margin: 0 0 10px; padding: 0; }
+.vis-lista > li { padding: 8px 0; border-bottom: 1px solid var(--line-soft); }
+.vis-li-acoes { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+.vis-pedido { margin-bottom: 10px; }
+.vis-passos { padding-left: 18px; margin: 8px 0; }
+.vis-passos li { margin-bottom: 6px; }
+.vis-icp { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 10px; }
+.vis-icp summary { cursor: pointer; font-weight: 600; color: var(--navy); }
+.vis-juridico { margin-top: 12px; font-size: 12px; }
+.vis-local { font-variant-numeric: tabular-nums; }
+@media (max-width: 900px) {
+  .vis-corpo { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 45%); }
+  .vis-painel { border-left: 0; border-top: 1px solid var(--line); }
+  .vis-paginas { padding: 12px 8px; }
+  .vis-titulo { flex-basis: 100%; }
+}
+
+/* ---------- Assinaturas, pedidos e carimbos nas telas dos Fluxos ---------- */
+.ok-inline { color: var(--ok); }
+.anexo-assin { flex-basis: 100%; margin-top: 4px; }
+.aviso-assinar .btn { margin-left: 6px; }
+.bloco-pedido { border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 12px 10px; margin: 10px 0 0; }
+.bloco-pedido legend { font-weight: 600; color: var(--navy); padding: 0 4px; }
+.pedido-corpo { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+.lista-assinantes { margin: 0; padding-left: 20px; }
+.lista-assinantes li { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; flex-wrap: wrap; }
+.lista-assinantes input { flex: 1 1 180px; min-width: 140px; }
+.pasta-assinar { font-weight: 600; }
+.pasta-assinar .badge { background: #e07b00; }
+.lote-docs { max-height: 260px; overflow: auto; }
+.lote-docs ul { margin: 2px 0 6px; padding-left: 18px; }
+.lote-prog { min-height: 1.2em; font-weight: 600; }
+.previa-carimbo { position: relative; flex: none; }
+.previa-carimbo-caixa { padding: 12px; background: var(--bg); border-radius: var(--radius); display: flex; justify-content: center; }
+.pades { margin-top: 6px; }
+
+/* ---------- Conferência pública (QR code) ---------- */
+.conf-card { width: min(640px, 100%); padding-bottom: 16px; }
+.conf-card > .conf-form, .conf-card > .conf-res { padding: 0 24px; }
+.conf-form { display: flex; align-items: flex-end; gap: 8px; flex-wrap: wrap; margin: 12px 0; }
+.conf-form .field { flex: 1 1 220px; margin: 0; }
+.cod-conf { font-family: ui-monospace, Consolas, monospace; letter-spacing: 1px; text-transform: uppercase; }
+.conf-res .campos-doc { margin: 12px 0; }
+.conf-res .hash { word-break: break-all; font-size: 12px; }
+.conf-juridico { font-size: 12px; margin-top: 12px; }
+.conf-rodape { margin-top: 18px; }

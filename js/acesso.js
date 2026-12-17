@@ -212,16 +212,17 @@
   function topo(ativa) {
     const master = N.ehMaster();
     const perfil = (N.usuario() || {}).perfil;
-    // o servidor de setor usa só os Fluxos: não vê as páginas dos relatórios de gestão
-    const itens = (perfil === 'servidor' ? [] : [
+    // o servidor de setor e o ordenador de despesa usam só os Fluxos: não veem as páginas dos relatórios de gestão
+    const soFluxos = perfil === 'servidor' || perfil === 'ordenador';
+    const itens = (soFluxos ? [] : [
       ['relatorios', '#/', 'Relatórios'],
       ['acompanhamento', '#/acompanhamento', 'Acompanhamento'],
     ]).concat([
       ['fluxos', '#/fluxos', 'Fluxos'],
-      ['timbrados', '#/timbrados', 'Timbrados'],
-    ]).concat(master ? [['ugs', '#/ugs', 'UGs'], ['usuarios', '#/usuarios', 'Usuários'], ['setores', '#/setores', 'Setores'], ['assuntos', '#/assuntos', 'Assuntos'], ['logs', '#/logs', 'Log de auditoria']] : []);
+    ]).concat(perfil === 'ordenador' ? [] : [['timbrados', '#/timbrados', 'Timbrados']])
+      .concat(master ? [['ugs', '#/ugs', 'UGs'], ['usuarios', '#/usuarios', 'Usuários'], ['setores', '#/setores', 'Setores'], ['assuntos', '#/assuntos', 'Assuntos'], ['carimbos', '#/carimbos', 'Carimbos'], ['logs', '#/logs', 'Log de auditoria']] : []);
     return h('header', { class: 'topbar' },
-      marca(`Perfil: ${({ master: 'contador (master)', gerente: 'gerente de GAF', servidor: 'servidor de setor' })[perfil] || perfil || ''}`),
+      marca(`Perfil: ${({ master: 'contador (master)', gerente: 'gerente de GAF', servidor: 'servidor de setor', ordenador: 'ordenador de despesa' })[perfil] || perfil || ''}`),
       h('nav', { class: 'topnav', 'aria-label': 'Páginas' },
         itens.map(([id, href, rotulo]) => h('a', { href, class: id === ativa ? 'ativa' : null, 'aria-current': id === ativa ? 'page' : null }, rotulo))),
       menuUsuario());

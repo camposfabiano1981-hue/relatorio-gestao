@@ -15,7 +15,8 @@
   const P = RG.fluxosPastas;
   const { por, cat } = X;
 
-  const PASTAS = { entrada: 'Caixa de Entrada', enviados: 'Itens Enviados', rascunhos: 'Rascunhos', arquivados: 'Arquivados' };
+  const PASTAS = { entrada: 'Caixa de Entrada', assinar: 'Para assinar', enviados: 'Itens Enviados', rascunhos: 'Rascunhos', arquivados: 'Arquivados' };
+  const A = RG.assinaturas;
   const FILTROS = [['todos', 'Todos'], ['lidos', 'Lidos'], ['nao_lidos', 'Não lidos'], ['favoritos', 'Favoritos'], ['vencidos', 'Vencidos'], ['pausados', 'Pausados'], ['nao_arquivados', 'Não arquivados']];
   const ORDENS = [['data', 'Data'], ['titulo', 'Título'], ['assunto', 'Assunto'], ['numero', 'Número/Ano'], ['prazo', 'Prazo']];
 
@@ -25,7 +26,7 @@
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
   }
 
-  const restrito = (a) => !!((a.aberturaSetores || []).length || a.aberturaGerentes);
+  const restrito = (a) => !!((a.aberturaSetores || []).length || a.aberturaGerentes || a.aberturaContadores);
   /** A pessoa só abre o assunto por ser gerente de GAF (não é do setor liberado nem contador): abre só para as UGs dela. */
   function soComoGerente(a, setores, uid) {
     if (!restrito(a) || N.ehMaster()) return false;
@@ -53,7 +54,7 @@
     const quem = (a) => {
       const l = a.aberturaSetores || [];
       const setores = l.length ? `quem é ${l.length > 1 ? 'dos setores ' : 'do setor '}${l.map(nomeSetor).join(', ')}` : '';
-      return [setores, a.aberturaGerentes ? 'os gerentes de GAF (para as próprias UGs)' : ''].filter(Boolean).join(' ou por ');
+      return [a.aberturaContadores ? 'os contadores' : '', setores, a.aberturaGerentes ? 'os gerentes de GAF (para as próprias UGs)' : ''].filter(Boolean).join(' ou por ');
     };
     const linhas = restritos.map((a) => `“${a.nome}” só pode ser aberto por ${quem(a)}`);
     return `${linhas.join('; ')}. ${N.ehMaster() ? 'Para liberar, edite o assunto em Assuntos (“Quem pode abrir este assunto”) ou inclua a pessoa no setor.' : 'Se precisar abrir, peça ao contador para liberar o assunto em Assuntos ou para incluí-lo no setor.'}`;
@@ -112,14 +113,18 @@
     if (meusSetores.length) selSetor.value = meusSetores[0].id;
     const aviso = h('div', { class: 'notice warn', hidden: true });
     const $geral = h('label', { class: 'field full' }, h('span', { class: 'lbl' }, 'Título do processo'), titulo);
+    const $rotUG = h('span', { class: 'lbl' }), $rotMes = h('span', { class: 'lbl' });
     const $reinf = h('div', {},
-      h('label', { class: 'field full' }, h('span', { class: 'lbl' }, 'Unidade gestora (CNPJ que transmite a EFD-Reinf)'), selUG),
-      h('label', { class: 'field full' }, h('span', { class: 'lbl' }, 'Competência (mês das retenções)'), mes));
+      h('label', { class: 'field full' }, $rotUG, selUG),
+      h('label', { class: 'field full' }, $rotMes, mes));
 
     const atual = () => assuntos.find((a) => a.id === selAssunto.value);
     function mudou() {
       const a = atual();
-      const reinf = a && a.layout === 'retencoes_reinf';
+      const reinf = !!a && M.porCompetencia(a.layout);
+      const bal = !!a && a.layout === 'balancete';
+      $rotUG.textContent = bal ? 'Unidade gestora do balancete' : 'Unidade gestora (CNPJ que transmite a EFD-Reinf)';
+      $rotMes.textContent = bal ? 'Competência (mês do balancete)' : 'Competência (mês das retenções)';
       const lista = ugsDoAssunto(a);
       if (lista !== listaUG) {
         const antes = selUG.value;
@@ -130,10 +135,11 @@
       $geral.hidden = reinf; $reinf.hidden = !reinf;
       descricao.textContent = (a && a.descricao) || '';
       const g = ugs.find((x) => x.id === selUG.value);
-      aviso.hidden = !(reinf && (!ugs.length || (g && !g.contadorUid)));
+      aviso.hidden = !(reinf && (!ugs.length || (g && (bal ? !g.ordenadorUid : !g.contadorUid))));
       aviso.textContent = !ugs.length
         ? (N.ehMaster() ? 'Nenhuma UG ativa cadastrada. Cadastre a UG na página UGs.' : 'Nenhuma UG ativa cadastrada. Peça ao contador para cadastrar a UG.')
-        : 'Esta UG ainda não tem contador responsável: o roteiro não terá destinatário sugerido. Você poderá escolher o destinatário ao enviar.';
+        : bal ? 'Esta UG ainda não tem o login do ordenador de despesa (página UGs, “Login do ordenador”): o roteiro não saberá a quem pedir a assinatura. Você poderá escolher quem assina ao enviar.'
+          : 'Esta UG ainda não tem contador responsável: o roteiro não terá destinatário sugerido. Você poderá escolher o destinatário ao enviar.';
     }
     selAssunto.addEventListener('change', mudou);
     selUG.addEventListener('change', mudou);
@@ -152,7 +158,7 @@
       validar: async (d) => {
         const a = atual();
         if (!a) return 'Escolha o assunto.';
-        const reinf = a.layout === 'retencoes_reinf';
+        const reinf = M.porCompetencia(a.layout);
         const g = ugsDoAssunto(a).find((x) => x.id === d.ug);
         if (reinf) {
           if (!g) return 'Escolha a unidade gestora.';
@@ -258,6 +264,7 @@
     let caixa = RG.storage.getPref('fluxos-caixa', 'pessoal');
     let pasta = RG.storage.getPref('fluxos-pasta', 'entrada');
     let compAcomp = competenciaAnterior();
+    let acompLayout = RG.storage.getPref('fluxos-acomp', 'retencoes_reinf') === 'balancete' ? 'balancete' : 'retencoes_reinf';
     const marcados = new Set();
     document.title = 'Fluxos – Relatório de Gestão';
 
@@ -298,12 +305,15 @@
     function caixasDisponiveis() {
       const meus = F.setoresDoUsuario(est.setores || [], u.uid);
       const l = [{ id: 'pessoal', rotulo: 'Minha caixa' }].concat(meus.map((s) => ({ id: 'setor:' + s.id, rotulo: s.abrev || s.nome, titulo: s.nome })));
-      if (master) l.push({ id: 'todos', rotulo: 'Todos os processos' }, { id: 'acomp', rotulo: 'Acompanhamento das retenções' });
+      if (master) l.push({ id: 'todos', rotulo: 'Todos os processos' }, { id: 'acomp', rotulo: 'Acompanhamento mensal' });
       return l;
     }
 
     const comPastas = (c) => c === 'pessoal' || c.startsWith('setor:');
-    const pastasDaCaixa = () => (caixa === 'pessoal' ? ['entrada', 'enviados', 'rascunhos', 'arquivados'] : caixa.startsWith('setor:') ? ['entrada', 'enviados', 'arquivados'] : []);
+    const pastasDaCaixa = () => (caixa === 'pessoal' ? ['entrada', 'assinar', 'enviados', 'rascunhos', 'arquivados'] : caixa.startsWith('setor:') ? ['entrada', 'enviados', 'arquivados'] : []);
+    /** Processos com documento à espera da assinatura do usuário (pedida a ele e na vez dele). */
+    const podeAssinarEm = (f) => (f.assinar || []).includes(u.uid) && f.status === 'tramitando' && !f.pausado && !f.excluindo;
+    const paraAssinar = () => (est.fluxos || []).filter(podeAssinarEm);
     /** Pasta-padrão do processo na caixa (entrada, enviados, rascunhos, arquivados), sem as pastas personalizadas. */
     const baseNaCaixa = (f, c) => (c === 'pessoal' ? F.pastaPessoal(f, u.uid) : c.startsWith('setor:') ? F.pastaSetor(f, c.slice(6)) : 'todos');
     /** Quem é da caixa: a pessoa, ou os membros do setor (a informação deles não devolve o processo à entrada). */
@@ -394,6 +404,15 @@
         return o && o.destino ? alvoDeArraste(b, o.destino) : b;
       };
       pastasDaCaixa().forEach((p) => {
+        if (p === 'assinar') {
+          const l = paraAssinar();
+          // a aba só aparece para quem tem algo a assinar (ou é ordenador, que só assina)
+          if (l.length || pasta === 'assinar' || u.perfil === 'ordenador') {
+            por($pastas, h('button', { type: 'button', role: 'tab', class: 'pasta pasta-assinar' + (pasta === 'assinar' ? ' ativa' : ''), 'aria-selected': pasta === 'assinar' ? 'true' : 'false',
+              title: 'Processos com documento à espera da sua assinatura', onclick: () => irPara('assinar') }, '✍ Para assinar', h('span', { class: 'pasta-n' }, l.length), l.length ? h('span', { class: 'badge' }, l.length) : null));
+          }
+          return;
+        }
         por($pastas, aba(p, PASTAS[p], naCaixa(caixa, p), p === pasta, p === 'entrada' && pers.length ? { destino: 'entrada' } : null));
         // as pastas personalizadas ficam logo depois da Caixa de Entrada
         if (p === 'entrada') {
@@ -461,6 +480,7 @@
       const ids = pasta.startsWith('p:') ? P.subarvore(pastasPers(), pasta.slice(2)) : null;
       let l = (est.fluxos || []).filter((f) => {
         if (caixa === 'todos') return true;
+        if (pasta === 'assinar' && caixa === 'pessoal') return podeAssinarEm(f);
         const p = pastaNaCaixa(f, caixa);
         return ids ? emPasta(p) && ids.has(p.slice(2)) : p === pasta;
       });
@@ -498,10 +518,135 @@
       if (menuMover) menuMover.querySelector('button').classList.add('small');
       por($lote, h('strong', {}, `${marcados.size} selecionado(s)`),
         menuMover,
+        alvo().some(podeAssinarEm) ? h('button', { type: 'button', class: 'btn small primary assinar-lote', onclick: () => assinarLote(alvo().filter(podeAssinarEm)) }, `Assinar ${alvo().filter(podeAssinarEm).length === 1 ? 'o selecionado' : 'os selecionados'}…`) : null,
         h('button', { type: 'button', class: 'btn small', onclick: marca(true) }, 'Marcar como lido'),
         h('button', { type: 'button', class: 'btn small', onclick: marca(false) }, 'Marcar como não lido'),
         master && alvo().some(podeExcluir) ? h('button', { type: 'button', class: 'btn small danger excluir-lote', onclick: () => excluir(alvo()) }, 'Excluir…') : null,
         h('button', { type: 'button', class: 'btn small', onclick: () => { marcados.clear(); desenharLote(); desenharLista(); } }, 'Limpar seleção'));
+    }
+
+    /** Tamanho das folhas (em pt, como exibidas) de um PDF, para a posição padrão do selo de assinatura. */
+    async function folhasDoPdf(bytes) {
+      const doc = await window.PDFLib.PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false });
+      return doc.getPages().map((pg) => {
+        const t = pg.getSize();
+        const r = ((pg.getRotation().angle % 360) + 360) % 360;
+        return r === 90 || r === 270 ? { w: t.height, h: t.width } : { w: t.width, h: t.height };
+      });
+    }
+
+    /**
+     * Assinatura em lote (como no FlowDocs): a senha é pedida uma vez; cada documento pendente recebe o selo de
+     * assinatura na posição padrão (última folha). Opcionalmente devolve o processo a quem pediu.
+     */
+    async function assinarLote(lista) {
+      if (!lista.length) return;
+      if (!(await esperarDados(est, ['assuntos', 'ugs', 'setores']))) return;
+      RG.toast('Lendo os documentos a assinar…');
+      const itens = [];
+      for (const f of lista) {
+        try {
+          const [tramites, arquivos] = await Promise.all([F.lerTramites(f.id), F.lerArquivos(f.id)]);
+          const pend = A.pendentesDe(tramites, u.uid).map((p) => Object.assign({}, p, { a: arquivos.find((x) => x.id === p.arquivo) })).filter((p) => p.a && RG.fluxosPDF.tipoDe(p.a) === 'pdf');
+          itens.push({ f, tramites, arquivos, pend, erro: pend.length ? '' : 'nenhum documento em PDF à espera da sua assinatura' });
+        } catch (e) { itens.push({ f, pend: [], erro: e.message }); }
+      }
+      const total = itens.reduce((n, x) => n + x.pend.length, 0);
+      if (!total) { RG.toast('Nenhum documento à espera da sua assinatura nos processos selecionados.', 'erro'); return; }
+      const dir = F.montarDiretorio(est.setores, est.ugs);
+      const ugOrd = (f) => (est.ugs || []).find((g) => g.id === f.ugId && g.ordenadorUid === u.uid);
+      const cargoPadrao = (f) => { const g = ugOrd(f); return (g && g.ordenadorCargo) || ((dir.get(u.uid) || {}).cargo) || ''; };
+      const papelLivre = h('input', { name: 'papel', maxlength: 60, list: 'papeis-lote', placeholder: 'Ex.: Ordenador de despesa', value: u.perfil === 'ordenador' ? 'Ordenador de despesa' : '' });
+      const cargo = h('input', { name: 'cargo', maxlength: 120, value: cargoPadrao(lista[0]), placeholder: 'Seu cargo' });
+      const devolver = h('input', { type: 'checkbox', name: 'devolver', checked: true });
+      const $prog = h('p', { class: 'help lote-prog', role: 'status' });
+      const semPapel = itens.some((x) => x.pend.some((p) => !p.papel));
+      const relatorio = [];
+      const r = await UI.dialogo({
+        titulo: `Assinar ${total} documento(s)`, largo: true,
+        corpo: [
+          h('ul', { class: 'lista-simples lote-docs' }, itens.map((x) => h('li', {}, h('strong', {}, F.rotuloNumero(x.f) || x.f.titulo), ` – ${x.f.titulo}`,
+            x.pend.length ? h('ul', {}, x.pend.map((p) => h('li', {}, `✍ ${p.a.arquivo}${p.papel ? ` (como ${p.papel})` : ''} · pedido por ${p.pedido.porNome}`))) : h('div', { class: 'aviso-inline' }, `Não será assinado: ${x.erro}.`)))),
+          semPapel ? h('label', { class: 'field full' }, h('span', { class: 'lbl' }, 'Assina como (onde o pedido não diz o papel)'), papelLivre) : null,
+          h('datalist', { id: 'papeis-lote' }, A.PAPEIS.map((x) => h('option', { value: x }))),
+          h('label', { class: 'field full' }, h('span', { class: 'lbl' }, 'Cargo'), cargo),
+          h('label', { class: 'check' }, devolver, 'Depois de assinar, devolver cada processo a quem pediu a assinatura (quando ele estiver com você)'),
+          h('div', { class: 'notice info' }, 'O selo de assinatura (nome, papel, data e hora, código e QR code de conferência) vai para a última folha de cada documento, sem sobrepor as marcas que já estão lá. Cada assinatura é um trâmite selado por hash. Não é assinatura digital ICP-Brasil: para isso, use o gov.br no visualizador.'),
+          h('label', { class: 'field full' }, h('span', { class: 'lbl' }, 'Sua senha'), h('input', { type: 'password', name: 'senha', required: true, autocomplete: 'current-password' })),
+          $prog],
+        botoes: [{ rotulo: 'Cancelar', valor: null }, { rotulo: `Assinar ${total} documento(s)`, valor: 'ok', primario: true, enviar: true }],
+        validar: async (d) => {
+          if (semPapel && !String(d.papel || '').trim()) return 'Informe o papel em que você assina (por exemplo, Ordenador de despesa).';
+          try { await N.confirmarSenha(d.senha); } catch (e) { return e.message; }
+          let feitos = 0;
+          for (const x of itens) {
+            if (!x.pend.length) continue;
+            let f = x.f, tramites = x.tramites;
+            const nomes = [];
+            let falhou = '';
+            for (const p of x.pend) {
+              $prog.textContent = `Assinando ${feitos + 1} de ${total}: ${p.a.arquivo}…`;
+              try {
+                f = await F.lerFluxo(f.id);
+                tramites = await F.lerTramites(f.id);
+                const lido = await F.lerAnexo(f.id, p.a);
+                if (!lido.confere) throw new Error('o arquivo no servidor não confere com o hash registrado');
+                const folhas = await folhasDoPdf(new Uint8Array(await lido.blob.arrayBuffer()));
+                const pos = A.posicaoPadrao(folhas, A.marcasDoArquivo(tramites, p.a.id), A.TAM_ASSINATURA);
+                await F.assinarDocumento(f, { arquivo: p.a, papel: p.papel || String(d.papel || '').trim(), cargo: String(d.cargo || '').trim(), pos, senhaConfirmada: true, setores: est.setores });
+                feitos++;
+                nomes.push(p.a.arquivo);
+              } catch (e) { falhou = `${p.a.arquivo}: ${e.message}`; break; }
+            }
+            let devolvido = '';
+            if (!falhou && devolver.checked) {
+              try { devolvido = await devolverAQuemPediu(x.f.id, x.pend[0].pedido); } catch (e) { devolvido = `não devolvido (${e.message})`; }
+            }
+            relatorio.push({ f: x.f, nomes, falhou, devolvido });
+          }
+          $prog.textContent = '';
+          return null;
+        },
+      });
+      if (!r) return;
+      marcados.clear(); desenharLote(); desenharLista();
+      const ok = relatorio.reduce((n, x) => n + x.nomes.length, 0);
+      await UI.dialogo({
+        titulo: 'Assinatura em lote', largo: true,
+        corpo: [h('div', { class: 'notice ' + (relatorio.some((x) => x.falhou) ? 'warn' : 'info') }, `${ok} documento(s) assinado(s).`),
+          h('ul', { class: 'lista-simples' }, relatorio.map((x) => h('li', {}, h('strong', {}, F.rotuloNumero(x.f) || x.f.titulo), ': ',
+            x.nomes.length ? `assinado(s) ${x.nomes.join(', ')}` : '', x.falhou ? h('span', { class: 'aviso-inline' }, ` · não assinado: ${x.falhou}`) : '', x.devolvido ? ` · ${x.devolvido}` : '')))],
+        botoes: [{ rotulo: 'Fechar', valor: null, primario: true }],
+      });
+    }
+
+    /**
+     * Devolve o processo a quem pediu a assinatura: encaminha se a próxima etapa do roteiro é essa pessoa; senão
+     * responde, se quem pediu foi quem o enviou. Devolve o texto do que foi feito.
+     */
+    async function devolverAQuemPediu(id, pedido) {
+      const f = await F.lerFluxo(id);
+      const tramites = await F.lerTramites(id);
+      const av = F.avaliar(f, u, tramites);
+      const assunto = (est.assuntos || []).find((a) => a.id === f.assuntoId) || M.normalizarAssunto({ nome: f.assuntoNome, layout: f.layout });
+      const para = [{ tipo: 'usuario', id: pedido.por, nome: pedido.porNome }];
+      const texto = 'Documento(s) assinado(s). Devolvo para prosseguimento.';
+      if (av.encaminhamento === null) {
+        const sug = F.sugerirProximo(assunto, f, { setores: est.setores, ugs: est.ugs, tramites }, false);
+        if (sug && !sug.sem && sug.destinos.some((d) => d.tipo === 'usuario' && d.id === pedido.por)) {
+          await F.tramitar(f, 'encaminhamento', { para, copia: [], prazo: sug.prazo || null, etapa: sug.novaEtapa, texto, senhaConfirmada: true, setores: est.setores, anexos: [] });
+          return `encaminhado a ${pedido.porNome}`;
+        }
+      }
+      if (av.resposta === null && F.destinosDaResposta(f, tramites, u.uid, false).some((d) => d.tipo === 'usuario' && d.id === pedido.por)) {
+        await F.tramitar(f, 'resposta', { para, copia: [], prazo: null, etapa: Math.max(0, (f.etapa || 0) - 1), texto, senhaConfirmada: true, setores: est.setores, anexos: [] });
+        return `devolvido a ${pedido.porNome}`;
+      }
+      if (av.encaminhamento === null) {
+        await F.tramitar(f, 'encaminhamento', { para, copia: [], prazo: null, etapa: f.etapa || 0, texto, senhaConfirmada: true, setores: est.setores, anexos: [] });
+        return `encaminhado a ${pedido.porNome}`;
+      }
+      return 'não devolvido: o processo não está com você (quem pediu é avisado da assinatura)';
     }
 
     function desenharLista() {
@@ -524,6 +669,7 @@
           : pp && P.temTriagem(pp)
             ? `${P.descreverTriagem(pp, ctxPastas())}. Entram nesta pasta, sozinhos, os processos com esses critérios que chegam à Caixa de Entrada ${caixa === 'pessoal' ? 'da sua caixa pessoal' : 'da caixa deste setor'}.`
             : 'Use “Novo processo” para abrir um processo ou “Nova comunicação” para redigir uma CI ou um ofício.';
+        if (pasta === 'assinar' && caixa === 'pessoal') { por($lista, h('div', { class: 'empty-state' }, 'Nenhum documento à espera da sua assinatura.', h('div', { class: 'help' }, 'Quando alguém pedir a sua assinatura num documento, o processo aparece aqui.'))); return; }
         por($lista, h('div', { class: 'empty-state' }, pasta === 'entrada' && caixa !== 'todos' ? 'Sua caixa de entrada está vazia.' : 'Nenhum processo nesta pasta.',
           h('div', { class: 'help' + (pp && P.semCriterio(pp) ? ' aviso-inline' : '') }, dica)),
           !fora.length && avisos.length ? h('div', { class: 'notice warn aviso-roteiro' }, avisos.map((t) => h('p', {}, t))) : null,
@@ -536,6 +682,9 @@
           titulo: `Esvaziar “${nomePasta}”`,
           aviso: `Serão excluídos os ${l.length} processo(s) listados em “${nomePasta}”${filtro.busca || filtro.modo !== 'todos' || filtro.assunto ? ', com a busca e os filtros atuais' : ''}. A exclusão vale para todos: eles somem também das caixas de quem os enviou ou recebeu.`,
         }) }, `Esvaziar esta pasta (${l.length})…`)));
+      }
+      if (pasta === 'assinar' && caixa === 'pessoal') {
+        por($lista, h('div', { class: 'notice info' }, 'Abra o processo e use “Abrir e assinar” para ver o documento e escolher onde fica o selo de assinatura, ou selecione vários e use “Assinar os selecionados…”: o selo vai para a última folha de cada documento, sem sobrepor as assinaturas que já estão lá.'));
       }
       const todos = h('input', { type: 'checkbox', 'aria-label': 'Selecionar todos', checked: l.every((f) => marcados.has(f.id)) || null, onchange: (e) => { l.forEach((f) => (e.target.checked ? marcados.add(f.id) : marcados.delete(f.id))); desenharLote(); desenharLista(); } });
       por($lista, h('div', { class: 'scroll-x' }, h('table', { class: 'tab-painel lista-fluxos' },
@@ -671,49 +820,63 @@
     // --- Acompanhamento das retenções por competência (perfil master) ---
 
     function acompanhamento() {
+      const bal = acompLayout === 'balancete';
       const ugs = est.ugs.filter((g) => g.ativo !== false);
-      const reinf = (est.assuntos || []).filter((a) => a.layout === 'retencoes_reinf' && a.ativo !== false);
+      const modelos = (est.assuntos || []).filter((a) => a.layout === acompLayout && a.ativo !== false);
       const porUG = {};
-      (est.fluxos || []).filter((f) => f.layout === 'retencoes_reinf' && f.competencia === compAcomp).forEach((f) => { if (!porUG[f.ugId] || f.status !== 'arquivado') porUG[f.ugId] = f; });
-      const contagem = { nao_aberto: 0, rascunho: 0, tramitando: 0, pausado: 0, arquivado: 0, atraso: 0 };
-      const prazoPadrao = reinf[0] ? M.calcularPrazo(reinf[0].prazoAbertura, { competencia: compAcomp }) : null;
+      (est.fluxos || []).filter((f) => f.layout === acompLayout && f.competencia === compAcomp).forEach((f) => { if (!porUG[f.ugId] || f.status !== 'arquivado') porUG[f.ugId] = f; });
+      const contagem = { nao_aberto: 0, rascunho: 0, tramitando: 0, pausado: 0, arquivado: 0, atraso: 0, assinar: 0 };
+      const prazoPadrao = modelos[0] ? M.calcularPrazo(modelos[0].prazoAbertura, { competencia: compAcomp }) : null;
       ugs.forEach((g) => {
         const f = porUG[g.id];
         contagem[f ? F.situacao(f).id : 'nao_aberto']++;
+        if (f && (f.assinar || []).length) contagem.assinar++;
         if (f ? X.vencido(f) || (f.status === 'rascunho' && f.prazo && UI.diasAte(f.prazo) < 0) : (prazoPadrao && UI.diasAte(prazoPadrao) < 0)) contagem.atraso++;
       });
       const bloco = (n, rot, cls) => h('div', { class: 'bloco-n ' + (cls || ''), style: 'cursor:default' }, h('span', { class: 'bloco-num' }, n), h('span', { class: 'bloco-rot' }, rot));
       const selComp = h('input', { type: 'month', value: compAcomp, 'aria-label': 'Competência', onchange: (e) => { if (M.COMP_RE.test(e.target.value)) { compAcomp = e.target.value; desenharLista(); } } });
+      const selRotina = h('select', { 'aria-label': 'Rotina', onchange: (e) => { acompLayout = e.target.value; RG.storage.setPref('fluxos-acomp', acompLayout); desenharLista(); } },
+        h('option', { value: 'retencoes_reinf', selected: !bal || null }, 'Retenções – EFD-Reinf'), h('option', { value: 'balancete', selected: bal || null }, 'Balancete mensal'));
       const gerentes = (g) => (g.gerentesNomes || []).map((x) => x.nome).join(', ');
+      const dir = F.montarDiretorio(est.setores, est.ugs);
+      const nomeUid = (uid) => ((dir.get(uid) || {}).nome) || ((est.ugs || []).find((g) => g.ordenadorUid === uid) || {}).ordenadorNome || 'usuário';
+      const assinaturas = (f) => (!f ? '—' : (f.assinar || []).length ? h('span', { class: 'aviso-inline' }, `aguardando ${f.assinar.map(nomeUid).join(', ')}`) : f.status === 'arquivado' ? 'concluído' : f.status === 'rascunho' ? '—' : 'sem pendência');
+      const ordenador = (g) => (g.ordenadorUid ? g.ordenadorNome || nomeUid(g.ordenadorUid) : h('span', { class: 'n-erro' }, g.ordenadorNome ? `${g.ordenadorNome} (sem login)` : 'não definido'));
 
       const linhas = ugs.map((g) => {
         const f = porUG[g.id];
         return h('tr', {},
           h('td', {}, g.sigla ? `${g.sigla} – ${g.nome}` : g.nome),
-          h('td', {}, gerentes(g) || h('span', { class: 'n-erro' }, 'sem gerente')),
+          bal ? h('td', {}, ordenador(g)) : h('td', {}, gerentes(g) || h('span', { class: 'n-erro' }, 'sem gerente')),
           h('td', {}, g.contadorNome || h('span', { class: 'n-erro' }, 'não definido')),
           h('td', {}, f ? X.seloSituacao(f) : h('span', { class: 'selo' }, 'Não aberto')),
+          bal ? h('td', {}, assinaturas(f)) : null,
           h('td', {}, f && f.status === 'tramitando' ? (F.nomesCom(f, est.setores, est.ugs).join(', ') || '—') : '—'),
           h('td', {}, f ? X.textoPrazo(f) : (prazoPadrao ? h('span', { class: UI.diasAte(prazoPadrao) < 0 ? 'n-erro' : '' }, `${U.dateBR(prazoPadrao)} (envio)`) : '—')),
           h('td', {}, f && f.enviadoEm ? UI.dataHora(f.enviadoEm) : '—'),
           h('td', { class: 'act' }, f
             ? h('a', { class: 'btn small', href: '#/fluxos/' + f.id }, 'Abrir')
-            : reinf[0] ? h('button', { type: 'button', class: 'btn small', onclick: () => dialogoNovo(est, { assuntoId: reinf[0].id, ugId: g.id, competencia: compAcomp }) }, 'Abrir processo') : null));
+            : modelos[0] ? h('button', { type: 'button', class: 'btn small', onclick: () => dialogoNovo(est, { assuntoId: modelos[0].id, ugId: g.id, competencia: compAcomp }) }, 'Abrir processo') : null));
       });
 
-      const exportar = () => UI.baixarCSV(`retencoes-${compAcomp}.csv`,
-        ['UG', 'Competência', 'Gerente(s) de GAF', 'Contador', 'Situação', 'Com', 'Prazo', 'Enviado em'],
-        ugs.map((g) => { const f = porUG[g.id]; return [g.sigla || g.nome, M.rotuloCompetencia(compAcomp), gerentes(g), g.contadorNome || '', f ? F.situacao(f).rotulo : 'Não aberto', f && f.status === 'tramitando' ? F.nomesCom(f, est.setores, est.ugs).join(', ') : '', f && F.prazoVigente(f) ? U.dateBR(F.prazoVigente(f)) : '', f && f.enviadoEm ? UI.dataHora(f.enviadoEm) : '']; }));
+      const exportar = () => UI.baixarCSV(`${bal ? 'balancete' : 'retencoes'}-${compAcomp}.csv`,
+        ['UG', 'Competência', bal ? 'Ordenador de despesa' : 'Gerente(s) de GAF', 'Contador', 'Situação'].concat(bal ? ['Assinaturas pendentes'] : [], ['Com', 'Prazo', 'Enviado em']),
+        ugs.map((g) => {
+          const f = porUG[g.id];
+          return [g.sigla || g.nome, M.rotuloCompetencia(compAcomp), bal ? g.ordenadorNome || '' : gerentes(g), g.contadorNome || '', f ? F.situacao(f).rotulo : 'Não aberto']
+            .concat(bal ? [f && (f.assinar || []).length ? f.assinar.map(nomeUid).join(', ') : ''] : [],
+              [f && f.status === 'tramitando' ? F.nomesCom(f, est.setores, est.ugs).join(', ') : '', f && F.prazoVigente(f) ? U.dateBR(F.prazoVigente(f)) : '', f && f.enviadoEm ? UI.dataHora(f.enviadoEm) : '']);
+        }));
 
       return h('div', {},
-        !reinf.length ? h('div', { class: 'notice warn' }, 'Nenhum assunto de retenções da EFD-Reinf ativo. Instale o modelo em “Assuntos”.') : null,
-        h('div', { class: 'filtros' }, h('label', { class: 'inline' }, 'Competência', selComp), h('button', { type: 'button', class: 'btn small', onclick: exportar }, 'Baixar CSV')),
+        !modelos.length ? h('div', { class: 'notice warn' }, bal ? 'Nenhum assunto de balancete mensal ativo. Instale o modelo em “Assuntos”.' : 'Nenhum assunto de retenções da EFD-Reinf ativo. Instale o modelo em “Assuntos”.') : null,
+        h('div', { class: 'filtros' }, h('label', { class: 'inline' }, 'Rotina', selRotina), h('label', { class: 'inline' }, 'Competência', selComp), h('button', { type: 'button', class: 'btn small', onclick: exportar }, 'Baixar CSV')),
         h('div', { class: 'blocos' },
-          bloco(contagem.nao_aberto, 'Não abertos', 'st-nao_iniciado'), bloco(contagem.rascunho, 'Rascunhos (GAF)', 'st-em_preenchimento'),
-          bloco(contagem.tramitando, 'Em tramitação', 'st-enviado'), bloco(contagem.pausado, 'Pausados', 'st-devolvido'),
+          bloco(contagem.nao_aberto, 'Não abertos', 'st-nao_iniciado'), bloco(contagem.rascunho, bal ? 'Rascunhos' : 'Rascunhos (GAF)', 'st-em_preenchimento'),
+          bloco(contagem.tramitando, 'Em tramitação', 'st-enviado'), bal ? bloco(contagem.assinar, 'Aguardando assinatura', 'st-devolvido') : bloco(contagem.pausado, 'Pausados', 'st-devolvido'),
           bloco(contagem.arquivado, 'Concluídos', 'st-aprovado'), bloco(contagem.atraso, 'Com prazo vencido', 'atraso')),
         ugs.length ? h('div', { class: 'scroll-x' }, h('table', { class: 'tab-painel' },
-          h('thead', {}, h('tr', {}, ['UG', 'Gerente(s) de GAF', 'Contador responsável', 'Situação', 'Com', 'Prazo', 'Enviado em', ''].map((t) => h('th', {}, t)))),
+          h('thead', {}, h('tr', {}, ['UG', bal ? 'Ordenador de despesa' : 'Gerente(s) de GAF', 'Contador responsável', 'Situação'].concat(bal ? ['Assinaturas'] : [], ['Com', 'Prazo', 'Enviado em', '']).map((t) => h('th', {}, t)))),
           h('tbody', {}, linhas))) : h('div', { class: 'empty-state' }, 'Nenhuma UG cadastrada.'));
     }
 

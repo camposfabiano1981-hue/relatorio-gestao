@@ -16,6 +16,7 @@
   const N = RG.nuvem;
   const Sel = RG.selo;
   const M = RG.fluxosModelos;
+  const A = RG.assinaturas;
   const I = () => N.interno();
 
   const TIPOS = {
@@ -32,6 +33,9 @@
     interessado: 'Interessado adicionado',
     prazo: 'Prazo alterado',
     recebimento: 'Recebido',
+    assinatura: 'Documento assinado',
+    carimbo: 'Carimbo',
+    pedido: 'Assinatura pedida',
   };
 
   const ACOES = {
@@ -39,12 +43,14 @@
     pausa: 'Pausar', retomada: 'Retomar', arquivamento: 'Arquivar e finalizar', desarquivamento: 'Desarquivar',
     cancelamento: 'Cancelar trâmite', interessado: 'Adicionar interessado', prazo: 'Alterar prazo',
     editar: 'Editar o conteúdo', descartar: 'Descartar rascunho', excluir: 'Excluir o processo (contador)', anexar: 'Anexar arquivo',
+    assinatura: 'Assinar documento', carimbo: 'Carimbar documento', pedido: 'Pedir assinatura',
   };
 
   const LOGS = {
     envio: 'fluxo_envio', encaminhamento: 'fluxo_encaminhamento', resposta: 'fluxo_resposta', informacao: 'fluxo_informacao',
     pausa: 'fluxo_pausa', retomada: 'fluxo_retomada', arquivamento: 'fluxo_arquivamento', desarquivamento: 'fluxo_desarquivamento',
     cancelamento: 'fluxo_cancelamento', interessado: 'fluxo_interessado', prazo: 'fluxo_prazo', recebimento: 'fluxo_recebimento',
+    assinatura: 'fluxo_assinatura', carimbo: 'fluxo_carimbo', pedido: 'fluxo_pedido',
   };
 
   const uniq = (l) => [...new Set(l)];
@@ -104,6 +110,7 @@
     (ugs || []).forEach((g) => {
       if (g.contadorUid) pessoa(g.contadorUid, g.contadorNome);
       (g.gerentesNomes || []).forEach((x) => pessoa(x.uid, x.nome));
+      if (g.ordenadorUid) { const p = pessoa(g.ordenadorUid, g.ordenadorNome); if (!p.cargo) p.cargo = g.ordenadorCargo || 'Ordenador de despesa'; }
     });
     return dir;
   }
@@ -122,6 +129,11 @@
       tipo: 'setor', id: s.id, nome: s.nome, detalhe: `${(s.membrosUids || []).length} pessoa(s)`,
     }));
     dir.forEach((p) => lista.push({ tipo: 'usuario', id: p.uid, nome: p.nome, detalhe: [p.cargo, p.setores.join(', ')].filter(Boolean).join(' · ') }));
+    // os ordenadores de despesa de todas as UGs (assinam documentos de qualquer processo)
+    (ugs || []).filter((g) => g.ativo !== false && g.ordenadorUid && !dir.has(g.ordenadorUid)).forEach((g) => {
+      if (lista.some((x) => x.tipo === 'usuario' && x.id === g.ordenadorUid)) return;
+      lista.push({ tipo: 'usuario', id: g.ordenadorUid, nome: g.ordenadorNome || 'Ordenador', detalhe: `Ordenador de despesa – ${g.sigla || g.nome}` });
+    });
     return lista;
   }
 
@@ -178,7 +190,9 @@
     r.editar = !(rasc || tram) ? 'O processo está arquivado.' : !criador ? 'Só quem abriu o processo edita o conteúdo.'
       : f.pausado ? 'O processo está pausado.' : (rasc || com) ? null : 'Você só edita o conteúdo enquanto o processo está com você.';
     r.envio = !rasc ? 'O processo já foi enviado.' : !criador ? 'Só quem abriu o rascunho pode enviá-lo.' : null;
-    r.descartar = !rasc ? 'Só rascunhos podem ser descartados.' : f.seq !== 0 ? 'O rascunho já foi enviado uma vez e não pode mais ser apagado.' : !criador ? 'Só quem abriu o rascunho pode descartá-lo.' : null;
+    r.descartar = !rasc ? 'Só rascunhos podem ser descartados.'
+      : f.seq !== 0 ? (f.enviadoEm ? 'O rascunho já foi enviado uma vez e não pode mais ser apagado.' : 'O rascunho já tem documento assinado ou carimbado (registro selado): só o contador pode excluí-lo.')
+        : !criador ? 'Só quem abriu o rascunho pode descartá-lo.' : null;
     r.encaminhamento = base(com ? null : semPosse);
     const remetente = ultimoEncaminhamento(tramites || []);
     r.resposta = base(!com ? semPosse : !remetente || remetente.uid === uid ? 'Não há remetente a quem responder: quem abriu o processo ou o recebeu de si mesmo não tem a quem responder.' : null);
@@ -194,6 +208,10 @@
     r.interessado = base(com ? null : semPosse);
     r.prazo = rasc ? 'O processo ainda é um rascunho.' : arq ? 'O processo está arquivado.' : (com || master) ? null : semPosse;
     r.anexar = rasc ? (criador ? null : 'Só quem abriu o rascunho anexa arquivos.') : tram ? (f.pausado ? 'O processo está pausado.' : acesso ? null : 'Você não tem acesso ao processo.') : 'O processo está arquivado.';
+    // assinar e carimbar um documento: no rascunho, quem o abriu; em tramitação, quem tem acesso (não muda quem está com ele)
+    r.assinatura = rasc ? (criador ? null : 'Só quem abriu o rascunho assina documentos nele.') : arq ? 'O processo está arquivado.' : f.pausado ? 'O processo está pausado.' : acesso ? null : 'Você não tem acesso ao processo.';
+    r.carimbo = r.assinatura ? r.assinatura.replace('assina documentos', 'carimba documentos') : null;
+    r.pedido = base(com ? null : semPosse);
     return r;
   }
 
@@ -282,6 +300,7 @@
       }
       case 'ug_contador': return ug && ug.contadorUid ? [{ tipo: 'usuario', id: ug.contadorUid, nome: ug.contadorNome || nome(ug.contadorUid) }] : [];
       case 'ug_gerentes': return ug ? (ug.gerentesNomes || []).map((x) => ({ tipo: 'usuario', id: x.uid, nome: x.nome })) : [];
+      case 'ug_ordenador': return ug && ug.ordenadorUid ? [{ tipo: 'usuario', id: ug.ordenadorUid, nome: ug.ordenadorNome || nome(ug.ordenadorUid) }] : [];
       case 'solicitante': return f.criadoPor ? [{ tipo: 'usuario', id: f.criadoPor, nome: f.criadoPorNome || nome(f.criadoPor) }] : [];
       case 'anterior': {
         const t = ultimoEncaminhamento(ctx.tramites || []);
@@ -306,6 +325,7 @@
       destinos: resolverDestino(passo.destino, f, ctx),
       prazo: M.calcularPrazo(passo.prazo, { competencia: f.competencia }),
       arquivar: !!passo.arquivar, descricao: passo.descricao || '',
+      assinar: !!passo.assinar, papel: passo.papel || '',
     };
   }
 
@@ -395,7 +415,7 @@
   const resumoAnexo = (a) => ({ id: a.id, nome: a.arquivo, tamanho: a.tamanho, sha256: a.sha256 });
 
   /** Campos do controle que mudam quando o processo passa a estar com outras pessoas. */
-  function efeitoDestino(uid, para, copia, setores, prazo) {
+  function efeitoDestino(uid, para, copia, setores, prazo, extras) {
     const { FV } = I();
     if (!(para || []).length) throw new Error('Escolha pelo menos um destinatário.');
     const p = expandir(para, setores), c = expandir(copia, setores);
@@ -406,7 +426,7 @@
     if (copiaPara.length > 60) throw new Error('Há pessoas demais em cópia (máximo de 60).');
     return {
       emCaixaDe, comUids: p.comUids, comSetores: p.comSetores, copiaPara,
-      acesso: FV().arrayUnion(...emCaixaDe, ...copiaPara, uid),
+      acesso: FV().arrayUnion(...emCaixaDe, ...copiaPara, uid, ...(extras || [])),
       naoLidoPor: emCaixaDe.concat(copiaPara).filter((x) => x !== uid),
       prazo: prazo || null,
     };
@@ -424,35 +444,51 @@
    * Efeito de cada ação no controle do processo (as regras conferem o mesmo). c = { f, u, o, setores, alvo, ST, FV }.
    * Devolve { campos, para, copia, extra (objeto), dadosJSON, resumo (texto do log) }.
    */
+  /** Pedidos de assinatura (até 10 documentos e 8 assinantes em cada), no formato gravado no trâmite. */
+  function normalizarPedidos(pedidos) {
+    return (pedidos || []).filter((p) => p && p.arquivo && (p.assinantes || []).length).slice(0, 10).map((p) => ({
+      arquivo: String(p.arquivo), nome: String(p.nome || '').slice(0, 80), ordem: p.ordem === 'seq' ? 'seq' : 'livre',
+      assinantes: uniqPor(p.assinantes, (x) => x.uid).slice(0, 8).map((x) => ({ uid: x.uid, nome: String(x.nome || '').slice(0, 80), papel: String(x.papel || '').slice(0, 60) })),
+    }));
+  }
+  const uniqPor = (l, k) => { const v = new Set(); return (l || []).filter((x) => { const c = k(x); if (!c || v.has(c)) return false; v.add(c); return true; }); };
+  const assinantesDe = (ped) => uniq([].concat(...ped.map((p) => p.assinantes.map((x) => x.uid))));
+
+  /**
+   * Envio, encaminhamento e resposta: quem recebe, e os pedidos de assinatura que seguem junto (os assinantes ganham
+   * acesso ao processo; "assinar" passa a listar quem pode assinar agora).
+   */
+  function efeitoEncaminhar(c, tipo, campos, extra) {
+    const ped = normalizarPedidos(c.o.pedidos);
+    const sign = assinantesDe(ped);
+    const dest = efeitoDestino(c.u.uid, c.o.para, c.o.copia, c.setores, c.o.prazo, sign);
+    const r = { campos: Object.assign(campos, dest), para: c.o.para, copia: c.o.copia, extra };
+    if (ped.length) {
+      r.extra = Object.assign({}, extra, { pedidos: ped });
+      const ac = uniq((tipo === 'envio' ? [c.u.uid] : c.f.acesso || []).concat(expandir(c.o.para, c.setores).uids, expandir(c.o.copia, c.setores).uids, [c.u.uid], sign));
+      r.campos.assinar = A.listaAssinar((c.tramites || []).concat([{ seq: c.f.seq + 1, tipo, uid: c.u.uid, extraJSON: JSON.stringify({ pedidos: ped }) }]), ac);
+    }
+    return r;
+  }
+
   const EFEITOS = {
     envio: (c) => {
       const nova = c.o.etapa || 1;
-      return {
-        campos: Object.assign({ status: 'tramitando', enviadoEm: c.ST(), etapa: nova }, efeitoDestino(c.u.uid, c.o.para, c.o.copia, c.setores, c.o.prazo)),
-        para: c.o.para, copia: c.o.copia, dadosJSON: c.f.dadosJSON,
-        extra: { de: c.f.etapa || 0, para: nova, prazoAnterior: c.f.prazo || null },
-        resumo: `Enviou o processo ${c.titulo}`,
-      };
+      return Object.assign(efeitoEncaminhar(c, 'envio', { status: 'tramitando', enviadoEm: c.ST(), etapa: nova }, { de: c.f.etapa || 0, para: nova, prazoAnterior: c.f.prazo || null }), {
+        dadosJSON: c.f.dadosJSON, resumo: `Enviou o processo ${c.titulo}`,
+      });
     },
     encaminhamento: (c) => {
       const nova = c.o.etapa != null ? c.o.etapa : (c.f.etapa || 0) + 1;
-      return {
-        campos: Object.assign({ etapa: nova, mov: mov(c, 'chegada') }, efeitoDestino(c.u.uid, c.o.para, c.o.copia, c.setores, c.o.prazo)),
-        para: c.o.para, copia: c.o.copia,
-        dadosJSON: c.o.dadosJSON != null ? c.o.dadosJSON : null,
-        extra: Object.assign({}, c.o.extra || {}, { de: c.f.etapa || 0, para: nova, prazoAnterior: c.f.prazo || null }),
-        resumo: `Encaminhou o processo ${c.titulo}`,
-      };
+      return Object.assign(efeitoEncaminhar(c, 'encaminhamento', { etapa: nova, mov: mov(c, 'chegada') }, Object.assign({}, c.o.extra || {}, { de: c.f.etapa || 0, para: nova, prazoAnterior: c.f.prazo || null })), {
+        dadosJSON: c.o.dadosJSON != null ? c.o.dadosJSON : null, resumo: `Encaminhou o processo ${c.titulo}`,
+      });
     },
     resposta: (c) => {
       const nova = c.o.etapa != null ? c.o.etapa : Math.max(0, (c.f.etapa || 0) - 1);
-      return {
-        campos: Object.assign({ etapa: nova, mov: mov(c, 'chegada') }, efeitoDestino(c.u.uid, c.o.para, c.o.copia, c.setores, c.o.prazo)),
-        para: c.o.para, copia: c.o.copia,
-        dadosJSON: c.o.dadosJSON != null ? c.o.dadosJSON : null,
-        extra: Object.assign({}, c.o.extra || {}, { de: c.f.etapa || 0, para: nova, prazoAnterior: c.f.prazo || null }),
-        resumo: `Respondeu o processo ${c.titulo}`,
-      };
+      return Object.assign(efeitoEncaminhar(c, 'resposta', { etapa: nova, mov: mov(c, 'chegada') }, Object.assign({}, c.o.extra || {}, { de: c.f.etapa || 0, para: nova, prazoAnterior: c.f.prazo || null })), {
+        dadosJSON: c.o.dadosJSON != null ? c.o.dadosJSON : null, resumo: `Respondeu o processo ${c.titulo}`,
+      });
     },
     informacao: (c) => ({
       // avisa quem está com o processo e quem o abriu
@@ -482,6 +518,8 @@
         emCaixaDe: [c.u.uid], comUids: [c.u.uid], comSetores: [], copiaPara: [], naoLidoPor: [],
       };
       if (c.alvo.tipo === 'envio') campos.acesso = [c.u.uid]; // quem recebeu um primeiro envio cancelado perde o acesso
+      // os pedidos de assinatura do trâmite cancelado deixam de valer
+      if (c.tramites) campos.assinar = A.listaAssinar(c.tramites.concat([{ seq: c.f.seq + 1, tipo: 'cancelamento', uid: c.u.uid, extraJSON: `[${c.f.seq}]` }]), campos.acesso || c.f.acesso);
       return { campos, para: [], copia: [], extraJSON: `[${c.f.seq}]`, resumo: `Cancelou o último trâmite do processo ${c.titulo}` };
     },
     interessado: (c) => {
@@ -501,6 +539,58 @@
       para: [], copia: [], extra: { de: c.f.prazo || null, para: c.o.prazo || null },
       resumo: `Alterou o prazo do processo ${c.titulo}`,
     }),
+    // Assinatura com a senha num documento do processo: não muda quem está com ele. Quem pediu a assinatura é avisado
+    // (não lido) quando o pedido fica completo.
+    assinatura: (c) => {
+      const x = c.o.assina, a = x.arquivo;
+      const codigo = A.novoCodigo();
+      const extra = { assina: { arquivo: a.id, nome: String(a.arquivo || '').slice(0, 120), sha256: a.sha256, papel: String(x.papel || '').trim().slice(0, 60), pos: x.pos, codigo } };
+      const depois = (c.tramites || []).concat([{ seq: c.f.seq + 1, tipo: 'assinatura', uid: c.u.uid, nome: c.u.nome, extraJSON: JSON.stringify(extra) }]);
+      const antes = A.pedidos(c.tramites || []), agora = A.pedidos(depois);
+      const avisar = agora.filter((p, i) => p.concluido && antes[i] && !antes[i].concluido).map((p) => p.por);
+      return {
+        campos: { assinar: A.listaAssinar(depois, c.f.acesso), naoLidoPor: semEu(uniq((c.f.naoLidoPor || []).concat(avisar)).filter((u) => (c.f.acesso || []).includes(u)), c.u.uid) },
+        para: [], copia: [], extra,
+        conferencia: { codigo, tipo: 'assinatura', sha256: a.sha256, documento: extra.assina.nome, papel: extra.assina.papel },
+        resumo: `Assinou o documento ${extra.assina.nome} do processo ${c.titulo}`,
+      };
+    },
+    // Carimbo (modelo já resolvido) ou retirada de um carimbo (extra.remove = trâmite do carimbo)
+    carimbo: (c) => {
+      const x = c.o.carimbo;
+      if (x.remove != null) {
+        return { campos: { naoLidoPor: semEu(c.f.naoLidoPor, c.u.uid) }, para: [], copia: [], extra: { remove: x.remove }, resumo: `Retirou o carimbo do trâmite ${x.remove} do processo ${c.titulo}` };
+      }
+      const a = x.arquivo;
+      const codigo = A.novoCodigo();
+      const extra = { carimbo: {
+        arquivo: a.id, nome: String(a.arquivo || '').slice(0, 120), sha256: a.sha256, modelo: String(x.modelo || '').slice(0, 60),
+        titulo: String(x.titulo || '').slice(0, 60), linhas: (x.linhas || []).map((l) => String(l).slice(0, 120)).slice(0, 8),
+        cor: /^#[0-9a-fA-F]{6}$/.test(x.cor || '') ? x.cor : '#1F3864', borda: x.borda !== false, qr: !!x.qr, pos: x.pos, codigo,
+      } };
+      return {
+        campos: { naoLidoPor: semEu(c.f.naoLidoPor, c.u.uid) }, para: [], copia: [], extra,
+        conferencia: { codigo, tipo: 'carimbo', sha256: a.sha256, documento: extra.carimbo.nome, papel: extra.carimbo.titulo },
+        resumo: `Carimbou (${extra.carimbo.titulo}) o documento ${extra.carimbo.nome} do processo ${c.titulo}`,
+      };
+    },
+    // Pedido de assinatura avulso, por quem está com o processo: os assinantes ganham acesso e o aviso de não lido.
+    pedido: (c) => {
+      const ped = normalizarPedidos(c.o.pedidos);
+      if (!ped.length) throw new Error('Escolha o documento e quem deve assiná-lo.');
+      const sign = assinantesDe(ped);
+      const ac = uniq((c.f.acesso || []).concat(sign));
+      if (ac.length > 300) throw new Error('Há pessoas demais com acesso ao processo.');
+      const nomes = new Map([].concat(...ped.map((p) => p.assinantes.map((s) => [s.uid, s.nome]))));
+      return {
+        campos: {
+          acesso: c.FV().arrayUnion(...sign), naoLidoPor: semEu(uniq((c.f.naoLidoPor || []).concat(sign)), c.u.uid),
+          assinar: A.listaAssinar((c.tramites || []).concat([{ seq: c.f.seq + 1, tipo: 'pedido', uid: c.u.uid, extraJSON: JSON.stringify({ pedidos: ped }) }]), ac),
+        },
+        para: sign.slice(0, 30).map((u) => ({ tipo: 'usuario', id: u, nome: nomes.get(u) || '' })), copia: [], extra: { pedidos: ped },
+        resumo: `Pediu assinatura em documento(s) do processo ${c.titulo}`,
+      };
+    },
     // não muda quem está com o processo: só registra, na sequência dos trâmites, que o destinatário o recebeu
     recebimento: (c) => ({
       campos: {}, para: [], copia: [],
@@ -561,7 +651,16 @@
       if (!meuSetor) throw new Error('Escolha o setor em nome do qual a comunicação é enviada: o número segue a sequência do setor.');
     }
 
-    const c = { f, u: usuario, o, setores, alvo, ST, FV, titulo: f.titulo };
+    // assinaturas pedidas: a situação de cada pedido vem dos trâmites selados (lidos do servidor)
+    const precisaTramites = ['assinatura', 'pedido'].includes(tipo) || (TIPOS_ENCAM.includes(tipo) && (o.pedidos || []).length)
+      || (tipo === 'cancelamento' && ((f.assinar || []).length || /"pedidos"/.test(alvo.extraJSON || '')));
+    let tramites = null;
+    if (precisaTramites) {
+      try { tramites = (await ref.collection('tramites').orderBy('seq').get({ source: 'server' })).docs.map(docDados); } catch (e) { throw erro(e); }
+    }
+    if (tipo === 'assinatura' && A.assinou(tramites, o.assina.arquivo.id, usuario.uid)) throw new Error('Você já assinou este documento.');
+
+    const c = { f, u: usuario, o, setores, alvo, ST, FV, titulo: f.titulo, tramites };
     const ef = EFEITOS[tipo](c);
     const seq = f.seq + 1;
     const anexos = (o.anexos || []).map(resumoAnexo);
@@ -570,7 +669,7 @@
     async function escrever(w, doc) {
       const extraObj = doc ? Object.assign({}, ef.extra || {}, { documento: { tipo: doc.tipo, numero: doc.numero, texto: doc.texto, ano: doc.ano, setor: doc.setor, sigla: doc.sigla } }) : ef.extra;
       const extraJSON = ef.extraJSON || (extraObj ? JSON.stringify(extraObj) : '');
-      if (extraJSON.length > 2000) throw new Error('Os dados do trâmite ficaram longos demais (despacho com campos muito extensos). Encurte o assunto, o interessado ou a assinatura.');
+      if (extraJSON.length > 4000) throw new Error('Os dados do trâmite ficaram longos demais (despacho com campos muito extensos ou pedidos de assinatura demais). Encurte o texto ou divida os pedidos.');
       const t = await montarTramite({
         fluxoId: f.id, seq, tipo, texto: String(o.texto || '').trim(), anexos, extraJSON, cargo,
         deSetor: meuSetor ? meuSetor.id : '', para: ef.para || [], copia: ef.copia || [],
@@ -581,15 +680,25 @@
         // quem age já leu o processo (no recebimento, só o próprio sai da lista, sem mexer na dos outros)
         naoLidoPor: recebe ? FV().arrayRemove(usuario.uid) : semEu(f.naoLidoPor, usuario.uid),
       }, ef.campos);
-      // receber não é agir: o processo não passa para “Itens enviados” de quem só o recebeu
-      if (!recebe) campos.participou = FV().arrayUnion(usuario.uid);
-      if (meuSetor && !recebe) campos.participouSetores = FV().arrayUnion(meuSetor.id);
+      // receber, assinar e carimbar não é tramitar: o processo não passa para “Itens enviados” de quem só fez isso
+      const marca = recebe || tipo === 'assinatura' || tipo === 'carimbo';
+      if (!marca) campos.participou = FV().arrayUnion(usuario.uid);
+      if (meuSetor && !marca) campos.participouSetores = FV().arrayUnion(meuSetor.id);
       if (doc) Object.assign(campos, { docNumero: doc.numero, docTexto: doc.texto, docAno: doc.ano, docTipo: doc.tipo, docSetor: doc.setor, docSigla: doc.sigla, docChave: doc.chave });
       w.update(ref, campos);
       w.set(ref.collection('tramites').doc('t-' + seq), paraGravar(t));
       (o.anexos || []).forEach((a) => w.update(ref.collection('arquivos').doc(a.id), { tramite: seq }));
       const resumo = doc ? `${ef.resumo} (${M.TIPOS_COM[doc.tipo].rotulo} nº ${doc.texto})` : ef.resumo;
       w.set(novoLog(), logDoc(LOGS[tipo], resumo, { fluxoId: f.id, ugId: f.ugId || '' }));
+      // conferência pública da assinatura ou do carimbo (QR code e código no documento), no mesmo lote do trâmite
+      if (ef.conferencia) {
+        const k = ef.conferencia;
+        w.set(db.doc('conferencias/' + k.codigo), {
+          codigo: k.codigo, tipo: k.tipo, uid: usuario.uid, nome: usuario.nome, fluxoId: f.id, seq, selo: t.hash, sha256: k.sha256,
+          documento: String(k.documento || '').slice(0, 200), processo: identificacao(f).slice(0, 120), cargo: String(cargo || '').slice(0, 120),
+          papel: String(k.papel || '').slice(0, 80), entidade: String(f.ugNome || '').slice(0, 200), em: ST(),
+        });
+      }
       return t;
     }
 
@@ -649,7 +758,7 @@
       }
       throw erro(e);
     }
-    return { seq, hash: t.hash, docNumero: numeroDado };
+    return { seq, hash: t.hash, docNumero: numeroDado, codigo: ef.conferencia ? ef.conferencia.codigo : null };
   }
 
   /** O trâmite seq já está no servidor, deste autor e deste tipo? Devolve o mesmo resultado de tramitar() ou null. */
@@ -672,6 +781,99 @@
       deSetor: r.destino.tipo === 'setor' ? r.destino.id : '', cargo: p ? p.cargo : '',
       texto: r.destino.tipo === 'setor' ? `Recebeu ${oQue} em nome do setor ${r.destino.nome}.` : `Recebeu ${oQue}.`,
     });
+  }
+
+  // ---------- Assinatura, carimbo e pedido de assinatura (js/fluxos-assinaturas.js) ----------
+
+  /**
+   * Assina um documento PDF do processo com a senha. O anexo ainda não selado é selado neste mesmo trâmite.
+   * o = { arquivo (anexo), papel, cargo, pos, senha | senhaConfirmada, setores }
+   */
+  function assinarDocumento(fluxo, o) {
+    const a = o.arquivo;
+    return tramitar(fluxo, 'assinatura', {
+      senha: o.senha, senhaConfirmada: o.senhaConfirmada, setores: o.setores || [], cargo: o.cargo,
+      assina: { arquivo: a, papel: o.papel, pos: o.pos }, anexos: a.tramite == null ? [a] : [],
+      texto: `Assinou o documento “${a.arquivo}”${o.papel ? ` como ${String(o.papel).trim()}` : ''}.`,
+    });
+  }
+
+  /** Aplica um carimbo (modelo já resolvido). o = { arquivo, modelo, titulo, linhas, cor, borda, qr, pos, cargo, senha | senhaConfirmada } */
+  function carimbarDocumento(fluxo, o) {
+    const a = o.arquivo;
+    return tramitar(fluxo, 'carimbo', {
+      senha: o.senha, senhaConfirmada: o.senhaConfirmada, setores: o.setores || [], cargo: o.cargo,
+      carimbo: { arquivo: a, modelo: o.modelo, titulo: o.titulo, linhas: o.linhas, cor: o.cor, borda: o.borda, qr: o.qr, pos: o.pos },
+      anexos: a.tramite == null ? [a] : [],
+      texto: `Carimbou o documento “${a.arquivo}”: ${o.titulo}.`,
+    });
+  }
+
+  /** Retira um carimbo (só quem o pôs; fica registrado). o = { seq, titulo, motivo, senha } */
+  function retirarCarimbo(fluxo, o) {
+    return tramitar(fluxo, 'carimbo', {
+      senha: o.senha, senhaConfirmada: o.senhaConfirmada, carimbo: { remove: o.seq },
+      texto: `Retirou o carimbo ${o.titulo || ''} do trâmite ${o.seq}${String(o.motivo || '').trim() ? ': ' + String(o.motivo).trim() : '.'}`,
+    });
+  }
+
+  /** Pedido de assinatura avulso (quem está com o processo). o = { pedidos, texto, senha, anexos } */
+  function pedirAssinatura(fluxo, o) {
+    return tramitar(fluxo, 'pedido', { senha: o.senha, senhaConfirmada: o.senhaConfirmada, pedidos: o.pedidos, anexos: o.anexos || [], texto: o.texto || 'Pedido de assinatura.' });
+  }
+
+  /** Assinaturas que o usuário pode fazer agora no processo (pedidas a ele e na vez dele). */
+  function assinaturasPendentes(f, tramites, uid) {
+    if (!f || f.status !== 'tramitando' || f.pausado || f.excluindo) return [];
+    return A.pendentesDe(tramites, uid);
+  }
+
+  /** Modelos de carimbo (todo usuário ativo lê; o contador grava). */
+  const assinarModelosCarimbo = (cb, falha) => assinarColecao('modelosCarimbo', (l) => cb(l.sort((x, y) => String(x.nome).localeCompare(String(y.nome), 'pt-BR'))), falha);
+
+  async function salvarModeloCarimbo(m) {
+    const { db, usuario, ST, erro, novoLog, logDoc } = I();
+    const nome = String(m.nome || '').trim();
+    if (!nome) throw new Error('Informe o nome do modelo.');
+    const titulo = String(m.titulo || '').trim();
+    if (!titulo) throw new Error('Informe o título do carimbo (por exemplo, RECEBIDO).');
+    const ref = m.id ? db.doc('modelosCarimbo/' + m.id) : db.collection('modelosCarimbo').doc();
+    const num = (v, min, max, pad) => Math.max(min, Math.min(max, Math.round(Number(v) || pad)));
+    const dados = {
+      nome: nome.slice(0, 80), ativo: m.ativo !== false, titulo: titulo.slice(0, 60),
+      linhas: (m.linhas || []).map((l) => String(l).trim().slice(0, 120)).filter(Boolean).slice(0, 8),
+      cor: /^#[0-9a-fA-F]{6}$/.test(m.cor || '') ? m.cor : '#1F3864', borda: m.borda !== false, qr: !!m.qr,
+      largura: num(m.largura, 60, 400, 160), altura: num(m.altura, 30, 200, 56),
+      atualizadoPor: usuario.uid, atualizadoEm: ST(),
+    };
+    const b = db.batch();
+    b.set(ref, dados);
+    b.set(novoLog(), logDoc('carimbo_salvo', `${m.id ? 'Alterou' : 'Cadastrou'} o modelo de carimbo ${dados.nome}`, { modeloId: ref.id }));
+    try { await b.commit(); } catch (e) { throw erro(e); }
+    return ref.id;
+  }
+
+  /** Instala os modelos padrão (RECEBIDO, CONFERIDO, CONFERE COM O ORIGINAL, VISTO) que ainda não existem. */
+  async function instalarModelosCarimbo() {
+    const { db, erro } = I();
+    let n = 0;
+    for (const m of A.MODELOS_PADRAO) {
+      try { if ((await db.doc('modelosCarimbo/' + m.id).get({ source: 'server' })).exists) continue; } catch (e) { throw erro(e); }
+      await salvarModeloCarimbo(Object.assign({}, m, { ativo: true }));
+      n++;
+    }
+    return n;
+  }
+
+  /** Conferência pública (sem login): os dados da assinatura ou do carimbo pelo código, ou null. */
+  async function lerConferencia(codigo) {
+    const { db, erro } = I();
+    const cod = A.limparCodigo(codigo);
+    if (!A.codigoValido(cod)) return null;
+    try {
+      const s = await db.doc('conferencias/' + cod).get({ source: 'server' });
+      return s.exists ? N.interno().normalizar(Object.assign({ id: s.id }, s.data())) : null;
+    } catch (e) { throw erro(e); }
   }
 
   /**
@@ -740,7 +942,7 @@
     const layout = M.LAYOUTS[assunto.layout];
     if (!layout) throw new Error('Layout de assunto desconhecido.');
     if (!Sel.disponivel()) throw new Error('Este navegador não oferece a função de hash. Use uma conexão segura (https).');
-    const reinf = assunto.layout === 'retencoes_reinf';
+    const reinf = M.porCompetencia(assunto.layout); // retenções e balancete: por UG e competência
     const comunicacao = assunto.layout === 'comunicacao';
     if (reinf) {
       if (!o.ug) throw new Error('Escolha a unidade gestora.');
@@ -750,7 +952,7 @@
     const dados = layout.dadosIniciais({ assunto, ug: o.ug, competencia: o.competencia, extra: o.extra });
     // CI e ofício: comunicação avulsa, sem número de processo (o número do documento vem no primeiro envio)
     const semNumero = comunicacao && M.TIPOS_AVULSA.includes(dados.tipo);
-    const titulo = String(reinf ? M.tituloReinf(o.ug, o.competencia) : comunicacao ? M.tituloComunicacao(dados, { avulsa: semNumero }) : o.titulo || '').trim().slice(0, 200);
+    const titulo = String(reinf ? M.tituloPorCompetencia(assunto.layout, o.ug, o.competencia) : comunicacao ? M.tituloComunicacao(dados, { avulsa: semNumero }) : o.titulo || '').trim().slice(0, 200);
     if (titulo.length < 3) throw new Error('Informe o título do processo.');
     const prazo = M.calcularPrazo(assunto.prazoAbertura, { competencia: o.competencia });
     const ano = new Date().getFullYear();
@@ -844,7 +1046,7 @@
   function motivoNaoExcluir(f, u, homologacao) {
     if (!u || u.perfil !== 'master') return 'Só o contador (perfil master) exclui processos.';
     if (f.excluindo) return null; // exclusão interrompida: o mesmo caminho a conclui
-    if (f.status === 'rascunho' && (f.seq || 0) === 0) return null;
+    if (f.status === 'rascunho' && !f.enviadoEm) return null; // nunca enviado (mesmo assinado ou carimbado pelo autor)
     return homologacao ? null
       : 'O processo já foi enviado: só o contador o exclui, e só com o modo homologação ligado (na produção, o registro selado é preservado).';
   }
@@ -872,6 +1074,8 @@
         apagados += refs.length;
       };
       await apagar((await ref.collection('vistas').get({ source: 'server' })).docs.map((d) => d.ref));
+      // conferências públicas das assinaturas e dos carimbos do processo
+      await apagar((await db.collection('conferencias').where('fluxoId', '==', f.id).get({ source: 'server' })).docs.map((d) => d.ref));
       // as partes são conhecidas pelo número gravado no anexo (não é preciso baixar os bytes para apagá-las)
       for (const d of (await ref.collection('arquivos').get({ source: 'server' })).docs) {
         const n = Math.min(Math.max(parseInt(d.data().partes, 10) || 0, 0), 5);
@@ -1021,20 +1225,36 @@
 
   // ---------- Anexos (em partes, no próprio Firestore) ----------
 
-  async function anexar(fluxoId, file) {
+  /** Anexa o arquivo. extras = { versaoDe (id do documento de que é a versão assinada fora), icp { assinantes, integra } } */
+  async function anexar(fluxoId, file, extras) {
     const { db, usuario, ST, erro } = I();
     const prep = await Sel.prepararArquivo(file);
     const ref = db.collection(`fluxos/${fluxoId}/arquivos`).doc();
     const b = db.batch();
-    b.set(ref, {
+    const dados = {
       arquivo: String(file.name).slice(0, 200), tipo: file.type || '', tamanho: file.size,
       partes: prep.partes.length, sha256: prep.sha256, tramite: null,
       uid: usuario.uid, nome: usuario.nome, em: ST(),
-    });
+    };
+    if (extras && extras.versaoDe) dados.versaoDe = String(extras.versaoDe).slice(0, 40);
+    if (extras && extras.icp) dados.icp = { assinantes: String(extras.icp.assinantes || '').slice(0, 400), integra: !!extras.icp.integra };
+    b.set(ref, dados);
     prep.partes.forEach((p, i) => b.set(ref.collection('partes').doc('p' + i), { dados: firebase.firestore.Blob.fromUint8Array(p) }));
     try { await b.commit(); } catch (e) { throw erro(e); }
-    return { id: ref.id, arquivo: file.name, tamanho: file.size, sha256: prep.sha256, partes: prep.partes.length, tramite: null };
+    return Object.assign({ id: ref.id }, dados, { arquivo: file.name, tramite: null });
   }
+
+  /** Leituras do servidor (lote de assinaturas, fora da página do processo). */
+  async function lerFluxo(id) {
+    const { db, docDados, erro } = I();
+    try { const s = await db.doc('fluxos/' + id).get({ source: 'server' }); return s.exists ? docDados(s) : null; } catch (e) { throw erro(e); }
+  }
+  async function lerSub(id, sub, ordem) {
+    const { db, docDados, erro } = I();
+    try { return (await db.collection(`fluxos/${id}/${sub}`).orderBy(ordem).get({ source: 'server' })).docs.map(docDados); } catch (e) { throw erro(e); }
+  }
+  const lerTramites = (id) => lerSub(id, 'tramites', 'seq');
+  const lerArquivos = (id) => lerSub(id, 'arquivos', 'em');
 
   async function removerAnexo(fluxoId, a) {
     const { db, erro } = I();
@@ -1125,9 +1345,11 @@
       nome: nome.slice(0, 160), tipo: String(a.tipo || '').trim().slice(0, 80), descricao: String(a.descricao || '').trim().slice(0, 600),
       layout: a.layout || 'geral', ativo: a.ativo !== false, exigeAnexo: !!a.exigeAnexo, permitePular: !!a.permitePular,
       prazoAbertura: a.prazoAbertura || { tipo: 'sem', valor: 0 }, aberturaSetores: a.aberturaSetores || [], aberturaGerentes: !!a.aberturaGerentes,
+      aberturaContadores: !!a.aberturaContadores,
       roteiro: (a.roteiro || []).map((e) => ({
         descricao: String(e.descricao || '').trim().slice(0, 300), destino: e.destino || { tipo: 'livre', id: '', nome: '' },
         prazo: e.prazo || { tipo: 'sem', valor: 0 }, arquivar: !!e.arquivar,
+        assinar: !!e.assinar, papel: String(e.papel || '').trim().slice(0, 60),
       })),
       campos: (a.campos || []).map((c) => ({
         id: c.id, rotulo: String(c.rotulo || '').trim().slice(0, 120), tipo: c.tipo || 'texto', obrigatorio: !!c.obrigatorio,
@@ -1148,6 +1370,14 @@
     const ref = db.doc('assuntos/retencoes-reinf');
     try { if ((await ref.get({ source: 'server' })).exists) return { jaExistia: true, id: ref.id }; } catch (e) { throw erro(e); }
     return { jaExistia: false, id: await salvarAssunto(Object.assign(M.assuntoReinf(), { id: 'retencoes-reinf' })) };
+  }
+
+  /** Cria o assunto do balancete mensal assinado pelo ordenador (id fixo, não duplica). */
+  async function instalarAssuntoBalancete() {
+    const { db, erro } = I();
+    const ref = db.doc('assuntos/' + M.ID_ASSUNTO_BALANCETE);
+    try { if ((await ref.get({ source: 'server' })).exists) return { jaExistia: true, id: ref.id }; } catch (e) { throw erro(e); }
+    return { jaExistia: false, id: await salvarAssunto(Object.assign(M.assuntoBalancete(), { id: M.ID_ASSUNTO_BALANCETE })) };
   }
 
   /** Cria o assunto "Processo geral" (id fixo, não duplica; se o contador o desativou, não o recria). */
@@ -1191,8 +1421,11 @@
     criarProcesso, salvarConteudo, descartarRascunho,
     assinarHomologacao, definirHomologacao, motivoNaoExcluir, excluirProcesso, excluirProcessos, zerarNumeracao, limparHomologacao,
     processosDoSetor, excluirSetor, tramitar, receber, situacaoRecebimento, recebimentosPendentes,
+    assinarDocumento, carimbarDocumento, retirarCarimbo, pedirAssinatura, assinaturasPendentes, normalizarPedidos,
+    assinarModelosCarimbo, salvarModeloCarimbo, instalarModelosCarimbo, lerConferencia,
     marcarVisto, marcarLido, marcarLidos, favoritar, arquivarParaMim, arquivarNoSetor,
     anexar, removerAnexo, lerAnexo, verificarSelos,
     salvarSetor, sincronizarSetor, salvarAssunto, instalarAssuntoReinf, instalarAssuntoGeral, instalarAssuntoComunicacoes, garantirAssuntoGeral,
+    instalarAssuntoBalancete, lerFluxo, lerTramites, lerArquivos,
   };
 })(window.RG = window.RG || {});

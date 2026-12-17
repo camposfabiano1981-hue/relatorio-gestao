@@ -9,6 +9,7 @@ rules_version = '2';
 //   master  – contador responsável pelas UGs: cadastra usuários e UGs e acompanha tudo;
 //   gerente – gerente de GAF: preenche somente os relatórios das UGs a que foi vinculado;
 //   servidor – servidor de setor (Liquidação, Compras…): usa só os Fluxos.
+//   ordenador – ordenador de despesa da UG: usa só os Fluxos (assina os documentos que lhe são pedidos).
 //
 // Garantias:
 //   - cada alteração de um relatório incrementa "rev" e só é aceita se, na mesma operação,
@@ -110,7 +111,7 @@ service cloud.firestore {
     function usuarioValido(u) {
       return u.nome is string && u.nome.size() > 0 && u.nome.size() <= 120
         && u.email is string && u.email.size() <= 200
-        && u.perfil in ['master', 'gerente', 'servidor']
+        && u.perfil in ['master', 'gerente', 'servidor', 'ordenador']
         && u.ativo is bool;
     }
 
@@ -360,7 +361,7 @@ service cloud.firestore {
 
     function assuntoValido(a) {
       return a.nome is string && a.nome.size() > 0 && a.nome.size() <= 160
-        && a.layout in ['geral', 'retencoes_reinf', 'comunicacao']
+        && a.layout in ['geral', 'retencoes_reinf', 'comunicacao', 'balancete']
         && a.ativo is bool
         && a.roteiro is list && a.roteiro.size() <= 20
         && a.campos is list && a.campos.size() <= 30;
@@ -435,6 +436,50 @@ service cloud.firestore {
       allow update: if ativo() && pastasValidas()
         && (master() || (membroDoSetor() && novo().get('pastas', []) == resource.data.get('pastas', [])));
       allow delete: if master();
+    }
+
+    // ---------- Modelos de carimbo (RECEBIDO, CONFERIDO, VISTO…) ----------
+    // modelosCarimbo/{id}: título, linhas com variáveis ({data}, {nome}, {cargo}, {processo}…), cor, borda, QR.
+    // Todo usuário ativo lê; só o contador grava. Sem exclusão (desativa).
+    function modeloCarimboValido(c) {
+      return c.nome is string && c.nome.size() > 0 && c.nome.size() <= 80
+        && c.ativo is bool
+        && textoAte(c.titulo, 60)
+        && c.linhas is list && c.linhas.size() <= 8
+        && c.atualizadoPor == request.auth.uid && c.atualizadoEm == request.time;
+    }
+
+    match /modelosCarimbo/{mId} {
+      allow read: if ativo();
+      allow create, update: if master() && modeloCarimboValido(novo());
+      allow delete: if false;
+    }
+
+    // ---------- Conferência pública das assinaturas e carimbos (QR code e código no documento) ----------
+    // conferencias/{código}: só o essencial (documento, hash, quem assinou, quando, selo). Qualquer pessoa lê pelo
+    // código (12 caracteres aleatórios); ninguém lista, salvo o contador. É criada no mesmo lote do trâmite selado.
+    match /conferencias/{cod} {
+      function tramiteDaConferencia() {
+        return getAfter(/databases/$(database)/documents/fluxos/$(novo().fluxoId)/tramites/$('t-' + string(novo().seq))).data;
+      }
+      allow get: if cod.matches('[A-HJ-NP-Z2-9]{12}');
+      allow list: if master();
+      allow create: if ativo() && cod.matches('[A-HJ-NP-Z2-9]{12}')
+        && novo().codigo == cod
+        && novo().tipo in ['assinatura', 'carimbo']
+        && novo().uid == request.auth.uid && novo().nome == perfilDe(request.auth.uid).nome
+        && novo().fluxoId is string && novo().seq is int
+        && tramiteDaConferencia().uid == request.auth.uid
+        && tramiteDaConferencia().tipo == novo().tipo
+        && tramiteDaConferencia().hash == novo().selo
+        && novo().sha256 is string && novo().sha256.matches('[0-9a-f]{64}')
+        && novo().em == request.time
+        && textoAte(novo().documento, 200) && textoAte(novo().processo, 120)
+        && textoAte(novo().cargo, 120) && textoAte(novo().papel, 80) && textoAte(novo().entidade, 200);
+      allow update: if false;
+      // apagada com o processo (exclusão pelo contador) ou na limpeza da homologação
+      allow delete: if master() && (homologacao()
+        || get(/databases/$(database)/documents/fluxos/$(resource.data.fluxoId)).data.get('excluindo', false) == true);
     }
 
     match /fluxosNum/{ano} {
@@ -547,11 +592,11 @@ service cloud.firestore {
               && getAfter(/databases/$(database)/documents/fluxosNum/$(string(novo().ano))).data.ultimo == novo().numero)
             || (novo().numero == 0 && novo().layout == 'comunicacao' && fId.matches('c-[A-Za-z0-9]{20}')))
         && novo().get('docNumero', 0) == 0
-        && novo().layout in ['geral', 'retencoes_reinf', 'comunicacao']
+        && novo().layout in ['geral', 'retencoes_reinf', 'comunicacao', 'balancete']
         && novo().assuntoId is string
         && get(/databases/$(database)/documents/assuntos/$(novo().assuntoId)).data.ativo == true
         && get(/databases/$(database)/documents/assuntos/$(novo().assuntoId)).data.layout == novo().layout
-        && (novo().layout != 'retencoes_reinf' || (
+        && (!(novo().layout in ['retencoes_reinf', 'balancete']) || (
               novo().competencia.matches('[0-9]{4}-(0[1-9]|1[0-2])')
               && (master() || get(/databases/$(database)/documents/ugs/$(novo().ugId)).data.ativo == true)))
         && novo().status == 'rascunho' && novo().seq == 0 && novo().pausado == false && novo().etapa == 0
@@ -586,13 +631,14 @@ service cloud.firestore {
       allow update: if resource.data.get('excluindo', false) != true && atualizacao();
 
       // (e) Exclusão pelo contador: marca o processo como "em exclusão"; as subcoleções são apagadas em seguida e o
-      // controle por último. Processo já enviado alguma vez só com o modo homologação ligado.
+      // controle por último. Processo já enviado alguma vez só com o modo homologação ligado (o rascunho nunca enviado,
+      // mesmo assinado ou carimbado pelo autor, a qualquer tempo).
       function modoExclusao(mudou) {
         let a = resource.data;
         return mudou.hasOnly(['excluindo', 'excluindoPor', 'excluindoEm'])
           && master() && novo().excluindo == true
           && novo().excluindoPor == request.auth.uid && novo().excluindoEm == request.time
-          && ((a.status == 'rascunho' && a.seq == 0) || homologacao());
+          && ((a.status == 'rascunho' && !('enviadoEm' in a)) || homologacao());
       }
 
       function emExclusaoF() {
@@ -660,7 +706,7 @@ service cloud.firestore {
           && novo().atualizadoPor == request.auth.uid && novo().atualizadoEm == request.time
           && novo().atualizadoPorNome == nomeDoAutor()
           && novo().participou.hasAll(a.participou)
-          && (t.tipo == 'recebimento' || request.auth.uid in novo().participou)
+          && (t.tipo in ['recebimento', 'assinatura', 'carimbo'] || request.auth.uid in novo().participou)
           && novo().participou.size() <= 100
           && novo().acesso.size() <= 300
           && novo().naoLidoPor.toSet().difference(novo().acesso.toSet()).size() == 0
@@ -679,6 +725,8 @@ service cloud.firestore {
           : t.tipo == 'interessado' ? tInteressado(t, a, mudou)
           : t.tipo == 'prazo' ? tPrazo(t, a, mudou)
           : t.tipo == 'recebimento' ? tRecebe(t, a, mudou)
+          : t.tipo in ['assinatura', 'carimbo'] ? tMarca(t, a, mudou)
+          : t.tipo == 'pedido' ? tPedido(t, a, mudou)
           : false;
       }
 
@@ -697,7 +745,8 @@ service cloud.firestore {
       function tEnvio(t, a, mudou) {
         return a.status == 'rascunho' && a.criadoPor == request.auth.uid
           && mudou.hasOnly(chavesComuns().concat(['status', 'etapa', 'emCaixaDe', 'comUids', 'comSetores',
-            'copiaPara', 'acesso', 'prazo', 'enviadoEm', 'docNumero', 'docTexto', 'docAno', 'docTipo', 'docSetor', 'docSigla', 'docChave']))
+            'copiaPara', 'acesso', 'prazo', 'enviadoEm', 'docNumero', 'docTexto', 'docAno', 'docTipo', 'docSetor', 'docSigla', 'docChave', 'assinar']))
+          && assinarOk(mudou)
           && (!mudou.hasAny(['docNumero', 'docTexto', 'docAno', 'docTipo', 'docSetor', 'docSigla', 'docChave']) || numeraComunicacao(t, a))
           && novo().status == 'tramitando'
           && novo().enviadoEm == request.time
@@ -735,8 +784,9 @@ service cloud.firestore {
       // Encaminhar e responder: quem está com o processo, para quem quiser (pessoas e setores).
       function tEncaminha(t, a, mudou) {
         return a.status == 'tramitando' && a.pausado == false && request.auth.uid in a.emCaixaDe
-          && mudou.hasOnly(chavesComuns().concat(['etapa', 'emCaixaDe', 'comUids', 'comSetores', 'copiaPara', 'acesso', 'prazo', 'mov']))
+          && mudou.hasOnly(chavesComuns().concat(['etapa', 'emCaixaDe', 'comUids', 'comSetores', 'copiaPara', 'acesso', 'prazo', 'mov', 'assinar']))
           && movOk(mudou, 'chegada')
+          && assinarOk(mudou)
           && novo().acesso.hasAll(a.acesso)
           && (!('dadosJSON' in t) || t.dadosJSON == a.dadosJSON)
           && (t.tipo != 'resposta' || t.texto.size() >= 1)
@@ -782,7 +832,8 @@ service cloud.firestore {
         return a.status == 'tramitando' && a.pausado == false
           && alvo.tipo in ['envio', 'encaminhamento', 'resposta'] && alvo.uid == request.auth.uid
           && mudou.hasOnly(chavesComuns().concat(['status', 'etapa', 'emCaixaDe', 'comUids', 'comSetores',
-            'copiaPara', 'acesso', 'prazo']))
+            'copiaPara', 'acesso', 'prazo', 'assinar']))
+          && assinarOk(mudou)
           && novo().status == (alvo.tipo == 'envio' ? 'rascunho' : 'tramitando')
           && novo().emCaixaDe == [request.auth.uid] && novo().comUids == [request.auth.uid]
           && novo().comSetores == [] && novo().copiaPara == [] && novo().naoLidoPor == []
@@ -813,6 +864,33 @@ service cloud.firestore {
           && (request.auth.uid in a.comUids || (t.deSetor in a.comSetores && setorDoUsuario(t.deSetor)));
       }
 
+      // Assinaturas pedidas: "assinar" lista quem pode assinar agora (aviso nas caixas; a situação de cada pedido é
+      // calculada no navegador a partir dos trâmites selados). Só pessoas com acesso ao processo.
+      function assinarOk(mudou) {
+        let l = novo().get('assinar', []);
+        return l is list && l.size() <= 60 && l.toSet().difference(novo().acesso.toSet()).size() == 0;
+      }
+
+      // Assinatura com a senha e carimbo num documento do processo (o documento, o hash e o local vão no selo):
+      // quem elabora o rascunho, ou quem tem acesso enquanto o processo tramita. Não muda quem está com o processo.
+      function tMarca(t, a, mudou) {
+        return mudou.hasOnly(['seq', 'ultimoHash', 'naoLidoPor', 'atualizadoEm', 'atualizadoPor', 'atualizadoPorNome', 'assinar'])
+          && (t.tipo == 'assinatura' || !mudou.hasAny(['assinar']))
+          && assinarOk(mudou)
+          && t.confirmacao == 'senha'
+          && ((a.status == 'rascunho' && a.criadoPor == request.auth.uid)
+            || (a.status == 'tramitando' && a.pausado == false && request.auth.uid in a.acesso));
+      }
+
+      // Pedido de assinatura avulso: quem está com o processo pede a assinatura de pessoas (que ganham acesso).
+      function tPedido(t, a, mudou) {
+        return a.status == 'tramitando' && a.pausado == false && request.auth.uid in a.emCaixaDe
+          && mudou.hasOnly(chavesComuns().concat(['assinar', 'acesso']))
+          && novo().acesso.hasAll(a.acesso)
+          && assinarOk(mudou)
+          && t.para is list && t.para.size() >= 1;
+      }
+
       match /tramites/{tId} {
         allow read: if participanteF();
 
@@ -822,7 +900,8 @@ service cloud.firestore {
           && carimbado(novo())
           && novo().nome == nomeDoAutor()
           && novo().tipo in ['abertura', 'envio', 'encaminhamento', 'resposta', 'informacao', 'pausa', 'retomada',
-            'arquivamento', 'desarquivamento', 'cancelamento', 'interessado', 'prazo', 'recebimento']
+            'arquivamento', 'desarquivamento', 'cancelamento', 'interessado', 'prazo', 'recebimento',
+            'assinatura', 'carimbo', 'pedido']
           && (novo().seq == 0 ? novo().tipo == 'abertura' : novo().tipo != 'abertura')
           && novo().hash is string && novo().hash.matches('[0-9a-f]{64}')
           && novo().hashAnterior == (novo().seq == 0 ? '' : get(caminhoF()).data.ultimoHash)
@@ -835,7 +914,7 @@ service cloud.firestore {
           && novo().confirmacao in ['senha', 'sessao']
           && textoAte(novo().texto, 4000)
           && (!('dadosJSON' in novo()) || textoAte(novo().dadosJSON, 60000))
-          && (!('extraJSON' in novo()) || textoAte(novo().extraJSON, 2000))
+          && (!('extraJSON' in novo()) || textoAte(novo().extraJSON, 4000))
           && novo().anexos is list && novo().anexos.size() <= 10
           && novo().para is list && novo().para.size() <= 30
           && (!('copia' in novo()) || (novo().copia is list && novo().copia.size() <= 60));
@@ -912,7 +991,8 @@ service cloud.firestore {
           'relatorio_envio_cancelado', 'relatorio_restaurado', 'relatorio_importado', 'relatorio_exportado',
           'fluxo_criado', 'fluxo_descartado', 'fluxo_envio', 'fluxo_encaminhamento', 'fluxo_resposta', 'fluxo_informacao',
           'fluxo_pausa', 'fluxo_retomada', 'fluxo_arquivamento', 'fluxo_desarquivamento', 'fluxo_cancelamento',
-          'fluxo_interessado', 'fluxo_prazo', 'fluxo_recebimento', 'timbrado_salvo']);
+          'fluxo_interessado', 'fluxo_prazo', 'fluxo_recebimento', 'timbrado_salvo',
+          'fluxo_assinatura', 'fluxo_carimbo', 'fluxo_pedido']);
       allow update, delete: if false;
     }
   }

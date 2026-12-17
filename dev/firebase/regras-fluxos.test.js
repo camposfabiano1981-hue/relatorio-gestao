@@ -23,6 +23,7 @@ const GER = { uid: 'ger1', nome: 'Gerente Um', email: 'gerente1@exemplo.gov.br' 
 const GER2 = { uid: 'ger2', nome: 'Gerente Dois', email: 'gerente2@exemplo.gov.br' };
 const OUTRO = { uid: 'out1', nome: 'Servidor Sem Setor', email: 'outro@exemplo.gov.br' };
 const SERV = { uid: 'serv1', nome: 'Servidora da Liquidação', email: 'liquidacao@exemplo.gov.br' };
+const ORD = { uid: 'ord1', nome: 'Ordenadora da Secretaria A', email: 'ordenadora@exemplo.gov.br' };
 
 const UGS = {
   ugA: { nome: 'Secretaria A', gerentes: ['ger1'], ativo: true, contadorUid: 'master1', contadorNome: 'Contador Um' },
@@ -38,6 +39,7 @@ const ASSUNTOS = {
   geral: { nome: 'Solicitação geral', tipo: 'Administrativo', layout: 'geral', ativo: true, roteiro: [], campos: [], exigeAnexo: false, permitePular: false },
   retencoes: { nome: 'Retenções do mês – EFD-Reinf', tipo: 'Contabilidade', layout: 'retencoes_reinf', ativo: true, roteiro: [], campos: [], exigeAnexo: true, permitePular: false },
   comunicacoes: { nome: 'Comunicações (CI, ofício e despacho)', tipo: 'Comunicação', layout: 'comunicacao', ativo: true, roteiro: [], campos: [], exigeAnexo: false, permitePular: true },
+  balancete: { nome: 'Balancete mensal – assinatura', tipo: 'Contabilidade', layout: 'balancete', ativo: true, roteiro: [], campos: [], exigeAnexo: true, permitePular: true },
   inativo: { nome: 'Assunto encerrado', tipo: 'Administrativo', layout: 'geral', ativo: false, roteiro: [], campos: [], exigeAnexo: false, permitePular: false },
 };
 
@@ -60,6 +62,7 @@ beforeEach(async () => {
     for (const u of [MASTER, MASTER2]) await d.doc(`usuarios/${u.uid}`).set({ nome: u.nome, email: u.email, perfil: 'master', ativo: true });
     for (const u of [GER, GER2, OUTRO]) await d.doc(`usuarios/${u.uid}`).set({ nome: u.nome, email: u.email, perfil: 'gerente', ativo: true });
     await d.doc(`usuarios/${SERV.uid}`).set({ nome: SERV.nome, email: SERV.email, perfil: 'servidor', ativo: true });
+    await d.doc(`usuarios/${ORD.uid}`).set({ nome: ORD.nome, email: ORD.email, perfil: 'ordenador', ativo: true });
     for (const [id, ug] of Object.entries(UGS)) await d.doc(`ugs/${id}`).set(ug);
     await d.doc('setores/cont').set(setor('Contabilidade', [MASTER, MASTER2]));
     await d.doc('setores/gafa').set(setor('GAF A', [GER]));
@@ -1096,4 +1099,146 @@ test('log: a exclusão e a limpeza da homologação são registradas só pelo co
     await assertSucceeds(log(MASTER, tipo));
     await assertFails(log(GER, tipo));
   }
+});
+
+// ---------- Assinaturas, carimbos, pedidos de assinatura e conferência pública ----------
+
+const COD = (n) => ('ABCDEFGHJKLM' + n).slice(-12).replace(/[01IO]/g, 'Z');
+/** Assinatura ou carimbo (trâmite que não muda quem está com o processo), com a conferência pública no mesmo lote. */
+async function marca(d, autor, id, tipo, o = {}) {
+  const antes = await ler(id);
+  const seq = antes.seq + 1;
+  const hash = H();
+  const campos = Object.assign({}, o.campos || {});
+  return passo(d, autor, id, tipo, campos, {
+    hash, semParticipou: !o.comParticipou, anexos: o.anexos,
+    tramite: Object.assign({ extraJSON: JSON.stringify({ [tipo === 'assinatura' ? 'assina' : 'carimbo']: { arquivo: 'a1', sha256: H(7) } }) }, o.tramite || {}),
+    lote: o.conferencia === false ? null : (b) => b.set(d.doc(`conferencias/${o.codigo || COD(seq)}`), Object.assign({
+      codigo: o.codigo || COD(seq), tipo, uid: autor.uid, nome: autor.nome, fluxoId: id, seq, selo: hash,
+      sha256: H(7), documento: 'balancete.pdf', processo: 'Processo 1/2026', cargo: 'Cargo', papel: 'Contador', entidade: 'Prefeitura', em: ST(),
+    }, o.conf || {})),
+  });
+}
+
+test('perfil ordenador de despesa: o contador cadastra; perfil desconhecido é recusado', async () => {
+  await assertSucceeds(db(MASTER).doc('usuarios/ord2').set({ nome: 'Ordenador Dois', email: 'ord2@exemplo.gov.br', perfil: 'ordenador', ativo: true }));
+  await assertFails(db(MASTER).doc('usuarios/ord3').set({ nome: 'Ordenador Três', email: 'ord3@exemplo.gov.br', perfil: 'secretario', ativo: true }));
+  await assertSucceeds(db(MASTER).doc('ugs/ugA').update({ ordenadorUid: ORD.uid, ordenadorNome: ORD.nome }));
+  await assertSucceeds(db(ORD).doc('ugs/ugA').get());
+});
+
+test('balancete: o processo tem UG ativa e competência, como as retenções', async () => {
+  await assertSucceeds(abrir(db(MASTER), MASTER, { assunto: 'balancete', ugId: 'ugA', comp: '2026-11' }));
+  await assertFails(abrir(db(MASTER), MASTER, { assunto: 'balancete', ugId: 'ugA', comp: '' }));
+});
+
+test('assinatura: o autor assina no rascunho e sela o anexo; não entra em “Itens enviados”', async () => {
+  const id = await abrir(db(MASTER), MASTER, { assunto: 'balancete', ugId: 'ugA', comp: '2026-11' });
+  await anexo(db(MASTER), MASTER, id, { id: 'a1' });
+  await assertFails(marca(db(GER), GER, id, 'assinatura', { anexos: ['a1'] })); // quem não tem acesso
+  await assertFails(marca(db(MASTER), MASTER, id, 'assinatura', { tramite: { confirmacao: 'sessao' } })); // só com a senha
+  await assertFails(marca(db(MASTER), MASTER, id, 'assinatura', { comParticipou: true, campos: { status: 'tramitando' } }));
+  await assertSucceeds(marca(db(MASTER), MASTER, id, 'assinatura', { anexos: ['a1'] }));
+  let f = await ler(id);
+  assert.equal(f.seq, 1);
+  assert.equal(f.status, 'rascunho');
+  let a;
+  await env.withSecurityRulesDisabled(async (ctx) => { a = (await ctx.firestore().doc(`fluxos/${id}/arquivos/a1`).get()).data(); });
+  assert.equal(a.tramite, 1); // o anexo assinado fica selado
+  await assertFails(db(MASTER).doc(`fluxos/${id}/arquivos/a1`).delete());
+  // o envio leva o pedido de assinatura: "assinar" só com quem tem acesso
+  await assertFails(enviar(db(MASTER), MASTER, id, [ORD.uid], { campos: { assinar: [ORD.uid, GER.uid] } }));
+  await assertSucceeds(enviar(db(MASTER), MASTER, id, [ORD.uid], { campos: { assinar: [ORD.uid] } }));
+  f = await ler(id);
+  assert.deepEqual(f.assinar, [ORD.uid]);
+  // a ordenadora assina e sai da lista; o contador é avisado
+  await assertFails(marca(db(ORD), ORD, id, 'assinatura', { campos: { assinar: [GER.uid] } }));
+  await assertSucceeds(marca(db(ORD), ORD, id, 'assinatura', { campos: { assinar: [], naoLidoPor: [MASTER.uid] } }));
+  f = await ler(id);
+  assert.deepEqual(f.assinar, []);
+  assert.ok(!f.participou.includes(ORD.uid));
+  // processo pausado não recebe assinatura
+  await assertSucceeds(passo(db(ORD), ORD, id, 'pausa', { pausado: true }));
+  await assertFails(marca(db(MASTER), MASTER, id, 'assinatura'));
+});
+
+test('pedido de assinatura avulso: quem está com o processo pede; a pessoa ganha acesso; carimbo não mexe nos pedidos', async () => {
+  const id = await comoTramitando();
+  await assertFails(passo(db(GER), GER, id, 'pedido', { assinar: [ORD.uid], acesso: FV.arrayUnion(ORD.uid) }, { tramite: { para: DEST([ORD.uid]) } })); // GER não está com o processo
+  await assertFails(passo(db(MASTER), MASTER, id, 'pedido', { assinar: [ORD.uid] }, { tramite: { para: DEST([ORD.uid]) } })); // sem acesso
+  await assertFails(passo(db(MASTER), MASTER, id, 'pedido', { assinar: [ORD.uid], acesso: FV.arrayUnion(ORD.uid) })); // sem destinatário no trâmite
+  await assertSucceeds(passo(db(MASTER), MASTER, id, 'pedido', { assinar: [ORD.uid], acesso: FV.arrayUnion(ORD.uid) }, { tramite: { para: DEST([ORD.uid]) } }));
+  await assertSucceeds(db(ORD).doc(`fluxos/${id}`).get());
+  await assertFails(marca(db(ORD), ORD, id, 'carimbo', { campos: { assinar: [] } }));
+  await assertSucceeds(marca(db(ORD), ORD, id, 'carimbo'));
+  await assertSucceeds(marca(db(ORD), ORD, id, 'assinatura', { campos: { assinar: [] } }));
+  // cancelar o envio com pedidos: "assinar" volta a ter só quem tem acesso
+  const id2 = await abrir(db(GER), GER);
+  await enviar(db(GER), GER, id2, ['master1'], { campos: { assinar: ['master1'] } });
+  await assertFails(passo(db(GER), GER, id2, 'cancelamento', { status: 'rascunho', etapa: 0, prazo: null, emCaixaDe: ['ger1'], comUids: ['ger1'], comSetores: [], copiaPara: [], naoLidoPor: [], acesso: ['ger1'] }, { tramite: { extraJSON: '[1]' } }));
+  await assertSucceeds(passo(db(GER), GER, id2, 'cancelamento', { status: 'rascunho', etapa: 0, prazo: null, emCaixaDe: ['ger1'], comUids: ['ger1'], comSetores: [], copiaPara: [], naoLidoPor: [], acesso: ['ger1'], assinar: [] }, { tramite: { extraJSON: '[1]' } }));
+});
+
+test('conferência pública: criada no lote do trâmite, lida por qualquer pessoa pelo código, nunca listada nem alterada', async () => {
+  const id = await comoTramitando();
+  await assertFails(marca(db(MASTER), MASTER, id, 'assinatura', { conf: { selo: H(99) } })); // selo diferente do trâmite
+  await assertFails(marca(db(MASTER), MASTER, id, 'assinatura', { conf: { uid: 'master2', nome: MASTER2.nome } }));
+  await assertFails(marca(db(MASTER), MASTER, id, 'assinatura', { conf: { tipo: 'carimbo' } }));
+  await assertFails(marca(db(MASTER), MASTER, id, 'assinatura', { codigo: 'abc' }));
+  await assertSucceeds(marca(db(MASTER), MASTER, id, 'assinatura', { codigo: 'ABCDEFGH2345' }));
+  await assertSucceeds(db(null).doc('conferencias/ABCDEFGH2345').get());
+  await assertFails(db(null).collection('conferencias').get());
+  await assertFails(db(GER).collection('conferencias').get());
+  await assertSucceeds(db(MASTER).collection('conferencias').where('fluxoId', '==', id).get());
+  await assertFails(db(MASTER).doc('conferencias/ABCDEFGH2345').update({ nome: 'Outro' }));
+  await assertFails(db(MASTER).doc('conferencias/ABCDEFGH2345').delete());
+  await homologacao(MASTER, true);
+  await assertSucceeds(db(MASTER).doc('conferencias/ABCDEFGH2345').delete());
+  // sem trâmite correspondente, não há conferência
+  await assertFails(db(MASTER).doc('conferencias/ZZZZZZZZZZZZ').set({ codigo: 'ZZZZZZZZZZZZ', tipo: 'assinatura', uid: 'master1', nome: MASTER.nome, fluxoId: id, seq: 40, selo: H(5), sha256: H(7), documento: 'x.pdf', processo: 'P', cargo: '', papel: '', entidade: '', em: ST() }));
+});
+
+test('modelos de carimbo: o contador grava; os demais usuários só leem', async () => {
+  const m = { nome: 'Conferido', titulo: 'CONFERIDO', linhas: ['{data}', '{nome}'], ativo: true, atualizadoPor: 'master1', atualizadoEm: ST() };
+  await assertSucceeds(db(MASTER).doc('modelosCarimbo/conf').set(m));
+  await assertSucceeds(db(ORD).doc('modelosCarimbo/conf').get());
+  await assertFails(db(GER).doc('modelosCarimbo/conf2').set(Object.assign({}, m, { atualizadoPor: 'ger1' })));
+  await assertFails(db(MASTER).doc('modelosCarimbo/conf3').set(Object.assign({}, m, { linhas: 'x' })));
+  await assertFails(db(MASTER).doc('modelosCarimbo/conf').delete());
+});
+
+test('log: assinatura, carimbo e pedido de assinatura são registrados por qualquer perfil', async () => {
+  const log = (u, perfil, tipo) => db(u).collection('logs').doc().set({ tipo, texto: 'x', uid: u.uid, nome: u.nome, perfil, em: ST() });
+  for (const tipo of ['fluxo_assinatura', 'fluxo_carimbo', 'fluxo_pedido']) {
+    await assertSucceeds(log(GER, 'gerente', tipo));
+    await assertSucceeds(log(ORD, 'ordenador', tipo));
+  }
+});
+
+test('exclusão: o rascunho assinado e nunca enviado sai fora da homologação, com a conferência; o que voltou de um envio cancelado, não', async () => {
+  const id = await abrir(db(MASTER), MASTER, { assunto: 'balancete', ugId: 'ugA', comp: '2026-10' });
+  await anexo(db(MASTER), MASTER, id, { id: 'a1' });
+  await assertSucceeds(marca(db(MASTER), MASTER, id, 'assinatura', { anexos: ['a1'], codigo: 'QRSTUVWX2345' }));
+  assert.equal((await ler(id)).seq, 1);
+  await assertFails(db(MASTER).doc('conferencias/QRSTUVWX2345').delete()); // antes da marca de exclusão, não
+  await assertFails(marcarExclusao(GER, id));
+  await assertSucceeds(marcarExclusao(MASTER, id));
+  await assertFails(db(GER).doc('conferencias/QRSTUVWX2345').delete());
+  await assertSucceeds(db(MASTER).doc('conferencias/QRSTUVWX2345').delete());
+  await assertSucceeds(excluirTudo(MASTER, id, { jaMarcado: true }));
+  assert.equal(await ler(id), undefined);
+  // enviado e devolvido a rascunho pelo cancelamento: já foi enviado, só sai com o modo homologação
+  const id2 = await abrir(db(GER), GER);
+  await enviar(db(GER), GER, id2, ['master1']);
+  await assertSucceeds(passo(db(GER), GER, id2, 'cancelamento', { status: 'rascunho', etapa: 0, prazo: null, emCaixaDe: ['ger1'], comUids: ['ger1'], comSetores: [], copiaPara: [], naoLidoPor: [], acesso: ['ger1'] }, { tramite: { extraJSON: '[1]' } }));
+  assert.equal((await ler(id2)).status, 'rascunho');
+  await assertFails(marcarExclusao(MASTER, id2));
+});
+
+test('trâmite: o texto extra selado (pedidos de assinatura, despacho) vai até 4000 caracteres', async () => {
+  const id = await comoTramitando();
+  const extra = (n) => JSON.stringify({ x: 'a'.repeat(n - 8) });
+  const info = (n) => passo(db(MASTER), MASTER, id, 'informacao', { naoLidoPor: ['ger1'] }, { tramite: { texto: 'Informação.', extraJSON: extra(n) } });
+  await assertFails(info(4001));
+  await assertSucceeds(info(4000));
 });

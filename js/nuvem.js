@@ -20,9 +20,9 @@
     aprovado: 'Aprovado',
   };
   const STATUS_EDITAVEL = ['nao_iniciado', 'em_preenchimento', 'devolvido'];
-  const PERFIS = { master: 'Contador (master)', gerente: 'Gerente de GAF', servidor: 'Servidor de setor' };
+  const PERFIS = { master: 'Contador (master)', gerente: 'Gerente de GAF', servidor: 'Servidor de setor', ordenador: 'Ordenador de despesa' };
   /** Rótulo curto do perfil (barra superior e menu do usuário). */
-  const PERFIS_CURTOS = { master: 'Contador', gerente: 'Gerente de GAF', servidor: 'Servidor' };
+  const PERFIS_CURTOS = { master: 'Contador', gerente: 'Gerente de GAF', servidor: 'Servidor', ordenador: 'Ordenador' };
   const SECOES = ['capa', 'declaracao', 's1', 's2', 's3', 's4', 's5', 's6', 's7', 's8'];
   const ESPERA_MS = 4000; // salva 4 s depois da última alteração…
   const ESPERA_MAX_MS = 30000; // …ou a cada 30 s durante digitação contínua
@@ -380,6 +380,7 @@
       nome: ug.nome, sigla: ug.sigla || '', cnpj: ug.cnpj || '', tipoEntidade: ug.tipoEntidade || 'direta', consolidado: !!ug.consolidado,
       ordenadorNome: ug.ordenadorNome || '', ordenadorCargo: ug.ordenadorCargo || '',
       contadorUid: ug.contadorUid || '', contadorNome: ug.contadorNome || '',
+      ordenadorUid: ug.ordenadorUid || '',
       gerentes: ug.gerentes || [], gerentesNomes: ug.gerentesNomes || [], ativo: ug.ativo !== false,
       atualizadoEm: ST(), atualizadoPor: usuario.uid,
     };

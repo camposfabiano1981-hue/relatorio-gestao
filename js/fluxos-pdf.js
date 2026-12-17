@@ -112,6 +112,17 @@
       : { text: 'Nenhum anexo.', fontSize: 9, margin: [0, 2, 0, 8] });
     if (anexos.length && ctx.incorporar) conteudo.push({ text: 'Os documentos anexos seguem nas folhas seguintes, cada página com o carimbo do selo.', fontSize: 8.5, color: '#5d6677', margin: [0, 0, 0, 4] });
 
+    // assinaturas e carimbos aplicados nos documentos (desenhados nas folhas dos anexos)
+    const marcas = [].concat(...anexos.map((a, i) => RG.assinaturas.marcasDoArquivo(tramites, a.id).map((m) => Object.assign({ n: i + 1, doc: a.arquivo }, m))));
+    if (marcas.length) {
+      conteudo.push({ text: 'Assinaturas e carimbos nos documentos', style: 'sub' });
+      conteudo.push(tabela([18, '*', 60, 110, 62, 70], [cab('Doc.', 'center'), cab('Documento'), cab('Marca'), cab('Por'), cab('Data'), cab('Código')],
+        marcas.map((m) => [celula(m.n, { alignment: 'center' }), celula(m.doc), celula(m.tipo === 'assinatura' ? 'Assinatura' : `Carimbo ${m.titulo}`),
+          celula(`${m.nome}${m.papel && m.tipo === 'assinatura' ? ' – ' + m.papel : m.cargo ? ' – ' + m.cargo : ''}`), celula(dh(m.instante), { fontSize: 7.5 }),
+          celula(m.codigo ? RG.assinaturas.formatarCodigo(m.codigo) : '—', { fontSize: 7.5 })])));
+      conteudo.push({ text: `A assinatura com a senha do sistema e o carimbo são registrados no selo do trâmite e podem ser conferidos pelo código em ${RG.assinaturas.baseSite()}#/conferir. Não são assinatura digital ICP-Brasil.`, fontSize: 8, color: '#5d6677', margin: [0, 0, 0, 4] });
+    }
+
     conteudo.push({ text: 'Registro de tramitação e selos', style: 'sub', pageBreak: 'before' });
     conteudo.push({
       text: 'Cada trâmite recebe um selo: o SHA-256 de seus dados (processo, número, ação, responsável, instante, destinatários, texto, conteúdo e anexos) somado ao selo do trâmite anterior. Qualquer alteração posterior muda o selo e rompe a cadeia, o que o sistema confere em “Conferir selos”. O selo comprova integridade e ordem, e a identidade de quem confirmou a senha na conta do sistema (o recebimento é registrado quando o destinatário abre o processo, com o login da sessão); não é assinatura digital ICP-Brasil.',
@@ -220,7 +231,11 @@
     carimbar(page, ctx, info, 1, 1);
   }
 
-  async function incorporarPdf(doc, ctx, info, bytes) {
+  /**
+   * Incorpora as páginas do PDF anexo, em pé como são exibidas, cada uma com a faixa do carimbo do selo embaixo (sem
+   * reduzir a página) e, por cima, as assinaturas e os carimbos aplicados (info.marcas). o.folha(page, i, n): numeração.
+   */
+  async function incorporarPdf(doc, ctx, info, bytes, o) {
     const { PDFDocument, degrees } = window.PDFLib;
     const origem = await PDFDocument.load(bytes, { updateMetadata: false });
     const paginas = origem.getPages();
@@ -237,8 +252,36 @@
       else if (ang === 90) page.drawPage(emb, Object.assign(op, { x: 0, y: FAIXA + H, rotate: degrees(-90) }));
       else if (ang === 180) page.drawPage(emb, Object.assign(op, { x: W, y: FAIXA + H, rotate: degrees(-180) }));
       else page.drawPage(emb, Object.assign(op, { x: W, y: FAIXA, rotate: degrees(-270) }));
+      const marcas = (info.marcas || []).filter((m) => m.pos && m.pos.p === i);
+      if (marcas.length) RG.assinaturas.desenharMarcas(page, marcas, { fonte: ctx.fonte, negrito: ctx.negrito, base: FAIXA, altura: H });
       carimbar(page, ctx, info, i + 1, embutidas.length);
+      if (o && o.folha) o.folha(page, i, embutidas.length);
     });
+  }
+
+  /**
+   * Um documento anexo (PDF) com as marcações: as assinaturas e os carimbos aplicados, a faixa do selo e as folhas
+   * numeradas ("Processo nº … · Fl. i/N"). O arquivo original continua guardado sem alteração.
+   */
+  async function documentoComMarcas(f, a, tramites, arquivos) {
+    if (!window.PDFLib) throw new Error('Biblioteca PDF não carregada.');
+    const { PDFDocument, StandardFonts } = window.PDFLib;
+    const r = await RG.fluxos.lerAnexo(f.id, a);
+    if (!r.confere) throw new Error('o arquivo guardado não confere com o hash registrado; baixe o original e avise o contador.');
+    const doc = await PDFDocument.create();
+    const c = { fonte: await doc.embedFont(StandardFonts.Helvetica), negrito: await doc.embedFont(StandardFonts.HelveticaBold), f, tramites };
+    const lista = ordenarAnexos(arquivos || [a]);
+    const n = Math.max(1, lista.findIndex((x) => x.id === a.id) + 1);
+    const info = { a, n, total: lista.length || 1, marcas: RG.assinaturas.marcasDoArquivo(tramites, a.id) };
+    await incorporarPdf(doc, c, info, new Uint8Array(await r.blob.arrayBuffer()), {
+      folha: (page, i, total) => {
+        const txt = seguro(`${RG.fluxos.identificacao(f)} · Doc. ${n} · Fl. ${i + 1}/${total}`);
+        const w = c.negrito.widthOfTextAtSize(txt, 7.5);
+        page.drawText(txt, { x: page.getWidth() - 20 - w, y: page.getHeight() - 14, size: 7.5, font: c.negrito, color: AZUL() });
+      },
+    });
+    doc.setTitle(seguro(`${a.arquivo} - ${RG.fluxos.identificacao(f)}`));
+    return new Blob([await doc.save()], { type: 'application/pdf' });
   }
 
   async function incorporarImagem(doc, ctx, info, bytes, tipo) {
@@ -307,7 +350,7 @@
       }
       const a = item.a;
       const i = item.n - 1;
-      const info = { a, n: item.n, total: lista.length };
+      const info = { a, n: item.n, total: lista.length, marcas: RG.assinaturas.marcasDoArquivo(tramites, a.id) };
       if (aoProgresso) aoProgresso(`Incorporando o anexo ${i + 1} de ${lista.length}: ${a.arquivo}…`);
       const antes = doc.getPageCount();
       try {
@@ -339,5 +382,5 @@
     return blob;
   }
 
-  RG.fluxosPDF = { gerar, gerarCompleto };
+  RG.fluxosPDF = { gerar, gerarCompleto, documentoComMarcas, tipoDe, ordenar: ordenarAnexos };
 })(window.RG = window.RG || {});

@@ -48,6 +48,17 @@
     const ordCargo = h('input', { name: 'ordenadorCargo', maxlength: 120, value: ug.ordenadorCargo || '', placeholder: 'Ex.: Secretário(a) Municipal de Saúde' });
     const contador = h('select', { name: 'contador' }, h('option', { value: '' }, '(não definido)'),
       masters.map((u) => h('option', { value: u.uid, selected: u.uid === ug.contadorUid || null }, u.nome)));
+    // login do ordenador (assina nos Fluxos): quem tem o perfil "Ordenador de despesa" vem primeiro
+    const candidatos = est.usuarios.filter((u) => u.ativo || u.uid === ug.ordenadorUid)
+      .sort((a, b) => (b.perfil === 'ordenador') - (a.perfil === 'ordenador') || String(a.nome).localeCompare(String(b.nome), 'pt-BR'));
+    const ordLogin = h('select', { name: 'ordenadorUid' }, h('option', { value: '' }, '(sem login – não assina nos Fluxos)'),
+      candidatos.map((u) => h('option', { value: u.uid, selected: u.uid === ug.ordenadorUid || null }, `${u.nome} – ${N.PERFIS[u.perfil] || u.perfil}`)));
+    let nomeAntes = (est.usuarios.find((u) => u.uid === ug.ordenadorUid) || {}).nome || '';
+    ordLogin.addEventListener('change', () => {
+      const novoNome = (est.usuarios.find((u) => u.uid === ordLogin.value) || {}).nome || '';
+      if (novoNome && (!ordNome.value.trim() || ordNome.value.trim() === nomeAntes)) ordNome.value = novoNome;
+      nomeAntes = novoNome;
+    });
     const listaGer = h('div', { class: 'lista-checks' }, gerentes.length
       ? gerentes.map((u) => h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'gerentes', value: u.uid, checked: (ug.gerentes || []).includes(u.uid) }),
         h('span', {}, u.nome, h('small', {}, ` ${u.email}${u.ativo ? '' : ' (desativado)'}`))))
@@ -66,6 +77,7 @@
         h('div', { class: 'grid' },
           campo('Ordenador de despesas', ordNome, { wide: true, ajuda: 'Preenche a declaração e as assinaturas dos novos relatórios.' }),
           campo('Cargo do ordenador', ordCargo, { wide: true }),
+          campo('Login do ordenador (assina nos Fluxos)', ordLogin, { wide: true, ajuda: 'O roteiro do balancete mensal envia o processo a esta pessoa para assinar. Crie o login em Usuários, com o perfil “Ordenador de despesa”.' }),
           campo('Contador responsável', contador, { wide: true })),
         h('div', { class: 'field full' }, h('span', { class: 'lbl' }, 'Gerente(s) de GAF que preenchem o relatório desta UG'), listaGer,
           h('span', { class: 'help' }, 'Somente os gerentes marcados acessam os relatórios desta UG, inclusive os de exercícios anteriores.')),
@@ -78,7 +90,7 @@
         const cont = est.usuarios.find((u) => u.uid === d.contador);
         const dados = Object.assign({}, ug, {
           nome: d.nome.trim(), sigla: d.sigla.trim(), cnpj: d.cnpj.trim(), tipoEntidade: d.tipo, consolidado: consolidado.checked,
-          ordenadorNome: d.ordenadorNome.trim(), ordenadorCargo: d.ordenadorCargo.trim(),
+          ordenadorNome: d.ordenadorNome.trim(), ordenadorCargo: d.ordenadorCargo.trim(), ordenadorUid: d.ordenadorUid || '',
           contadorUid: cont ? cont.uid : '', contadorNome: cont ? cont.nome : '',
           gerentes: ids, gerentesNomes: ids.map((uid) => ({ uid, nome: (est.usuarios.find((u) => u.uid === uid) || {}).nome || '' })),
           ativo: ativa.checked,
@@ -227,6 +239,7 @@
       master: 'Contador: cadastra UGs, usuários, setores e assuntos e acompanha todos os relatórios e processos.',
       gerente: 'Gerente de GAF: preenche o relatório de gestão das UGs marcadas abaixo e usa os Fluxos (processos e comunicações).',
       servidor: 'Servidor de setor (Liquidação, Compras, Almoxarifado…): usa só os Fluxos, com a caixa pessoal e a dos setores de que é membro; não acessa os relatórios de gestão. Inclua-o no setor, com o cargo, na página Setores.',
+      ordenador: 'Ordenador de despesa: usa só os Fluxos, para assinar os documentos que lhe são pedidos (como o balancete mensal), pelo computador ou pelo celular. Vincule-o à UG na página UGs (campo “Login do ordenador”).',
     };
     const ajustar = () => { blocoUG.hidden = perfil.value !== 'gerente'; explicaPerfil.textContent = EXPLICA[perfil.value] || ''; };
     perfil.addEventListener('change', ajustar);
@@ -312,7 +325,9 @@
             h('td', {}, h('span', { class: 'forte' }, u.nome), u.cargo ? h('div', { class: 'help' }, u.cargo) : null),
             h('td', {}, u.email),
             h('td', {}, N.PERFIS[u.perfil] || u.perfil),
-            h('td', {}, u.perfil === 'master' ? h('span', { class: 'help' }, 'todas (contador)') : u.perfil === 'servidor' ? (ugs.join(', ') || h('span', { class: 'help' }, 'não se aplica (só Fluxos)')) : ugs.join(', ') || h('span', { class: 'n-erro' }, 'nenhuma')),
+            h('td', {}, u.perfil === 'master' ? h('span', { class: 'help' }, 'todas (contador)') : u.perfil === 'servidor' ? (ugs.join(', ') || h('span', { class: 'help' }, 'não se aplica (só Fluxos)'))
+              : u.perfil === 'ordenador' ? (est.ugs.filter((x) => x.ordenadorUid === u.uid).map((x) => `${x.sigla || x.nome} (ordenador)`).join(', ') || h('span', { class: 'n-erro' }, 'nenhuma (vincule na página UGs)'))
+                : ugs.join(', ') || h('span', { class: 'n-erro' }, 'nenhuma')),
             h('td', {}, h('span', { class: 'selo ' + (u.ativo ? 'sit-ok' : 'sit-inativo') }, u.ativo ? 'Ativo' : 'Desativado'),
               u.trocarSenha ? h('div', { class: 'help' }, 'aguardando 1º acesso') : null),
             h('td', {}, u.ultimoAcesso ? UI.dataHora(u.ultimoAcesso) : h('span', { class: 'help' }, 'nunca')),

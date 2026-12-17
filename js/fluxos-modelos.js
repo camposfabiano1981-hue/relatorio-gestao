@@ -9,7 +9,9 @@
  *     para a apuração e o envio da EFD-Reinf. Cada CNPJ transmite a sua EFD-Reinf; por isso o processo é por UG e
  *     por competência (AAAA-MM);
  *   - "comunicacao": comunicação oficial (CI, ofício ou despacho) redigida em papel timbrado (js/timbrado.js),
- *     com PDF e Word gerados por js/comunicacao.js.
+ *     com PDF e Word gerados por js/comunicacao.js;
+ *   - "balancete": balancete mensal de uma UG (PDF do SCPI em anexo), assinado pelo contador e pelo ordenador de
+ *     despesa (js/fluxos-assinaturas.js); como as retenções, é por UG e por competência.
  * A tramitação (caixas, encaminhar, responder, selos) é igual para todos e fica em fluxos.js.
  */
 (function (RG) {
@@ -82,6 +84,7 @@
     setor: 'Setor específico',
     ug_contador: 'Contador responsável pela UG do processo',
     ug_gerentes: 'Gerente(s) de GAF da UG do processo',
+    ug_ordenador: 'Ordenador de despesa da UG do processo',
     solicitante: 'Quem abriu o processo',
     anterior: 'Quem encaminhou por último',
     livre: 'A critério de quem encaminha',
@@ -155,14 +158,54 @@
     };
   }
 
-  const ROTEIRO_VAZIO = () => ({ descricao: '', destino: { tipo: 'livre', id: '', nome: '' }, prazo: { tipo: 'sem', valor: 0 }, arquivar: false });
+  // ---------- Assunto padrão: balancete mensal assinado pelo ordenador ----------
+
+  const ID_ASSUNTO_BALANCETE = 'balancete-mensal';
+
+  /**
+   * Assunto instalável em "Assuntos": o contador anexa o balancete da UG (PDF do SCPI), assina e envia ao ordenador de
+   * despesa com o pedido de assinatura; o ordenador assina (com a senha e, se quiser, no gov.br) e devolve ao contador,
+   * que arquiva. Só os contadores abrem.
+   */
+  function assuntoBalancete() {
+    return {
+      nome: 'Balancete mensal – assinatura do ordenador',
+      tipo: 'Contabilidade',
+      descricao: 'Balancete contábil mensal da UG (PDF extraído do SCPI), assinado pelo contador responsável e pelo ordenador de despesa e arquivado pela Contabilidade.',
+      layout: 'balancete',
+      ativo: true,
+      exigeAnexo: true,
+      permitePular: true,
+      prazoAbertura: { tipo: 'sem', valor: 0 },
+      aberturaSetores: [],
+      aberturaGerentes: false,
+      aberturaContadores: true,
+      campos: [],
+      roteiro: [
+        {
+          descricao: 'Conferir e assinar o balancete (ordenador de despesa) e devolvê-lo à Contabilidade',
+          destino: { tipo: 'ug_ordenador', id: '', nome: '' },
+          prazo: { tipo: 'uteis', valor: 5 },
+          arquivar: false, assinar: true, papel: 'Ordenador de despesa',
+        },
+        {
+          descricao: 'Arquivar o balancete assinado',
+          destino: { tipo: 'ug_contador', id: '', nome: '' },
+          prazo: { tipo: 'sem', valor: 0 },
+          arquivar: true, assinar: false, papel: '',
+        },
+      ],
+    };
+  }
+
+  const ROTEIRO_VAZIO = () => ({ descricao: '', destino: { tipo: 'livre', id: '', nome: '' }, prazo: { tipo: 'sem', valor: 0 }, arquivar: false, assinar: false, papel: '' });
 
   /** Completa um assunto lido do servidor (campos ausentes viram valores-padrão). */
   function normalizarAssunto(a) {
     a = a || {};
     return Object.assign({
       nome: '', tipo: '', descricao: '', layout: 'geral', ativo: true, exigeAnexo: false, permitePular: false,
-      prazoAbertura: { tipo: 'sem', valor: 0 }, aberturaSetores: [], aberturaGerentes: false, campos: [], roteiro: [],
+      prazoAbertura: { tipo: 'sem', valor: 0 }, aberturaSetores: [], aberturaGerentes: false, aberturaContadores: false, campos: [], roteiro: [],
     }, a, {
       roteiro: (a.roteiro || []).map((e) => Object.assign(ROTEIRO_VAZIO(), e)),
       campos: (a.campos || []).slice(),
@@ -180,6 +223,11 @@
   const EVENTOS_REINF = ['R-1000', 'R-2010', 'R-2055', 'R-2099', 'R-4010', 'R-4020', 'R-4099'];
 
   const tituloReinf = (ug, competencia) => `Retenções ${rotuloCompetencia(competencia)} – ${ug.sigla || ug.nome} (EFD-Reinf)`;
+  const tituloBalancete = (ug, competencia) => `Balancete ${rotuloCompetencia(competencia)} – ${ug.sigla || ug.nome}`;
+  /** Layouts de processo por UG e competência (um por UG e mês). */
+  const POR_COMPETENCIA = ['retencoes_reinf', 'balancete'];
+  const porCompetencia = (layout) => POR_COMPETENCIA.includes(layout);
+  const tituloPorCompetencia = (layout, ug, competencia) => (layout === 'balancete' ? tituloBalancete(ug, competencia) : tituloReinf(ug, competencia));
 
   const vazio = (v) => v == null || v === '' || (typeof v === 'number' && !isFinite(v));
   const numero = (v) => { const n = U.parseNum(v); return isFinite(n) ? n : null; };
@@ -373,6 +421,24 @@
     return Math.max(0, Math.min(100, Math.round(((total - Math.min(erros.length, total)) / total) * 100)));
   }
 
+  // ---------- Layout: balancete mensal ----------
+
+  function dadosBalancete(ctx) {
+    const un = (ctx.ug && ctx.ug.nome) || 'a unidade gestora';
+    return {
+      versao: 1,
+      texto: `Encaminho a Vossa Senhoria o balancete contábil de ${un} referente à competência ${rotuloCompetencia(ctx.competencia)}, extraído do SCPI-Fiorilli, para conferência e assinatura.`,
+      obs: '',
+    };
+  }
+
+  function validarBalancete(dados, nAnexos) {
+    const erros = [], avisos = [];
+    if (String(dados.texto || '').trim().length < 10) erros.push('Escreva a mensagem que acompanha o balancete (mínimo de 10 caracteres).');
+    if (!nAnexos) erros.push('Anexe o balancete em PDF extraído do SCPI.');
+    return { erros, avisos };
+  }
+
   const LAYOUTS = {
     geral: {
       id: 'geral', nome: 'Formulário livre (texto e campos)',
@@ -387,12 +453,18 @@
       dadosIniciais: dadosReinf, validar: (d, n) => validarReinf(d, n), progresso: (d, n) => progressoReinf(d, n),
       declaracoes: DECLARACOES, textoPadraoCI,
     },
+    balancete: {
+      id: 'balancete', nome: 'Balancete mensal – assinatura do ordenador (por UG e competência)',
+      dadosIniciais: dadosBalancete, validar: (d, n) => validarBalancete(d, n),
+      progresso: (d, n) => { const t = 2; return Math.round(((t - validarBalancete(d, n).erros.length) / t) * 100); },
+    },
   };
 
   RG.fluxosModelos = {
     LAYOUTS, DECLARACOES, EVENTOS_REINF, TIPOS_PRAZO, TIPOS_DESTINO, TIPOS_CAMPO, COMP_RE,
     rotuloCompetencia, diaDoMesSeguinte, somarDias, somarUteis, calcularPrazo, rotuloPrazo, tituloReinf,
     assuntoReinf, assuntoGeral, ID_ASSUNTO_GERAL, assuntoComunicacoes, ID_ASSUNTO_COMUNICACOES, normalizarAssunto, ROTEIRO_VAZIO, numero,
+    assuntoBalancete, ID_ASSUNTO_BALANCETE, tituloBalancete, POR_COMPETENCIA, porCompetencia, tituloPorCompetencia,
     TIPOS_COM, TIPOS_AVULSA, SUGESTOES_COM, tituloComunicacao, numeroDoc, limparNumeroDoc, numeroDaSequencia, sugerirNumeroDoc, dataValida,
   };
 })(window.RG = window.RG || {});

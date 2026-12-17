@@ -157,6 +157,7 @@
     const opcoesAb = est.setores.filter((s) => s.ativo !== false || a.aberturaSetores.includes(s.id)).map((s) => [s.id, s.nome + (s.ativo === false ? ' (setor inativo)' : '')])
       .concat(a.aberturaSetores.filter((id) => !est.setores.some((s) => s.id === id)).map((id) => [id, 'Setor excluído (desmarque)']));
     const gerentesAb = h('input', { type: 'checkbox', name: 'aberturaGerentes', checked: !!a.aberturaGerentes || null, onchange: (e) => { a.aberturaGerentes = e.target.checked; } });
+    const contadoresAb = h('input', { type: 'checkbox', name: 'aberturaContadores', checked: !!a.aberturaContadores || null, onchange: (e) => { a.aberturaContadores = e.target.checked; } });
     const $setoresAb = h('div', { class: 'lista-checks' }, opcoesAb.map(([id, rotulo]) => h('label', { class: 'check' },
       h('input', { type: 'checkbox', value: id, checked: a.aberturaSetores.includes(id) || null, onchange: (e) => { a.aberturaSetores = e.target.checked ? a.aberturaSetores.concat(id) : a.aberturaSetores.filter((x) => x !== id); } }), rotulo)));
 
@@ -192,6 +193,10 @@
           h('div', { class: 'passo-linha' }, h('span', { class: 'help' }, 'Sugerir para:'), selDest, opcoesDestino(p)),
           h('div', { class: 'passo-linha' }, h('span', { class: 'help' }, 'Prazo:'), selPrazo,
             h('input', { type: 'number', min: 0, max: 60, value: p.prazo.valor || 0, 'aria-label': 'Valor do prazo', class: 'curto', oninput: (e) => { p.prazo.valor = +e.target.value || 0; } })),
+          h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: !!p.assinar, onchange: (e) => { p.assinar = e.target.checked; desenharRoteiro(); } }),
+            'Pedir a assinatura do destinatário nos documentos em PDF', h('small', {}, ' (quem envia escolhe os documentos; o pedido já vem marcado)')),
+          p.assinar ? h('div', { class: 'passo-linha' }, h('span', { class: 'help' }, 'Assina como:'),
+            h('input', { 'aria-label': `Papel de quem assina na etapa ${i + 1}`, value: p.papel || '', maxlength: 60, list: 'papeis-assinatura', placeholder: 'Ex.: Ordenador de despesa', oninput: (e) => { p.papel = e.target.value; } })) : null,
           h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: !!p.arquivar, onchange: (e) => { p.arquivar = e.target.checked; } }), 'Etapa final: quem a recebe arquiva e finaliza o processo'),
           h('div', { class: 'passo-acoes' },
             h('button', { type: 'button', class: 'btn small', disabled: i === 0 || null, onclick: () => { a.roteiro.splice(i - 1, 0, a.roteiro.splice(i, 1)[0]); desenharRoteiro(); } }, '↑'),
@@ -220,16 +225,18 @@
       corpo: [
         h('div', { class: 'grid' }, campo('Nome do assunto', nome, { wide: true, obrigatorio: true }), campo('Tipo (agrupamento)', tipo, { wide: true })),
         campo('Descrição (aparece ao abrir o processo)', descricao, { full: true }),
-        campo('Como o conteúdo é preenchido', layout, { full: true, ajuda: 'É só o formato do conteúdo. “Formulário livre” traz texto e os campos abaixo e serve para a maioria dos processos (por exemplo, o relatório mensal do almoxarifado); “Retenções do mês – EFD-Reinf” traz a CI e exige o relatório do SCPI em anexo; “Comunicação” é a CI e o ofício em papel timbrado. Quem separa os processos nas pastas das caixas é o próprio assunto (o nome acima), não o formato.' }),
+        campo('Como o conteúdo é preenchido', layout, { full: true, ajuda: 'É só o formato do conteúdo. “Formulário livre” traz texto e os campos abaixo e serve para a maioria dos processos (por exemplo, o relatório mensal do almoxarifado); “Retenções do mês – EFD-Reinf” traz a CI e exige o relatório do SCPI em anexo; “Comunicação” é a CI e o ofício em papel timbrado; “Balancete mensal” é por UG e competência, com o balancete em PDF para o ordenador assinar. Quem separa os processos nas pastas das caixas é o próprio assunto (o nome acima), não o formato.' }),
         h('div', { class: 'grid' },
           h('label', { class: 'check' }, ativo, h('span', {}, 'Assunto ativo (pode ser aberto)')),
           h('label', { class: 'check' }, exige, h('span', {}, 'Exigir pelo menos um anexo para enviar')),
           h('label', { class: 'check' }, pula, h('span', {}, 'Permitir pular etapas do roteiro'))),
         h('div', { class: 'field full' }, h('span', { class: 'lbl' }, 'Prazo para elaborar e enviar (primeira etapa, do autor)'), h('div', { class: 'passo-linha' }, selPrazoAb, numPrazoAb)),
         h('div', { class: 'field full' }, h('span', { class: 'lbl' }, 'Quem pode abrir este assunto'),
+          h('label', { class: 'check' }, contadoresAb, h('span', {}, 'Contadores', h('small', {}, ' (perfil contador; por exemplo, o balancete mensal)'))),
           h('label', { class: 'check' }, gerentesAb, h('span', {}, 'Gerentes de GAF das UGs', h('small', {}, ' (cada um abre para as UGs que gerencia)'))),
           $setoresAb,
-          h('span', { class: 'help' }, 'Deixe tudo desmarcado para que qualquer usuário possa abrir. Marcando “Gerentes de GAF” ou setores, o assunto só é oferecido a eles (e ao contador); as demais pessoas não o veem no “Novo processo”. Nas retenções da EFD-Reinf, deixe tudo desmarcado ou marque “Gerentes de GAF das UGs” junto com os setores que também abrem o processo (por exemplo, a Liquidação).')),
+          h('span', { class: 'help' }, 'Deixe tudo desmarcado para que qualquer usuário possa abrir. Marcando “Contadores”, “Gerentes de GAF” ou setores, o assunto só é oferecido a eles (o contador sempre pode abrir); as demais pessoas não o veem no “Novo processo”. Nas retenções da EFD-Reinf, deixe tudo desmarcado ou marque “Gerentes de GAF das UGs” junto com os setores que também abrem o processo (por exemplo, a Liquidação).')),
+        h('datalist', { id: 'papeis-assinatura' }, RG.assinaturas.PAPEIS.map((x) => h('option', { value: x }))),
         h('div', { class: 'field full' }, h('span', { class: 'lbl' }, 'Roteiro (apenas sugere destinatário e prazo; quem encaminha escolhe livremente)'), $roteiro,
           h('button', { type: 'button', class: 'btn', onclick: () => { if (a.roteiro.length >= 20) return; a.roteiro.push(M.ROTEIRO_VAZIO()); desenharRoteiro(); } }, '+ Adicionar etapa')),
         h('div', { class: 'field full' }, h('span', { class: 'lbl' }, 'Campos adicionais (processo geral)'), $campos,
@@ -243,6 +250,7 @@
           if (!String(p.descricao).trim()) return `Descreva a etapa ${i + 1} do roteiro.`;
           if (['usuario', 'setor'].includes(p.destino.tipo) && !p.destino.id) return `Escolha ${p.destino.tipo === 'setor' ? 'o setor' : 'a pessoa'} da etapa ${i + 1}.`;
           if (p.arquivar && i < a.roteiro.length - 1) return `A etapa ${i + 1} finaliza o processo, mas há etapas depois dela.`;
+          if (p.assinar && !['usuario', 'ug_contador', 'ug_ordenador'].includes(p.destino.tipo)) return `Na etapa ${i + 1}, a assinatura só pode ser pedida a uma pessoa (o contador ou o ordenador da UG, ou uma pessoa escolhida), não a um setor.`;
         }
         for (let i = 0; i < a.campos.length; i++) {
           const c = a.campos[i];
@@ -270,23 +278,31 @@
         RG.toast(r.jaExistia ? 'O modelo das retenções da EFD-Reinf já está instalado.' : 'Modelo instalado: “Retenções do mês – EFD-Reinf”.');
       } catch (e) { RG.toast(e.message, 'erro'); }
     }
+    async function instalarBalancete() {
+      try {
+        const r = await F.instalarAssuntoBalancete();
+        RG.toast(r.jaExistia ? 'O modelo do balancete mensal já está instalado.' : 'Modelo instalado: “Balancete mensal – assinatura do ordenador”. Vincule o login do ordenador em cada UG (página Usuários e UGs).');
+      } catch (e) { RG.toast(e.message, 'erro'); }
+    }
     /** Quem pode abrir o assunto: todos, ou os setores marcados (setor inativo ou excluído fica em destaque). */
     function quemAbre(a) {
       const l = a.aberturaSetores || [];
-      if (!l.length && !a.aberturaGerentes) return 'Todos';
+      if (!l.length && !a.aberturaGerentes && !a.aberturaContadores) return 'Todos';
       return l.map((id) => {
         const s = est.setores.find((x) => x.id === id);
         if (!s) return h('span', { class: 'aviso-inline', title: 'Edite o assunto e desmarque este setor' }, 'setor excluído');
         return s.ativo === false ? h('span', { class: 'aviso-inline' }, (s.abrev || s.nome) + ' (inativo)') : (s.abrev || s.nome);
-      }).concat(a.aberturaGerentes ? ['gerentes de GAF'] : []).reduce((acc, x, i) => acc.concat(i ? [', ', x] : [x]), [h('span', { class: 'help' }, 'Só: ')]);
+      }).concat(a.aberturaContadores ? ['contadores'] : [], a.aberturaGerentes ? ['gerentes de GAF'] : []).reduce((acc, x, i) => acc.concat(i ? [', ', x] : [x]), [h('span', { class: 'help' }, 'Só: ')]);
     }
     function desenhar() {
       if (est.erro) { pagina($app, 'assuntos', 'Assuntos', '', null, h('div', { class: 'notice warn' }, est.erro)); return; }
       if (!est.assuntos || !est.setores || !est.usuarios) { pagina($app, 'assuntos', 'Assuntos', 'Modelos de processo dos Fluxos.', null, UI.carregando()); return; }
       const temReinf = est.assuntos.some((a) => a.layout === 'retencoes_reinf');
+      const temBalancete = est.assuntos.some((a) => a.layout === 'balancete');
       const ordem = est.assuntos.slice().sort((a, b) => cat(a.tipo, a.nome).localeCompare(cat(b.tipo, b.nome)));
       pagina($app, 'assuntos', 'Assuntos', 'Cada assunto é um modelo de processo: define o conteúdo, os campos e um roteiro que apenas sugere destinatários e prazos.',
         [!temReinf ? h('button', { type: 'button', class: 'btn', onclick: instalar }, 'Instalar modelo: Retenções EFD-Reinf') : null,
+          !temBalancete ? h('button', { type: 'button', class: 'btn', onclick: instalarBalancete }, 'Instalar modelo: Balancete mensal') : null,
           h('button', { type: 'button', class: 'btn primary', onclick: () => dialogoAssunto(est, null) }, '+ Novo assunto')],
         ordem.length ? h('div', { class: 'scroll-x' }, h('table', { class: 'tab-painel' },
           h('thead', {}, h('tr', {}, ['Assunto', 'Tipo', 'Conteúdo', 'Quem abre', 'Etapas', 'Situação', ''].map((t) => h('th', {}, t)))),
@@ -488,5 +504,98 @@
     return () => paradas.forEach((p) => p());
   }
 
-  RG.fluxosAdmin = { renderSetores, renderAssuntos, renderTimbrados };
+  // ---------- Modelos de carimbo (só o contador cadastra; todos usam no visualizador) ----------
+
+  const A = RG.assinaturas;
+  const EXEMPLO_CARIMBO = { data: '17/12/2026', hora: '10:30', nome: 'Nome de quem carimba', cargo: 'Cargo', setor: 'Setor', processo: 'Processo 15/2026', entidade: 'UG', documento: 'balancete.pdf' };
+
+  function previaCarimbo(m, escala) {
+    const t = A.tamCarimbo(m);
+    const s = escala || 1.4;
+    const marca = {
+      tipo: 'carimbo', pos: { p: 0, x: 0, y: 0, w: t.w, h: t.h }, titulo: A.resolver(m.titulo, EXEMPLO_CARIMBO),
+      linhas: (m.linhas || []).map((l) => A.resolver(l, EXEMPLO_CARIMBO)).filter(Boolean), cor: m.cor, borda: m.borda !== false, qr: !!m.qr, nome: '',
+    };
+    return h('div', { class: 'previa-carimbo', style: `width:${t.w * s}px;height:${t.h * s}px` }, RG.visualizador.elMarca(marca, s));
+  }
+
+  async function dialogoCarimbo(original) {
+    const novo = !original;
+    const m = Object.assign({ nome: '', titulo: '', linhas: [], cor: '#1F3864', borda: true, qr: false, largura: 160, altura: 56, ativo: true }, original || {});
+    const nome = h('input', { name: 'nome', required: true, maxlength: 80, value: m.nome, placeholder: 'Ex.: Recebido' });
+    const titulo = h('input', { name: 'titulo', required: true, maxlength: 60, value: m.titulo, placeholder: 'Ex.: RECEBIDO' });
+    const linhas = h('textarea', { name: 'linhas', rows: 4, maxlength: 1000, placeholder: 'Uma linha por linha do carimbo. Ex.:\nEm {data} às {hora}\n{nome}\n{cargo}' });
+    linhas.value = (m.linhas || []).join('\n');
+    const cor = h('input', { type: 'color', name: 'cor', value: /^#[0-9a-fA-F]{6}$/.test(m.cor) ? m.cor : '#1F3864' });
+    const largura = h('input', { type: 'number', name: 'largura', min: 60, max: 400, value: m.largura });
+    const altura = h('input', { type: 'number', name: 'altura', min: 30, max: 200, value: m.altura });
+    const borda = h('input', { type: 'checkbox', checked: m.borda !== false || null });
+    const qr = h('input', { type: 'checkbox', checked: !!m.qr || null });
+    const ativo = h('input', { type: 'checkbox', checked: m.ativo !== false || null });
+    const $previa = h('div', { class: 'previa-carimbo-caixa' });
+    const atual = () => ({
+      titulo: titulo.value, linhas: linhas.value.split('\n').map((l) => l.trim()).filter(Boolean).slice(0, 8), cor: cor.value,
+      borda: borda.checked, qr: qr.checked, largura: +largura.value || 160, altura: +altura.value || 56,
+    });
+    const redesenhar = () => { $previa.innerHTML = ''; por($previa, previaCarimbo(atual())); };
+    [titulo, linhas, cor, largura, altura, borda, qr].forEach((el) => { el.addEventListener('input', redesenhar); el.addEventListener('change', redesenhar); });
+    const r = await UI.dialogo({
+      titulo: novo ? 'Novo modelo de carimbo' : `Editar carimbo – ${m.nome}`, largo: true,
+      corpo: [
+        h('div', { class: 'grid' }, campo('Nome do modelo', nome, { wide: true, obrigatorio: true }), campo('Título (em destaque)', titulo, { wide: true, obrigatorio: true })),
+        campo('Linhas (até 8)', linhas, { full: true, ajuda: 'Variáveis: ' + A.VARIAVEIS.map(([k, v]) => `${k} (${v})`).join(', ') + '. São preenchidas na hora de carimbar.' }),
+        h('div', { class: 'grid' }, campo('Cor', cor), campo('Largura (pt)', largura), campo('Altura (pt)', altura)),
+        h('div', { class: 'grid' },
+          h('label', { class: 'check' }, borda, h('span', {}, 'Borda dupla')),
+          h('label', { class: 'check' }, qr, h('span', {}, 'QR code de conferência')),
+          h('label', { class: 'check' }, ativo, h('span', {}, 'Modelo ativo (aparece no visualizador)'))),
+        h('div', { class: 'field full' }, h('span', { class: 'lbl' }, 'Prévia (com dados de exemplo)'), $previa),
+      ],
+      aoAbrir: redesenhar,
+      botoes: [{ rotulo: 'Cancelar', valor: null }, { rotulo: novo ? 'Cadastrar modelo' : 'Salvar alterações', valor: true, primario: true, enviar: true }],
+      validar: async () => {
+        try { await F.salvarModeloCarimbo(Object.assign({ id: original && original.id, nome: nome.value, ativo: ativo.checked }, atual())); } catch (e) { return e.message; }
+        return null;
+      },
+    });
+    if (r) RG.toast(novo ? 'Modelo de carimbo cadastrado.' : 'Modelo de carimbo atualizado.');
+  }
+
+  function renderCarimbos($app) {
+    const est = { modelos: null, erro: null };
+    document.title = 'Carimbos – Fluxos';
+    const descricao = 'Modelos de carimbo aplicados nos documentos em PDF pelo visualizador dos Fluxos (RECEBIDO, CONFERIDO, VISTO…). Cada carimbo fica registrado num trâmite selado e pode ser conferido pelo código.';
+    async function instalar() {
+      try {
+        const n = await F.instalarModelosCarimbo();
+        RG.toast(n ? `${n} modelo(s) instalado(s).` : 'Os modelos padrão já estavam instalados.');
+      } catch (e) { RG.toast(e.message, 'erro'); }
+    }
+    async function alternar(m) {
+      try { await F.salvarModeloCarimbo(Object.assign({}, m, { ativo: m.ativo === false })); RG.toast(m.ativo === false ? 'Modelo ativado.' : 'Modelo desativado: os carimbos já aplicados continuam nos documentos.'); } catch (e) { RG.toast(e.message, 'erro'); }
+    }
+    function desenhar() {
+      if (est.erro) { pagina($app, 'carimbos', 'Carimbos', descricao, null, h('div', { class: 'notice warn' }, est.erro, ' Se as regras do Firestore foram atualizadas, republique-as no console do Firebase.')); return; }
+      if (!est.modelos) { pagina($app, 'carimbos', 'Carimbos', descricao, null, UI.carregando()); return; }
+      const faltam = A.MODELOS_PADRAO.some((p) => !est.modelos.some((m) => m.id === p.id));
+      pagina($app, 'carimbos', 'Carimbos', descricao,
+        [faltam ? h('button', { type: 'button', class: 'btn', onclick: instalar }, 'Instalar modelos padrão') : null,
+          h('button', { type: 'button', class: 'btn primary', onclick: () => dialogoCarimbo(null) }, '+ Novo modelo')],
+        est.modelos.length ? h('div', { class: 'scroll-x' }, h('table', { class: 'tab-painel' },
+          h('thead', {}, h('tr', {}, ['Modelo', 'Prévia', 'Situação', ''].map((x) => h('th', {}, x)))),
+          h('tbody', {}, est.modelos.map((m) => h('tr', {},
+            h('td', {}, h('strong', {}, m.nome), h('div', { class: 'help' }, (m.linhas || []).join(' · '))),
+            h('td', {}, previaCarimbo(m, 1)),
+            h('td', {}, m.ativo !== false ? h('span', { class: 'selo sit-ok' }, 'Ativo') : h('span', { class: 'selo' }, 'Inativo')),
+            h('td', { class: 'act' },
+              h('button', { type: 'button', class: 'btn small', onclick: () => dialogoCarimbo(m) }, 'Editar'),
+              h('button', { type: 'button', class: 'btn small', onclick: () => alternar(m) }, m.ativo !== false ? 'Desativar' : 'Ativar')))))))
+          : h('div', { class: 'empty-state' }, 'Nenhum modelo de carimbo cadastrado.', h('div', { class: 'help' }, 'Use “Instalar modelos padrão” (RECEBIDO, CONFERIDO, CONFERE COM O ORIGINAL e VISTO) ou crie um modelo novo.')));
+    }
+    desenhar();
+    const parar = F.assinarModelosCarimbo((l) => { est.modelos = l; desenhar(); }, (m) => { est.erro = m; desenhar(); });
+    return () => parar();
+  }
+
+  RG.fluxosAdmin = { renderSetores, renderAssuntos, renderTimbrados, renderCarimbos };
 })(window.RG = window.RG || {});

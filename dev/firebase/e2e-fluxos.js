@@ -10,7 +10,9 @@
  * membro responde; o gerente corrige e reencaminha ao contador; pausa e retomada; interessado; informação do
  * interessado; transmissão e arquivamento; selos, PDF, acompanhamento e adulteração detectada; um processo geral
  * com roteiro e campo obrigatório; e as comunicações (CI, ofício e despacho) em papel timbrado: timbrado importado de
- * um .docx, timbrado da UG, escolha do timbrado, PDF e Word, selo e PDF completo do processo.
+ * um .docx, timbrado da UG, escolha do timbrado, PDF e Word, selo e PDF completo do processo; e o balancete mensal: o
+ * contador assina no visualizador, junta a versão assinada no gov.br (PAdES), pede a assinatura da ordenadora, que
+ * assina em lote e devolve; carimbo aplicado e retirado; pedido avulso; PDF com as marcações e conferência pública.
  */
 const http = require('http');
 const fs = require('fs');
@@ -33,6 +35,7 @@ const ANA = { nome: 'Ana Contadora', email: 'ana.contadora@exemplo.gov.br', senh
 const BRUNO = { nome: 'Bruno Gerente', email: 'bruno.gaf@exemplo.gov.br', senha: 'SenhaDoBruno2026', perfil: 'gerente', cargo: 'Gerente de GAF' };
 const CARLA = { nome: 'Carla Contadora', email: 'carla.contadora@exemplo.gov.br', senha: 'SenhaDaCarla2026', perfil: 'master', cargo: 'Contadora' };
 const DIEGO = { nome: 'Diego Gerente', email: 'diego.gaf@exemplo.gov.br', senha: 'SenhaDoDiego2026', perfil: 'gerente', cargo: 'Gerente de GAF' };
+const ELISA = { nome: 'Elisa Ordenadora', email: 'elisa.ordenadora@exemplo.gov.br', senha: 'SenhaDaElisa2026', perfil: 'ordenador', cargo: 'Secretária Municipal de Saúde' };
 const COMP = '2026-11';
 
 const CONFIG = `window.RG_CONFIG = {
@@ -186,6 +189,41 @@ async function pdfReal(paginas, girar) {
   }
   return Buffer.from(await doc.save());
 }
+/** PDF assinado com um certificado fictício (PAdES simplificado, pelo openssl), como a versão assinada no gov.br. */
+function pdfAssinadoICP() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-pades-'));
+  const q = (n) => path.join(dir, n);
+  try {
+    execFileSync('openssl', ['genrsa', '-out', q('chave.pem'), '2048'], { stdio: 'ignore' });
+    execFileSync('openssl', ['req', '-new', '-x509', '-key', q('chave.pem'), '-out', q('cert.pem'), '-days', '30', '-subj', '/C=BR/O=ICP-Brasil/OU=Teste/CN=ASSINANTE DE TESTE:00000000000'], { stdio: 'ignore' });
+    const corpo = 'BT /F1 18 Tf 72 720 Td (Balancete assinado no gov.br - teste) Tj ET';
+    const TAM = 8192;
+    const ph = '/ByteRange [0 0000000000 0000000000 0000000000]';
+    const objs = [
+      '<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] /SigFlags 3 >> >>',
+      '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+      '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R /Resources << /Font << /F1 6 0 R >> >> /Annots [5 0 R] >>',
+      `<< /Length ${corpo.length} >>\nstream\n${corpo}\nendstream`,
+      '<< /Type /Annot /Subtype /Widget /FT /Sig /Rect [0 0 0 0] /T (Assinatura1) /P 3 0 R /V 7 0 R >>',
+      '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+      `<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /ETSI.CAdES.detached ${ph} /Contents <${'0'.repeat(TAM * 2)}> /M (D:20261217120000-04'00') >>`,
+    ];
+    let out = '%PDF-1.7\n';
+    const offs = [];
+    objs.forEach((o, i) => { offs.push(out.length); out += `${i + 1} 0 obj\n${o}\nendobj\n`; });
+    const xref = out.length;
+    out += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n` + offs.map((o) => String(o).padStart(10, '0') + ' 00000 n \n').join('');
+    out += `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+    const i = out.indexOf('/Contents <') + '/Contents '.length;
+    const j = out.indexOf('>', i) + 1;
+    const br = `/ByteRange [0 ${String(i).padStart(10, '0')} ${String(j).padStart(10, '0')} ${String(out.length - j).padStart(10, '0')}]`;
+    const buf = Buffer.from(out.replace(ph, br), 'latin1');
+    fs.writeFileSync(q('dados.bin'), Buffer.concat([buf.subarray(0, i), buf.subarray(j)]));
+    execFileSync('openssl', ['cms', '-sign', '-binary', '-in', q('dados.bin'), '-signer', q('cert.pem'), '-inkey', q('chave.pem'), '-outform', 'DER', '-out', q('sig.der'), '-md', 'sha256', '-nosmimecap'], { stdio: 'ignore' });
+    buf.write(fs.readFileSync(q('sig.der')).toString('hex').padEnd(TAM * 2, '0'), i + 1, 'latin1');
+    return buf;
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
 const PNG_1X1 = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
 let PDF = Buffer.from('%PDF-1.4\n% relatório de retenções de teste (SCPI)\n1 0 obj << /Type /Catalog >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF\n' + 'linha de dados '.repeat(400));
 
@@ -337,7 +375,7 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   await passos.nth(0).locator('select[aria-label="Prazo da etapa"]').selectOption('uteis');
   await passos.nth(0).locator('input.curto').fill('3');
   await passos.nth(1).locator('input[aria-label^="Descrição"]').fill('Arquivar após o atendimento');
-  await passos.nth(1).locator('input[type=checkbox]').check();
+  await passos.nth(1).locator('label.check', { hasText: 'Etapa final' }).locator('input[type=checkbox]').check();
   await d.locator('button:has-text("+ Adicionar campo")').click();
   await d.locator('.campo-ed input[aria-label^="Rótulo"]').fill('Quantidade');
   await d.locator('.campo-ed select[aria-label="Tipo do campo"]').selectOption('numero');
@@ -1510,6 +1548,298 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   await ana.locator('.homolog-off').waitFor();
   await esperar(async () => (await ler('/sistema/fluxos')).homologacao === false);
   afirmar((await logsDo('fluxos_homologacao')).length === 2, 'o contador desliga o modo homologação; ligar e desligar ficam no log');
+
+  // ===== 13. Balancete mensal: assinatura do ordenador, carimbos, visualizador e conferência pública =====
+  console.log('Balancete mensal: ordenador, assinaturas, carimbos e conferência pública');
+  const obj = (x) => Object.fromEntries(Object.entries(x.fields || {}).map(([k, v]) => [k, leitura(v)]));
+  const tramitesDe = async (id) => (await listar(`/fluxos/${id}/tramites`)).map(obj).sort((a, b) => a.seq - b.seq);
+  const arquivosDe = async (id) => (await listar(`/fluxos/${id}/arquivos`)).map((x) => Object.assign(obj(x), { id: x.name.split('/').pop() }));
+  const sobrepoe = (a, b) => a.p === b.p && a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+  await criarConta(ELISA);
+
+  // o contador vincula o login da ordenadora à UG
+  await ana.goto(BASE + '#/ugs');
+  await ana.locator('tr', { hasText: 'Fundo Municipal de Saúde' }).locator('button', { hasText: 'Editar' }).click();
+  d = dialogo(ana);
+  const selOrd = d.locator('select[name=ordenadorUid]');
+  afirmar((await selOrd.locator('option').nth(1).textContent()).startsWith(ELISA.nome), 'no cadastro da UG, quem tem o perfil “Ordenador de despesa” vem primeiro na escolha do login do ordenador');
+  await selOrd.selectOption(ELISA.uid);
+  afirmar((await d.locator('input[name=ordenadorNome]').inputValue()) === ELISA.nome, 'escolher o login preenche o nome do ordenador');
+  await d.locator('input[name=ordenadorCargo]').fill(ELISA.cargo);
+  await d.locator('button[type=submit]', { hasText: 'Salvar alterações' }).click();
+  await toast(ana, 'UG atualizada');
+  const gFMS = await esperar(async () => { const g = await ler('/ugs/ugFMS'); return g.ordenadorUid === ELISA.uid && g; });
+  afirmar(gFMS.ordenadorNome === ELISA.nome && gFMS.ordenadorCargo === ELISA.cargo, 'a UG FMS fica vinculada ao login da ordenadora, com nome e cargo');
+
+  // assunto do balancete e modelos de carimbo, instalados pela tela
+  await ana.goto(BASE + '#/assuntos');
+  await ana.locator('button', { hasText: 'Instalar modelo: Balancete mensal' }).click();
+  await toast(ana, 'Balancete mensal – assinatura do ordenador');
+  const asBal = await esperar(async () => { try { return await ler('/assuntos/balancete-mensal'); } catch (e) { return null; } });
+  afirmar(asBal.layout === 'balancete' && asBal.aberturaContadores === true && asBal.exigeAnexo === true && asBal.roteiro.length === 2
+    && asBal.roteiro[0].destino.tipo === 'ug_ordenador' && asBal.roteiro[0].assinar === true && asBal.roteiro[0].papel === 'Ordenador de despesa'
+    && asBal.roteiro[1].destino.tipo === 'ug_contador' && asBal.roteiro[1].arquivar === true, 'modelo do balancete instalado: abrem os contadores; etapa 1 = ordenador da UG, com pedido de assinatura; etapa 2 = contador, arquivar');
+  await ana.locator('tr', { hasText: 'Balancete mensal – assinatura do ordenador' }).locator('td', { hasText: 'contadores' }).waitFor();
+  ok('a lista de assuntos mostra que o balancete só é aberto pelos contadores');
+  await ana.goto(BASE + '#/carimbos');
+  await ana.locator('button', { hasText: 'Instalar modelos padrão' }).click();
+  await toast(ana, 'modelo(s) instalado(s)');
+  await esperar(async () => (await listar('/modelosCarimbo')).length === 4);
+  await ana.locator('tr', { hasText: 'Confere com o original' }).waitFor();
+  afirmar((await ler('/modelosCarimbo/conferido')).titulo === 'CONFERIDO' && (await ana.locator('.previa-carimbo').count()) >= 4, 'os quatro modelos de carimbo (RECEBIDO, CONFERIDO, CONFERE COM O ORIGINAL e VISTO) são instalados, com prévia');
+  await foto(ana, '32-carimbos');
+
+  // o gerente de GAF não abre o balancete
+  await bruno.goto(BASE + '#/fluxos');
+  await bruno.click('button:has-text("+ Novo processo")');
+  d = dialogo(bruno);
+  await d.locator('.notice.restritos', { hasText: 'Balancete mensal – assinatura do ordenador' }).waitFor();
+  afirmar((await d.locator('select[name=assunto] option', { hasText: 'Balancete' }).count()) === 0 && (await d.locator('.notice.restritos', { hasText: 'os contadores' }).count()) === 1, 'o gerente não abre o balancete (só os contadores), e o “Novo processo” diz por quê');
+  await d.locator('button', { hasText: 'Cancelar' }).click();
+
+  // o contador abre o balancete da FMS, anexa o PDF e o assina no visualizador
+  await ana.goto(BASE + '#/fluxos');
+  await ana.click('button:has-text("+ Novo processo")');
+  d = dialogo(ana);
+  await d.locator('select[name=assunto]').selectOption({ label: 'Balancete mensal – assinatura do ordenador' });
+  await d.getByText('Unidade gestora do balancete').waitFor();
+  await d.locator('select[name=ug]').selectOption('ugFMS');
+  await d.locator('input[name=competencia]').fill(COMP);
+  await d.locator('button[type=submit]').click();
+  await ana.locator('h1', { hasText: 'Balancete 11/2026 – FMS' }).waitFor();
+  const IDB = decodeURIComponent(ana.url().split('#/fluxos/')[1]);
+  f = await fluxo(IDB);
+  afirmar(f.layout === 'balancete' && f.ugId === 'ugFMS' && f.competencia === COMP && f.status === 'rascunho' && /Encaminho a Vossa Senhoria o balancete/.test(JSON.parse(f.dadosJSON).texto), 'balancete aberto pelo contador, com a mensagem ao ordenador já redigida');
+  const BAL = await pdfReal(2);
+  await ana.locator('section.card:has(h2:text-is("Anexos"))').locator('input[type=file]').first().setInputFiles({ name: 'balancete-11-2026-fms.pdf', mimeType: 'application/pdf', buffer: BAL });
+  const liOrig = (page) => page.locator('.lista-anexos > li').filter({ hasText: 'balancete-11-2026-fms.pdf' }).filter({ hasNotText: 'Versão assinada' });
+  await liOrig(ana).waitFor();
+  await ana.locator('.verificacao .n-ok', { hasText: 'Tudo preenchido' }).waitFor();
+  await liOrig(ana).locator('button', { hasText: 'Visualizar' }).click();
+  const vis = ana.locator('.vis');
+  await vis.locator('.vis-folha').nth(1).waitFor();
+  afirmar((await vis.locator('.vis-folha').count()) === 2 && (await vis.locator('.vis-fl', { hasText: 'Fl. 2/2' }).count()) === 1, 'o visualizador abre o PDF (pdf.js) com as folhas numeradas');
+  await vis.locator('.vis-aba', { hasText: /^Assinar$/ }).click();
+  await vis.locator('.vis-folha[data-pg="1"] .vis-marca.nova.assinatura').waitFor();
+  afirmar((await vis.locator('.vis-painel input[list=vis-papeis]').inputValue()) === 'Contador responsável', 'antes de assinar, o selo aparece na última folha, e o papel sugerido é “Contador responsável” (contador da UG)');
+  await foto(ana, '33-visualizador-assinar');
+  await vis.locator('.vis-painel input[type=password]').fill(ANA.senha);
+  await vis.locator('.vis-painel button', { hasText: 'Assinar com a senha' }).click();
+  await toast(ana, 'Documento assinado');
+  f = await aguardarSeq(IDB, 1);
+  const tA = (await tramitesDe(IDB)).find((t) => t.seq === 1);
+  const exA = JSON.parse(tA.extraJSON).assina;
+  afirmar(tA.tipo === 'assinatura' && tA.uid === ANA.uid && exA.papel === 'Contador responsável' && exA.sha256 === sha(BAL) && exA.pos.p === 1 && f.status === 'rascunho', 'a assinatura do contador é um trâmite selado, com o SHA-256 do documento e a posição na última folha');
+  const confA = await ler('/conferencias/' + exA.codigo);
+  afirmar(confA.tipo === 'assinatura' && confA.nome === ANA.nome && confA.sha256 === sha(BAL) && confA.fluxoId === IDB && confA.selo === tA.hash, 'a conferência pública (código e QR) é gravada junto com o trâmite');
+  await vis.locator('.vis-marca.assinatura:not(.nova)').waitFor();
+
+  // versão assinada no gov.br / ICP-Brasil (PAdES), juntada pelo visualizador
+  await vis.locator('.vis-aba', { hasText: /^Assinar$/ }).click();
+  await vis.locator('.notice.info', { hasText: 'Você assinou este documento' }).waitFor();
+  await vis.locator('.vis-icp summary').click();
+  const entICP = vis.locator('.vis-icp input[type=file]');
+  await entICP.setInputFiles({ name: 'balancete-sem-assinatura.pdf', mimeType: 'application/pdf', buffer: BAL });
+  await vis.locator('.vis-icp .n-erro', { hasText: 'não tem assinatura digital' }).waitFor();
+  ok('um PDF sem assinatura digital é recusado como versão assinada no gov.br/ICP-Brasil');
+  const ICP = pdfAssinadoICP();
+  await entICP.setInputFiles({ name: 'balancete-assinado-govbr.pdf', mimeType: 'application/pdf', buffer: ICP });
+  await vis.locator('.vis-icp .notice.info', { hasText: 'Versão assinada juntada' }).waitFor();
+  afirmar((await vis.locator('.vis-icp .pades .ok-inline', { hasText: 'está íntegro' }).count()) === 1 && (await vis.locator('.vis-icp .pades .ok-inline', { hasText: 'confere com a chave do certificado' }).count()) === 1
+    && (await vis.locator('.vis-icp .pades', { hasText: 'ASSINANTE DE TESTE' }).count()) === 1, 'a assinatura PAdES do PDF é lida no navegador: assinante, conteúdo íntegro e assinatura conferida com a chave do certificado');
+  await foto(ana, '34-versao-icp');
+  const versao = await esperar(async () => (await arquivosDe(IDB)).find((x) => x.versaoDe));
+  afirmar(versao.sha256 === sha(ICP) && versao.icp.integra === true && /ASSINANTE DE TESTE \(ICP-Brasil\)/.test(versao.icp.assinantes) && versao.tramite === null, 'a versão assinada fica anexada ao processo, ligada ao original, aguardando o selo do próximo trâmite');
+  await vis.locator('button', { hasText: '✕ Fechar' }).click();
+  await vis.waitFor({ state: 'detached' });
+  await ana.locator('.lista-anexos > li .anexo-assin', { hasText: 'Versão assinada (gov.br/ICP-Brasil)' }).waitFor();
+
+  // envio à ordenadora com o pedido de assinatura marcado pelo roteiro
+  await barra(ana, 'Enviar').click();
+  d = dialogo(ana);
+  await d.locator('.sug-roteiro', { hasText: ELISA.nome }).waitFor();
+  const bp = d.locator('.bloco-pedido');
+  afirmar(await bp.locator('input[name=pedirAssinatura]').isChecked() && (await bp.locator(`input[aria-label="Papel de ${ELISA.nome}"]`).inputValue()) === 'Ordenador de despesa', 'ao enviar, o roteiro sugere a ordenadora e já marca o pedido de assinatura como “Ordenador de despesa”');
+  afirmar(await bp.locator('label.check', { hasText: 'balancete-11-2026-fms.pdf' }).locator('input').isChecked() && !(await bp.locator('label.check', { hasText: 'balancete-assinado-govbr.pdf' }).locator('input').isChecked()), 'o pedido marca o balancete, e não a versão já assinada no gov.br');
+  await foto(ana, '35-envio-com-pedido');
+  await assinar(ana, ANA.senha, 'Assinar e enviar');
+  await toast(ana, 'Processo enviado');
+  f = await aguardarSeq(IDB, 2);
+  afirmar(f.status === 'tramitando' && f.etapa === 1 && f.emCaixaDe.join() === ELISA.uid && (f.assinar || []).join() === ELISA.uid && f.acesso.includes(ELISA.uid), 'balancete enviado à ordenadora, que fica na lista de quem deve assinar');
+  const arqsEnv = await arquivosDe(IDB);
+  afirmar(arqsEnv.find((x) => !x.versaoDe).tramite === 1 && arqsEnv.find((x) => x.versaoDe).tramite === 2, 'o balancete foi selado pela própria assinatura (trâmite 1), e a versão assinada no gov.br, pelo envio');
+
+  // a ordenadora: só os Fluxos; assina em lote pela aba “Para assinar” e devolve ao contador
+  const elisa = await novaPagina(browser, 'elisa');
+  await entrar(elisa, ELISA);
+  await elisa.waitForURL((url) => url.hash === '#/fluxos');
+  afirmar((await elisa.locator('.topnav a', { hasText: /^(Relatórios|Acompanhamento|Timbrados)$/ }).count()) === 0, 'a ordenadora vê só os Fluxos (sem Relatórios, Acompanhamento e Timbrados)');
+  const abaAss = elisa.locator('.pasta-assinar');
+  await abaAss.locator('.badge', { hasText: '1' }).waitFor();
+  ok('a aba “✍ Para assinar” mostra o balancete à espera da assinatura');
+  await abaAss.click();
+  await linhaDe(elisa, IDB).waitFor();
+  await foto(elisa, '36-para-assinar');
+  await linhaDe(elisa, IDB).locator('td.col-sel input').check();
+  await elisa.locator('.lote button.assinar-lote').click();
+  d = dialogo(elisa);
+  await d.locator('h2', { hasText: 'Assinar 1 documento(s)' }).waitFor();
+  afirmar((await d.locator('input[name=cargo]').inputValue()) === ELISA.cargo && (await d.locator('.lote-docs li', { hasText: 'como Ordenador de despesa' }).count()) >= 1 && await d.locator('input[name=devolver]').isChecked(),
+    'o lote lista o documento e o papel pedido, traz o cargo da ordenadora na UG e já marca “devolver a quem pediu”');
+  await foto(elisa, '37-assinar-lote');
+  await assinar(elisa, ELISA.senha, 'Assinar 1 documento(s)');
+  d = dialogo(elisa);
+  await d.locator('h2', { hasText: 'Assinatura em lote' }).waitFor();
+  afirmar((await d.locator('.notice', { hasText: '1 documento(s) assinado(s).' }).count()) === 1 && (await d.locator('li', { hasText: `encaminhado a ${ANA.nome}` }).count()) === 1, 'a assinatura em lote assina com uma só senha e encaminha o balancete de volta ao contador (etapa seguinte do roteiro)');
+  await d.locator('button', { hasText: 'Fechar' }).click();
+  f = await esperar(async () => { const x = await fluxo(IDB); return x.emCaixaDe.join() === ANA.uid && !(x.assinar || []).length && x; });
+  let tsB = await tramitesDe(IDB);
+  const tE = tsB.find((t) => t.tipo === 'assinatura' && t.uid === ELISA.uid);
+  const exE = JSON.parse(tE.extraJSON).assina;
+  afirmar(exE.papel === 'Ordenador de despesa' && tE.cargo === ELISA.cargo && exE.sha256 === sha(BAL) && exE.pos.p === 1 && !sobrepoe(exE.pos, exA.pos) && f.etapa === 2
+    && tsB.some((t) => t.tipo === 'encaminhamento' && t.uid === ELISA.uid && t.seq === tE.seq + 1), 'a assinatura da ordenadora vai para a última folha sem sobrepor a do contador, e o encaminhamento vem logo depois (etapa 2)');
+  await elisa.locator('.pasta-assinar').waitFor({ state: 'detached' }).catch(() => {});
+
+  // o contador vê as assinaturas, aplica e retira um carimbo e pede outra assinatura (avulsa)
+  await ana.goto(BASE + '#/fluxos/' + IDB);
+  await esperar(async () => (await tramitesDe(IDB)).some((t) => t.tipo === 'recebimento' && t.uid === ANA.uid));
+  await liOrig(ana).locator('.anexo-assin', { hasText: `${ELISA.nome} (Ordenador de despesa)` }).waitFor();
+  afirmar((await liOrig(ana).locator('.anexo-assin', { hasText: `${ANA.nome} (Contador responsável)` }).count()) === 1, 'o cartão Anexos mostra quem assinou o balancete e em que papel');
+  await liOrig(ana).locator('button', { hasText: 'Visualizar' }).click();
+  await vis.locator('.vis-marca.assinatura').nth(1).waitFor();
+  await vis.locator('.vis-aba', { hasText: /^Carimbos$/ }).click();
+  await vis.locator('.vis-painel select').selectOption({ label: 'Conferido' });
+  await vis.locator('.vis-marca.nova.carimbo', { hasText: 'CONFERIDO' }).waitFor();
+  await vis.locator('.vis-painel input[type=password]').fill(ANA.senha);
+  await vis.locator('.vis-painel button', { hasText: 'Carimbar' }).click();
+  await toast(ana, 'Carimbo CONFERIDO aplicado');
+  const tC = await esperar(async () => (await tramitesDe(IDB)).find((t) => t.tipo === 'carimbo' && JSON.parse(t.extraJSON).carimbo));
+  const exC = JSON.parse(tC.extraJSON).carimbo;
+  afirmar(exC.titulo === 'CONFERIDO' && exC.linhas.some((l) => l.includes(ANA.nome)) && !sobrepoe(exC.pos, exA.pos) && !sobrepoe(exC.pos, exE.pos) && (await ler('/conferencias/' + exC.codigo)).tipo === 'carimbo', 'o carimbo CONFERIDO (com nome e data resolvidos) é selado, não cobre as assinaturas e tem conferência pública');
+  await vis.locator('.vis-marca.carimbo:not(.nova)').waitFor();
+  await foto(ana, '38-carimbo');
+  await vis.locator('.vis-aba', { hasText: /^Assinaturas$/ }).click();
+  await vis.locator('.vis-lista button', { hasText: 'Retirar' }).click();
+  d = dialogo(ana);
+  await d.locator('input[name=motivo]').fill('Teste de retirada');
+  await assinar(ana, ANA.senha, 'Assinar e retirar');
+  await toast(ana, 'Carimbo retirado');
+  await vis.locator('.vis-marca.carimbo').waitFor({ state: 'detached' });
+  afirmar((await tramitesDe(IDB)).some((t) => t.tipo === 'carimbo' && JSON.parse(t.extraJSON).remove === tC.seq), 'quem pôs o carimbo o retira, e a retirada também fica registrada na tramitação');
+  await vis.locator('button', { hasText: '✕ Fechar' }).click();
+
+  await menu(ana, 'Mais', 'Pedir assinatura…');
+  d = dialogo(ana);
+  await d.locator('select[aria-label="Acrescentar quem assina"]').selectOption(BRUNO.uid);
+  await d.locator(`input[aria-label="Papel de ${BRUNO.nome}"]`).fill('Gerente de Administração e Finanças');
+  await d.locator('textarea[name=texto]').fill('Favor assinar o balancete como gerente de GAF.');
+  await assinar(ana, ANA.senha, 'Assinar e pedir');
+  await toast(ana, 'Pedido de assinatura registrado');
+  f = await esperar(async () => { const x = await fluxo(IDB); return (x.assinar || []).join() === BRUNO.uid && x; });
+  afirmar(f.acesso.includes(BRUNO.uid) && f.emCaixaDe.join() === ANA.uid, 'o pedido avulso dá acesso ao gerente para assinar, e o processo continua com o contador');
+
+  // o gerente assina pelo aviso “Assinatura pendente”
+  await bruno.goto(BASE + '#/fluxos/' + IDB);
+  const avB = bruno.locator('.aviso-assinar');
+  await avB.waitFor();
+  await avB.locator('button', { hasText: 'Abrir e assinar' }).click();
+  const visB = bruno.locator('.vis');
+  await visB.locator('.vis-marca.nova.assinatura').waitFor();
+  afirmar((await visB.locator('.vis-painel input[list=vis-papeis]').inputValue()) === 'Gerente de Administração e Finanças', 'o aviso “Assinatura pendente” abre o visualizador na aba Assinar, com o papel pedido');
+  await visB.locator('.vis-painel input[type=password]').fill(BRUNO.senha);
+  await visB.locator('.vis-painel button', { hasText: 'Assinar com a senha' }).click();
+  await toast(bruno, 'Documento assinado');
+  f = await esperar(async () => { const x = await fluxo(IDB); return !(x.assinar || []).length && x; });
+  const exBr = JSON.parse((await tramitesDe(IDB)).find((t) => t.tipo === 'assinatura' && t.uid === BRUNO.uid).extraJSON).assina;
+  afirmar(exBr.pos.p === 1 && !sobrepoe(exBr.pos, exA.pos) && !sobrepoe(exBr.pos, exE.pos), 'aberto direto na aba Assinar, o selo do gerente vai para a última folha, sem sobrepor as outras assinaturas');
+  await visB.locator('button', { hasText: '✕ Fechar' }).click();
+  await avB.waitFor({ state: 'detached' });
+  ok('depois de assinar, o aviso some e ninguém mais está na lista de quem deve assinar');
+
+  // PDF com as marcações e PDF completo do processo
+  await ana.goto(BASE + '#/fluxos/' + IDB);
+  await liOrig(ana).locator('.anexo-assin', { hasText: BRUNO.nome }).waitFor();
+  await liOrig(ana).locator('button', { hasText: 'Visualizar' }).click();
+  await vis.locator('.vis-marca.assinatura').nth(2).waitFor();
+  const marc = await baixar(ana, async () => { await vis.locator('.menu-susp > button', { hasText: 'Baixar' }).click(); await ana.locator('.menu-susp-lista:not([hidden]) button', { hasText: 'PDF com as marcações' }).click(); });
+  const txtM = await pdfTexto(marc.bytes, 'fluxos-balancete-com-marcacoes.pdf');
+  afirmar(marc.nome.endsWith('-com-marcacoes.pdf') && (txtM.match(/ASSINADO ELETRONICAMENTE/g) || []).length === 3 && txtM.includes(ELISA.nome) && txtM.includes(BRUNO.nome) && /Fl\. 2\/2/.test(txtM) && txtM.includes('CONTEUDO-ORIGINAL pagina 2') && !txtM.includes('CONFERIDO'),
+    'o PDF com as marcações traz o conteúdo original, as três assinaturas, as folhas numeradas e não traz o carimbo retirado');
+  await vis.locator('button', { hasText: '✕ Fechar' }).click();
+  const compB = await baixar(ana, async () => { await ana.locator('.barra-processo .menu-susp > button', { hasText: 'Mais' }).click(); await ana.locator('.menu-susp-lista:not([hidden]) button', { hasText: 'Baixar PDF do processo' }).click(); });
+  const txtCB = await pdfTexto(compB.bytes, 'fluxos-balancete-completo.pdf');
+  afirmar(txtCB.includes("Assinaturas e carimbos nos documentos") && /ASSINADO ELETRONICAMENTE/.test(txtCB) && txtCB.includes("Fls.") && txtCB.includes("Balancete assinado no gov.br"), 'o PDF completo do processo lista as assinaturas e os carimbos, desenha os selos no balancete e inclui a versão assinada no gov.br');
+
+  // arquivamento pelo contador (última etapa do roteiro)
+  await menu(ana, 'Arquivar', 'Arquivar e finalizar');
+  await dialogo(ana).locator('textarea[name=texto]').fill('Balancete assinado pela ordenadora. Arquivado.');
+  await assinar(ana, ANA.senha, 'Assinar e arquivar');
+  await toast(ana, 'Processo arquivado');
+  f = await esperar(async () => { const x = await fluxo(IDB); return x.status === 'arquivado' && x; });
+  ok('o contador arquiva o balancete assinado');
+
+  // conferência pública, sem login
+  const pub = await novaPagina(browser, 'publico');
+  await pub.goto(BASE + '#/c/' + exE.codigo);
+  await pub.locator('.conf-ok .notice', { hasText: 'Assinatura eletrônica registrada' }).waitFor();
+  afirmar((await pub.locator('.conf-ok dd', { hasText: ELISA.nome }).count()) === 1 && (await pub.locator('.conf-ok dd', { hasText: 'Ordenador de despesa' }).count()) === 1 && (await pub.locator('.conf-ok code.hash', { hasText: sha(BAL) }).count()) === 1 && (await pub.locator('.topnav').count()) === 0,
+    'a página pública de conferência (sem login) mostra quem assinou, em que papel e o SHA-256 do original');
+  await foto(pub, '39-conferencia-publica');
+  const entConf = pub.locator('.conf-ok input[type=file]');
+  await entConf.setInputFiles({ name: 'balancete-11-2026-fms.pdf', mimeType: 'application/pdf', buffer: BAL });
+  await pub.locator('.conf-ok .notice', { hasText: 'Arquivo idêntico' }).waitFor();
+  await entConf.setInputFiles({ name: 'balancete-com-marcacoes.pdf', mimeType: 'application/pdf', buffer: marc.bytes });
+  await pub.locator('.conf-ok .notice', { hasText: 'não é o original' }).waitFor();
+  ok('a conferência do arquivo: o original confere; o PDF com as marcações não (a conferência é sempre com o original)');
+  await pub.locator('input[name=codigo]').fill('ABCD-EFGH-JK23');
+  await pub.locator('.conf-form button[type=submit]').click();
+  await pub.locator('.conf-res .notice', { hasText: 'Nenhum documento foi encontrado' }).waitFor();
+  await pub.locator('input[name=codigo]').fill('123');
+  await pub.locator('.conf-form button[type=submit]').click();
+  await pub.locator('.conf-res .notice', { hasText: 'Código inválido' }).waitFor();
+  ok('código desconhecido e código inválido são informados');
+
+  // acompanhamento mensal do balancete
+  await ana.goto(BASE + '#/fluxos');
+  await ana.locator('.caixa-aba', { hasText: 'Acompanhamento mensal' }).click();
+  await ana.locator('select[aria-label=Rotina]').selectOption('balancete');
+  await ana.locator('input[aria-label=Competência]').fill(COMP);
+  const linhaBalFMS = ana.locator('table.tab-painel tr', { hasText: 'FMS – Fundo Municipal de Saúde' });
+  await linhaBalFMS.locator('td', { hasText: ELISA.nome }).waitFor();
+  afirmar((await linhaBalFMS.locator('td', { hasText: 'concluído' }).count()) >= 1 && (await ana.locator('table.tab-painel tr', { hasText: 'FME – Fundo Municipal de Educação' }).locator('td', { hasText: 'não definido' }).count()) >= 1,
+    'o acompanhamento mensal do balancete mostra o ordenador de cada UG, a FMS concluída e a FME sem ordenador definido');
+  await foto(ana, '40-acompanhamento-balancete');
+
+  // balancete da FME (sem ordenador): assinado no rascunho e excluído fora da homologação, com a conferência
+  await ana.locator('.caixa-aba', { hasText: 'Minha caixa' }).click();
+  await ana.click('button:has-text("+ Novo processo")');
+  d = dialogo(ana);
+  await d.locator('select[name=assunto]').selectOption({ label: 'Balancete mensal – assinatura do ordenador' });
+  await d.locator('select[name=ug]').selectOption('ugFME');
+  await d.locator('input[name=competencia]').fill('2026-10');
+  await d.locator('.notice', { hasText: 'ainda não tem o login do ordenador' }).waitFor();
+  await d.locator('button[type=submit]').click();
+  await ana.locator('h1', { hasText: 'Balancete 10/2026 – FME' }).waitFor();
+  const IDB2 = decodeURIComponent(ana.url().split('#/fluxos/')[1]);
+  await ana.locator('.notice.warn', { hasText: 'ainda não tem o login do ordenador' }).waitFor();
+  ok('sem ordenador vinculado à UG, o “Novo processo” e a página do balancete avisam');
+  const BAL2 = await pdfReal(1);
+  await ana.locator('section.card:has(h2:text-is("Anexos"))').locator('input[type=file]').first().setInputFiles({ name: 'balancete-10-2026-fme.pdf', mimeType: 'application/pdf', buffer: BAL2 });
+  await ana.locator('.lista-anexos > li', { hasText: 'balancete-10-2026-fme.pdf' }).locator('button', { hasText: 'Visualizar' }).click();
+  await vis.locator('.vis-folha').first().waitFor();
+  await vis.locator('.vis-aba', { hasText: /^Assinar$/ }).click();
+  await vis.locator('.vis-painel input[type=password]').fill(ANA.senha);
+  await vis.locator('.vis-painel button', { hasText: 'Assinar com a senha' }).click();
+  await toast(ana, 'Documento assinado');
+  await aguardarSeq(IDB2, 1);
+  const cod2 = JSON.parse((await tramitesDe(IDB2)).find((t) => t.seq === 1).extraJSON).assina.codigo;
+  afirmar(await existe('/conferencias/' + cod2), 'a assinatura no rascunho também grava a conferência pública');
+  await vis.locator('button', { hasText: '✕ Fechar' }).click();
+  await menu(ana, 'Mais', 'Excluir o processo…');
+  await assinar(ana, ANA.senha, 'Excluir definitivamente');
+  await toast(ana, 'Processo excluído');
+  await esperar(async () => !(await existe('/fluxos/' + IDB2)) && !(await existe('/conferencias/' + cod2)));
+  afirmar(await existe('/conferencias/' + exE.codigo), 'o rascunho assinado e nunca enviado é excluído fora da homologação, com a conferência dele; as dos outros processos continuam');
 
   const inesperados = toastsErro.filter((t) => !/Senha incorreta/.test(t));
   afirmar(!inesperados.length, 'nenhum aviso de erro inesperado durante o roteiro' + (inesperados.length ? ': ' + inesperados.join(' | ') : ''));

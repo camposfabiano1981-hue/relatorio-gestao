@@ -12,12 +12,13 @@
   const M = RG.fluxosModelos;
   const UI = RG.ui;
   const Sel = RG.selo;
+  const A = RG.assinaturas;
   const X = RG.fluxosUI;
   const { por, cat, kb, mono, EXTENSOES } = X;
 
   function renderProcesso($app, id) {
     const u = N.usuario();
-    const est = { f: null, tramites: [], arquivos: [], vistas: [], setores: null, ugs: null, assuntos: null, timbrados: null };
+    const est = { f: null, tramites: [], arquivos: [], vistas: [], setores: null, ugs: null, assuntos: null, timbrados: null, modelos: [] };
     const carregou = { f: false, t: false, a: false, s: false, g: false, as: false, tb: false };
     let dados = null; // conteúdo em edição
     let tituloEd = ''; // título em edição (assuntos de layout geral)
@@ -25,6 +26,7 @@
     const meus = new Set(); // conteúdos que esta tela gravou (para ignorar o eco do servidor)
     let timer = null, salvando = null, modoEd = null, jsonExibido = null, marcado = false, fechada = false;
     let homolog = false; // modo homologação (só o contador acompanha): exclusão de processo já enviado
+    let vis = null; // visualizador de documentos aberto
     document.title = 'Processo – Fluxos';
 
     const $cab = h('div'), $aviso = h('div'), $barra = h('div', { class: 'pag-acoes acoes-fluxo barra-processo' });
@@ -59,6 +61,9 @@
       const t = est.tramites.find((x) => x.uid === uid);
       return t ? t.nome : 'usuário';
     }
+    const tipoArq = (a) => RG.fluxosPDF.tipoDe(a);
+    const ehPdf = (a) => tipoArq(a) === 'pdf';
+    const nomeArq = (aid) => (est.arquivos.find((x) => x.id === aid) || {}).arquivo || 'documento';
     const ultimoSelado = () => { for (let i = est.tramites.length - 1; i >= 0; i--) if (est.tramites[i].dadosJSON != null) return est.tramites[i].dadosJSON; return null; };
 
     // --- Salvamento do conteúdo ---
@@ -97,6 +102,7 @@
       if (!est.f) { X.erroPagina($app, 'Processo não encontrado ou sem permissão de acesso.'); return; }
       if (!marcado) { marcado = true; F.marcarVisto(est.f); }
       desenharCab(); desenharAvisos(); desenharBarra(); desenharRoteiro(); desenharPartic(); desenharAnexos(); desenharLinha();
+      if (vis && vis.aberto) vis.atualizar();
       registrarRecebimentos();
       const ed = av().editar === null;
       const remoto = est.f.dadosJSON !== salvoJSON && !meus.has(est.f.dadosJSON);
@@ -141,6 +147,18 @@
       }
       if (f.status === 'rascunho' && f.layout === 'retencoes_reinf' && est.ugs && !F.resolverDestino({ tipo: 'ug_contador' }, f, ctxRoteiro()).length) {
         por($aviso, h('div', { class: 'notice warn' }, 'Esta UG ainda não tem contador responsável (definido em UGs): o roteiro não tem destinatário sugerido, mas você pode escolher o destinatário ao enviar.'));
+      }
+      if (f.layout === 'balancete' && f.status !== 'arquivado' && est.ugs && !F.resolverDestino({ tipo: 'ug_ordenador' }, f, ctxRoteiro()).length) {
+        por($aviso, h('div', { class: 'notice warn' }, 'Esta UG ainda não tem o login do ordenador de despesa (definido em UGs, campo “Login do ordenador”): o roteiro não sabe a quem pedir a assinatura. Cadastre o ordenador com o perfil “Ordenador de despesa” e vincule-o à UG.'));
+      }
+      const pend = A.pendentesDe(est.tramites, u.uid).filter((p) => est.arquivos.some((x) => x.id === p.arquivo));
+      if (pend.length && f.status === 'tramitando' && !f.excluindo) {
+        const motivo = av().assinatura;
+        por($aviso, h('div', { class: 'notice info aviso-assinar' }, h('strong', {}, 'Assinatura pendente. '),
+          `${pend[0].pedido.porNome} pediu a sua assinatura em: `,
+          pend.map((p, i) => [i ? '; ' : '', h('strong', {}, nomeArq(p.arquivo)), p.papel ? ` (como ${p.papel})` : '']), '. ',
+          motivo ? h('span', { class: 'help' }, motivo)
+            : h('button', { type: 'button', class: 'btn small primary', onclick: () => abrirVisualizador(pend[0].arquivo, 'assinar') }, pend.length > 1 ? 'Abrir e assinar o primeiro' : 'Abrir e assinar')));
       }
       const selado = ultimoSelado();
       if (f.status !== 'rascunho' && selado != null && selado !== f.dadosJSON) {
@@ -227,6 +245,7 @@
       if (itensArq.length) por($barra, X.menuSuspenso('Arquivar', itensArq));
 
       const mais = [];
+      if (a.pedido === null && est.arquivos.some(ehPdf)) mais.push({ rotulo: 'Pedir assinatura…', acao: acaoPedido });
       if (a.interessado === null) mais.push({ rotulo: 'Adicionar interessado', acao: acaoInteressado });
       if (a.prazo === null) mais.push({ rotulo: 'Alterar prazo', acao: acaoPrazo });
       if (a.cancelamento === null) mais.push({ rotulo: 'Cancelar o último trâmite', acao: acaoCancelar, perigo: true });
@@ -253,7 +272,7 @@
 
     function acaoPorQue() {
       const a = av();
-      const ordem = ['envio', 'encaminhamento', 'resposta', 'informacao', 'pausa', 'retomada', 'arquivamento', 'desarquivamento', 'cancelamento', 'interessado', 'prazo', 'editar', 'anexar', 'descartar', 'excluir'];
+      const ordem = ['envio', 'encaminhamento', 'resposta', 'informacao', 'assinatura', 'pedido', 'carimbo', 'pausa', 'retomada', 'arquivamento', 'desarquivamento', 'cancelamento', 'interessado', 'prazo', 'editar', 'anexar', 'descartar', 'excluir'];
       return UI.dialogo({
         titulo: 'Por que não vejo uma ação?', largo: true,
         corpo: [h('p', { class: 'help' }, 'Cada ação depende da situação do processo e de você estar com ele (na sua caixa ou na de um setor seu).'),
@@ -380,6 +399,88 @@
     const textoDespacho = () => campoTexto('Texto do despacho', { obrigatorio: true, min: 10, dica: 'Ex.: Ao Setor de Contabilidade, para os registros cabíveis.' });
 
     // Enviar / Encaminhar / Responder: escolha de destinatários, cópia, prazo e etapa do roteiro.
+    /**
+     * Pedido de assinatura nos documentos em PDF, junto com o envio, o encaminhamento ou a resposta (ou sozinho, em
+     * "Pedir assinatura…"). pre = [{ uid, nome, papel }] já marcados (pelo roteiro). o = { sempre, novo (há campo de
+     * anexo novo no diálogo) }. Devolve { el, definir(pre), conferir(form) → mensagem, ler(novos) → pedidos | null }.
+     */
+    let dlPapeis = 0;
+    function blocoPedidos(opcoes, pre, o) {
+      o = o || {};
+      const pessoas = opcoes.filter((x) => x.tipo === 'usuario');
+      const pdfs = est.arquivos.filter(ehPdf);
+      // a versão assinada no gov.br/ICP (versaoDe) já tem assinatura: não entra marcada no pedido
+      const originais = pdfs.filter((a) => !a.versaoDe);
+      const st = { ativo: !!o.sempre || pre.length > 0, docs: new Set(originais.map((a) => a.id)), lista: pre.map((x) => Object.assign({}, x)), ordem: 'livre' };
+      if (o.novo && !originais.length) st.docs.add('__novo__');
+      const idDl = `papeis-proc-${++dlPapeis}`;
+      const chk = h('input', { type: 'checkbox', name: 'pedirAssinatura', checked: st.ativo || null });
+      const $corpo = h('div', { class: 'pedido-corpo' });
+      chk.addEventListener('change', () => { st.ativo = chk.checked; desenhar(); });
+      function desenhar() {
+        $corpo.innerHTML = '';
+        $corpo.hidden = !st.ativo;
+        if (!st.ativo) return;
+        const marcaDoc = (id, rotulo) => h('label', { class: 'check' }, h('input', { type: 'checkbox', value: id, checked: st.docs.has(id) || null,
+          onchange: (e) => { if (e.target.checked) st.docs.add(id); else st.docs.delete(id); } }), rotulo);
+        const livres = pessoas.filter((p) => !st.lista.some((x) => x.uid === p.id));
+        const add = h('select', { 'aria-label': 'Acrescentar quem assina' }, h('option', { value: '' }, '+ acrescentar quem assina…'),
+          livres.map((p) => h('option', { value: p.id }, p.nome + (p.detalhe ? ` – ${p.detalhe}` : ''))));
+        add.addEventListener('change', () => {
+          const p = pessoas.find((x) => x.id === add.value);
+          if (p && st.lista.length < 8) st.lista.push({ uid: p.id, nome: p.nome, papel: '' });
+          desenhar();
+        });
+        const ordem = h('select', { name: 'ordemAssinatura', 'aria-label': 'Ordem das assinaturas' },
+          h('option', { value: 'livre', selected: st.ordem === 'livre' || null }, 'Todos podem assinar ao mesmo tempo'),
+          h('option', { value: 'seq', selected: st.ordem === 'seq' || null }, 'Um de cada vez, na ordem da lista'));
+        ordem.addEventListener('change', () => { st.ordem = ordem.value; });
+        por($corpo,
+          h('div', { class: 'lbl' }, 'Documentos'),
+          h('div', { class: 'lista-checks' }, pdfs.map((a) => marcaDoc(a.id, a.arquivo + (a.tramite == null ? ' (aguardando selo)' : ''))),
+            o.novo ? marcaDoc('__novo__', 'O arquivo escolhido no campo “Anexo” abaixo (se for PDF)') : null),
+          !pdfs.length && !o.novo ? h('p', { class: 'help' }, 'Não há documento em PDF neste processo.') : null,
+          h('div', { class: 'lbl' }, 'Quem assina'),
+          st.lista.length ? h('ol', { class: 'lista-assinantes' }, st.lista.map((x, i) => h('li', {},
+            h('span', { class: 'membro-nome' }, x.nome),
+            h('input', { 'aria-label': `Papel de ${x.nome}`, value: x.papel || '', maxlength: 60, list: idDl, placeholder: 'Assina como (ex.: Ordenador de despesa)', oninput: (e) => { x.papel = e.target.value; } }),
+            h('button', { type: 'button', class: 'btn small', disabled: i === 0 || null, title: 'Subir', onclick: () => { st.lista.splice(i - 1, 0, st.lista.splice(i, 1)[0]); desenhar(); } }, '↑'),
+            h('button', { type: 'button', class: 'btn small danger', onclick: () => { st.lista.splice(i, 1); desenhar(); } }, 'Tirar'))))
+            : h('p', { class: 'help' }, 'Ninguém escolhido.'),
+          st.lista.length < 8 ? add : null,
+          h('label', { class: 'field' }, h('span', { class: 'lbl' }, 'Ordem'), ordem),
+          h('p', { class: 'help' }, 'Quem assina ganha acesso ao processo e o vê na aba “Para assinar” da caixa. Assina-se abrindo o documento no visualizador (com a senha); o selo de assinatura com o código e o QR code de conferência é desenhado no PDF.'));
+      }
+      desenhar();
+      return {
+        el: h('fieldset', { class: 'bloco-pedido' }, h('legend', {}, 'Pedido de assinatura'),
+          o.sempre ? null : h('label', { class: 'check' }, chk, 'Pedir assinatura nos documentos em PDF'), $corpo,
+          h('datalist', { id: idDl }, A.PAPEIS.map((x) => h('option', { value: x })))),
+        definir(l) { st.lista = l.map((x) => Object.assign({}, x)); st.ativo = st.ativo || l.length > 0; chk.checked = st.ativo; desenhar(); },
+        conferir(form) {
+          if (!st.ativo) return null;
+          if (!st.lista.length) return 'Escolha quem deve assinar (ou desmarque “Pedir assinatura”).';
+          if (st.lista.some((x) => !String(x.papel || '').trim())) return 'Informe o papel de cada pessoa que assina (por exemplo, Ordenador de despesa).';
+          if (!st.docs.size) return 'Marque o documento em PDF a ser assinado.';
+          if (st.docs.has('__novo__')) {
+            const inp = form.querySelector('[name="anexoNovo"]');
+            const file = inp && inp.files[0];
+            if (!file) return 'Escolha o arquivo em PDF no campo “Anexo”, ou desmarque esse item no pedido de assinatura.';
+            if (!/\.pdf$/i.test(file.name) && file.type !== 'application/pdf') return 'O anexo escolhido não é PDF: só documentos em PDF podem ser assinados.';
+          }
+          return null;
+        },
+        ler(novos) {
+          if (!st.ativo) return null;
+          const docs = [...st.docs].map((id) => (id === '__novo__' ? (novos && novos[0] ? { arquivo: novos[0].id, nome: novos[0].arquivo } : null) : { arquivo: id, nome: nomeArq(id) })).filter(Boolean);
+          return docs.map((d) => Object.assign(d, { ordem: st.ordem, assinantes: st.lista.map((x) => ({ uid: x.uid, nome: x.nome, papel: String(x.papel || '').trim() })) }));
+        },
+      };
+    }
+
+    /** Quem o roteiro manda assinar (destinos pessoais da etapa sugerida). */
+    const assinantesSugeridos = (sug) => (sug && !sug.sem && sug.assinar ? sug.destinos.filter((d) => d.tipo === 'usuario').map((d) => ({ uid: d.id, nome: d.nome, papel: sug.papel || '' })) : []);
+
     async function acaoDestino(tipo, o) {
       o = o || {};
       const f = est.f;
@@ -400,6 +501,7 @@
       let sug = resp ? null : F.sugerirProximo(a, f, ctx, false);
       const pre = resp ? F.destinosDaResposta(f, est.tramites, u.uid, !!o.todos) : (sug && !sug.sem ? sug.destinos : []);
       const sdest = X.seletorDestinos(opcoes, pre, { rotulo: 'Destinatários', max: 30, vazio: 'Escolha para quem enviar.' });
+      const bped = blocoPedidos(opcoes, assinantesSugeridos(sug), { novo: true });
       const scopia = X.seletorDestinos(opcoes, [], { rotulo: 'Cópia', dica: 'Pessoa ou setor em cópia (só ciência)…', vazio: 'Ninguém em cópia.' });
       const prazo = h('input', { type: 'date', name: 'prazo', value: (sug && !sug.sem && sug.prazo) || '' });
       const $sug = h('div', { class: 'notice info sug-roteiro', hidden: true });
@@ -448,11 +550,12 @@
         if (sug.sem) { por($sug, 'O roteiro deste assunto não tem mais etapas: escolha livremente os destinatários.'); return; }
         por($sug, h('strong', {}, `Roteiro, etapa ${sug.idx + 1} de ${(a.roteiro || []).length}: `), sug.descricao || 'sem descrição', '. ',
           sug.destinos.length ? `Destinatário sugerido: ${sug.destinos.map((d) => d.nome).join(', ')}.` : 'Sem destinatário sugerido: escolha quem receberá.',
-          sug.arquivar ? ' Ao concluir, arquive o processo (Arquivar e finalizar).' : '', h('span', { class: 'help' }, ' A sugestão não obriga: você pode escolher qualquer pessoa ou setor.'));
+          sug.arquivar ? ' Ao concluir, arquive o processo (Arquivar e finalizar).' : '', sug.assinar ? ` Nesta etapa o roteiro pede a assinatura do destinatário${sug.papel ? ` (${sug.papel})` : ''} nos documentos em PDF.` : '',
+          h('span', { class: 'help' }, ' A sugestão não obriga: você pode escolher qualquer pessoa ou setor.'));
       }
       pular.addEventListener('change', () => {
         sug = F.sugerirProximo(a, f, ctx, pular.checked);
-        if (!sug.sem) { sdest.definir(sug.destinos); prazo.value = sug.prazo || ''; }
+        if (!sug.sem) { sdest.definir(sug.destinos); prazo.value = sug.prazo || ''; if (sug.assinar) bped.definir(assinantesSugeridos(sug)); }
         descreverSugestao();
       });
 
@@ -475,10 +578,13 @@
           listaPendentes(),
           desp ? textoDespacho() : campoTexto(resp ? 'Resposta' : 'Mensagem aos destinatários' + (tipo === 'envio' ? ' (opcional)' : ' (opcional)'), { obrigatorio: resp, min: resp ? 1 : 0, dica: resp ? 'Escreva a resposta.' : '' }),
           desp ? desp.rodape : null,
-          campoArquivo('anexoNovo')],
+          campoArquivo('anexoNovo'),
+          bped.el],
         aoAbrir: () => { descreverSugestao(); mostrarNumero(); },
-        conferir: async (d) => {
+        conferir: async (d, form) => {
           if (!sdest.valor().length) return 'Escolha pelo menos um destinatário.';
+          const msgPed = bped.conferir(form);
+          if (msgPed) return msgPed;
           if (numerar && !d.setor) return 'Escolha o setor em nome do qual a comunicação é enviada: o número segue a sequência do setor.';
           if (numerar) {
             const n = M.numeroDaSequencia(d.numeroTexto, anoDoc);
@@ -503,7 +609,7 @@
           return {
             para: sdest.valor(), copia: scopia.valor(), prazo: d.prazo || null, etapa: nova, deSetor: d.setor || '',
             dadosJSON: dadosParaSelar, anexosNovos: novos, extra: desp ? { despacho: desp.ler(d) } : null,
-            numeroTexto: numerar ? M.limparNumeroDoc(d.numeroTexto) : null,
+            numeroTexto: numerar ? M.limparNumeroDoc(d.numeroTexto) : null, pedidos: bped.ler(novos),
           };
         },
       });
@@ -623,6 +729,46 @@
       extra: async (d) => ({ prazo: d.prazo || null }),
     });
 
+    /** Pedido de assinatura sem encaminhar (o processo continua com quem está; os assinantes ganham acesso). */
+    async function acaoPedido(aid) {
+      const opcoes = F.destinosPossiveis(est.setores, est.ugs, est.f);
+      const bped = blocoPedidos(opcoes, [], { sempre: true });
+      await acaoAssinada('pedido', {
+        titulo: 'Pedir assinatura', botao: 'Assinar e pedir', pronto: 'Pedido de assinatura registrado', largo: true, semAnexos: true,
+        corpo: [h('p', { class: 'help' }, 'O processo continua com quem está com ele. Quem assina recebe o processo na aba “Para assinar” e, ao assinar, quem pediu é avisado.'),
+          bped.el, campoTexto('Mensagem (opcional)', { dica: 'Ex.: Favor conferir e assinar o balancete de novembro.' })],
+        aoAbrir: (dlg) => {
+          if (!aid) return;
+          (dlg || document).querySelectorAll('.bloco-pedido input[type=checkbox][value]').forEach((c) => { if (c.value !== aid && c.checked) c.click(); else if (c.value === aid && !c.checked) c.click(); });
+        },
+        conferir: (d, form) => bped.conferir(form),
+        extra: () => ({ pedidos: bped.ler([]) }),
+      });
+    }
+
+    // --- Visualizador de documentos (assinatura e carimbo) ---
+
+    /** Junta ao processo a versão do documento assinada no gov.br ou com certificado ICP-Brasil (PDF com PAdES). */
+    async function anexarVersao(original, file) {
+      if (!/\.pdf$/i.test(file.name) && file.type !== 'application/pdf') throw new Error('Escolha o PDF assinado.');
+      if (file.size > 3000000) throw new Error('O arquivo passa de 3 MB, o limite dos anexos.');
+      const info = await RG.pades.ler(await file.arrayBuffer());
+      if (!info.assinaturas.length) throw new Error('Este PDF não tem assinatura digital. Assine-o no gov.br ou com o certificado ICP-Brasil e escolha o arquivo assinado (não o original).');
+      const anexo = await F.anexar(est.f.id, file, { versaoDe: original.id, icp: RG.pades.sintese(info) });
+      return { pades: info, anexo };
+    }
+
+    function abrirVisualizador(aid, aba) {
+      if (vis && vis.aberto) vis.fechar();
+      vis = RG.visualizador.abrir({
+        arquivoId: aid, aba,
+        dados: () => ({ f: est.f, tramites: est.tramites, arquivos: est.arquivos, setores: est.setores, ugs: est.ugs, modelos: est.modelos || [] }),
+        motivo: (k) => (est.f ? av()[k] : 'O processo não está disponível.'),
+        anexarVersao,
+        aoFechar: () => { vis = null; },
+      });
+    }
+
     async function acaoDescartar() {
       if (!(await UI.confirmar('Descartar este rascunho e seus anexos? Como o processo nunca foi enviado, ele será apagado.', { titulo: 'Descartar rascunho', ok: 'Descartar', perigo: true }))) return;
       try { fechada = true; await F.descartarRascunho(est.f, est.arquivos); location.hash = '#/fluxos'; } catch (e) { fechada = false; RG.toast(e.message, 'erro'); }
@@ -731,10 +877,11 @@
       $verif = null; $previa = null;
       const ed = av().editar === null;
       const d = ed ? dados : JSON.parse(est.f.dadosJSON);
-      const titulos = { retencoes_reinf: 'Comunicação interna (CI)', comunicacao: 'Comunicação em papel timbrado' };
+      const titulos = { retencoes_reinf: 'Comunicação interna (CI)', comunicacao: 'Comunicação em papel timbrado', balancete: 'Balancete mensal' };
       por($conteudo, h('h2', { class: 'card-title' }, titulos[est.f.layout] || 'Conteúdo do processo'));
       if (est.f.layout === 'retencoes_reinf') (ed ? formReinf(d) : visaoReinf(d));
       else if (est.f.layout === 'comunicacao') (ed ? formComunicacao(d) : visaoComunicacao(d));
+      else if (est.f.layout === 'balancete') (ed ? formBalancete(d) : visaoBalancete(d));
       else (ed ? formGeral(d) : visaoGeral(d));
     }
 
@@ -788,6 +935,29 @@
         (d.ci.texto || '').split(/\n+/).map((p) => h('p', {}, p)),
         d.resumo && d.resumo.obs ? h('p', {}, h('strong', {}, 'Observações: '), d.resumo.obs) : null,
         h('ul', { class: 'lista-simples' }, m.declaracoes.map((x) => h('li', { class: (d.declaracoes || {})[x.id] ? 'n-ok' : 'n-erro' }, ((d.declaracoes || {})[x.id] ? '✔ ' : '✘ ') + x.texto)))));
+    }
+
+    // --- Balancete mensal (assinado pelo contador e pelo ordenador) ---
+
+    function cabBalancete() {
+      const ord = F.resolverDestino({ tipo: 'ug_ordenador' }, est.f, ctxRoteiro())[0];
+      const ug = (est.ugs || []).find((g) => g.id === est.f.ugId);
+      return h('p', { class: 'help' }, `UG: ${est.f.ugNome} · Competência ${M.rotuloCompetencia(est.f.competencia)} · Ordenador de despesa: ${ord ? ord.nome : (ug && ug.ordenadorNome ? `${ug.ordenadorNome} (sem login vinculado)` : 'não definido')}`);
+    }
+
+    function formBalancete(d) {
+      por($conteudo, cabBalancete(),
+        h('p', { class: 'help' }, 'Anexe o balancete extraído do SCPI em PDF (e os demais demonstrativos, se quiser). Abra o PDF em “Visualizar” para assiná-lo; ao enviar, o pedido de assinatura ao ordenador já vem marcado.'),
+        campo('Mensagem ao ordenador', liga(h('textarea', { rows: 4, value: d.texto || '', maxlength: 4000 }), d, 'texto')),
+        campo('Observações (opcional)', liga(h('textarea', { rows: 3, value: d.obs || '', maxlength: 2000 }), d, 'obs')),
+        ($verif = h('div', { class: 'verificacao' })));
+      atualizarVerificacao();
+    }
+
+    function visaoBalancete(d) {
+      por($conteudo, cabBalancete(),
+        (d.texto || '').split(/\n+/).filter(Boolean).map((p) => h('p', {}, p)),
+        d.obs ? h('p', {}, h('strong', {}, 'Observações: '), d.obs) : null);
     }
 
     // --- Comunicação (CI, ofício e despacho) ---
@@ -937,6 +1107,8 @@
         est.arquivos.length ? h('ul', { class: 'lista-anexos' }, est.arquivos.map((a) => h('li', {},
           h('div', { class: 'anexo-nome' }, h('strong', {}, a.arquivo), h('div', { class: 'help' }, cat(kb(a.tamanho), `por ${a.nome}`, UI.relativo(a.em)), ' · SHA-256 ', mono(a.sha256))),
           h('span', { class: 'selo ' + (a.tramite != null ? 'sit-ok' : 'sit-alerta') }, a.tramite != null ? `Selado no trâmite ${a.tramite}${seloDoTramite(a.tramite)}` : 'Aguardando selo'),
+          situacaoAssinaturas(a),
+          ['pdf', 'png', 'jpg'].includes(tipoArq(a)) ? h('button', { type: 'button', class: 'btn small primary', onclick: () => abrirVisualizador(a.id, 'assinaturas') }, 'Visualizar') : null,
           /\.(pdf|png|jpe?g)$/i.test(a.arquivo) ? h('button', { type: 'button', class: 'btn small', onclick: async (e) => {
             const b = e.currentTarget; b.disabled = true;
             try {
@@ -960,6 +1132,26 @@
       if (modoEd) atualizarVerificacao();
     }
 
+    /** Resumo das assinaturas e carimbos do documento (e da versão assinada fora da plataforma). */
+    function situacaoAssinaturas(a) {
+      const itens = [];
+      if (a.versaoDe) {
+        const i = a.icp || {};
+        itens.push(h('div', { class: 'help' }, `Versão assinada (gov.br/ICP-Brasil) de “${nomeArq(a.versaoDe)}”`, i.assinantes ? `: ${i.assinantes}` : '', i.integra ? ' · íntegra' : ' · conferir no validar.iti.gov.br'));
+      }
+      if (!ehPdf(a)) return itens.length ? itens : null;
+      const marcas = A.marcasDoArquivo(est.tramites, a.id);
+      const ass = marcas.filter((m) => m.tipo === 'assinatura');
+      const car = marcas.filter((m) => m.tipo === 'carimbo');
+      if (ass.length) itens.push(h('div', { class: 'help ok-inline' }, '✍ Assinado por ', ass.map((m) => `${m.nome}${m.papel ? ` (${m.papel})` : ''}`).join('; ')));
+      if (car.length) itens.push(h('div', { class: 'help' }, `▣ ${car.length} carimbo(s): `, car.map((m) => m.titulo).join(', ')));
+      A.pedidos(est.tramites).filter((p) => p.arquivo === a.id && !p.concluido).forEach((p) => {
+        const falta = p.itens.filter((x) => !x.feita).map((x) => x.nome);
+        itens.push(h('div', { class: 'help aviso-inline' }, `⏳ Aguardando assinatura de ${falta.join(', ')}${p.ordem === 'seq' ? ' (nessa ordem)' : ''}`));
+      });
+      return itens.length ? h('div', { class: 'anexo-assin' }, itens) : null;
+    }
+
     const seloDoTramite = (seq) => { const t = est.tramites.find((x) => x.seq === seq); return t ? ` · selo ${Sel.codigo(t.hash)}` : ''; };
 
     // --- Linha do tempo ---
@@ -981,6 +1173,12 @@
             extra && extra.transmissao ? h('div', { class: 'help' }, `Recibo ${extra.transmissao.recibo}${extra.transmissao.data ? ' · ' + U.dateBR(extra.transmissao.data) : ''}${(extra.transmissao.eventos || []).length ? ' · ' + extra.transmissao.eventos.join(', ') : ''}`) : null,
             extra && extra.documento ? h('div', { class: 'help' }, `Número dado: ${(M.TIPOS_COM[extra.documento.tipo] || M.TIPOS_COM.ci).rotulo} nº ${M.numeroDoc({ docNumero: extra.documento.numero, docTexto: extra.documento.texto, docAno: extra.documento.ano, docSigla: extra.documento.sigla })}`) : null,
             extra && extra.despacho ? linhaDespacho(t) : null,
+            extra && extra.assina ? h('div', { class: 'help' }, `✍ Assinou “${extra.assina.nome || nomeArq(extra.assina.arquivo)}”${extra.assina.papel ? ` como ${extra.assina.papel}` : ''} · código de conferência ${A.formatarCodigo(extra.assina.codigo || '')}`,
+              ' ', h('button', { type: 'button', class: 'btn small', onclick: () => abrirVisualizador(extra.assina.arquivo, 'assinaturas') }, 'Ver')) : null,
+            extra && extra.carimbo ? h('div', { class: 'help' }, `▣ Carimbo ${extra.carimbo.titulo} em “${extra.carimbo.nome || nomeArq(extra.carimbo.arquivo)}”${extra.carimbo.codigo ? ` · código ${A.formatarCodigo(extra.carimbo.codigo)}` : ''}`,
+              ' ', h('button', { type: 'button', class: 'btn small', onclick: () => abrirVisualizador(extra.carimbo.arquivo, 'assinaturas') }, 'Ver')) : null,
+            extra && Number.isInteger(extra.remove) ? h('div', { class: 'help' }, `Retirou o carimbo do trâmite ${extra.remove}`) : null,
+            extra && Array.isArray(extra.pedidos) ? h('ul', { class: 'lista-simples' }, extra.pedidos.map((p) => h('li', {}, `✍ Pediu a assinatura de ${(p.assinantes || []).map((x) => x.nome + (x.papel ? ` (${x.papel})` : '')).join(', ')} em “${p.nome || nomeArq(p.arquivo)}”${p.ordem === 'seq' ? ', nessa ordem' : ''}`))) : null,
             (t.anexos || []).length ? h('ul', { class: 'lista-simples' }, t.anexos.map((a) => h('li', {}, '📎 ', a.nome))) : null,
             h('div', { class: 'help' }, 'Selo ', mono(t.hash), t.confirmacao === 'senha' ? ' · senha confirmada' : t.tipo === 'recebimento' ? ' · registrado ao abrir, com o login da sessão' : ''));
         })));
@@ -1016,6 +1214,7 @@
       F.assinarAssuntos((l) => { est.assuntos = l; carregou.as = true; atualizar(); }, falha),
       // o timbrado só é usado nas comunicações: se a leitura falhar, as demais telas continuam funcionando
       RG.timbrado.assinar((l) => { est.timbrados = l; carregou.tb = true; atualizar(); if ($previa) atualizarPrevia(); }, () => { est.timbrados = []; est.tbErro = true; carregou.tb = true; atualizar(); }),
+      F.assinarModelosCarimbo((l) => { est.modelos = l; if (vis && vis.aberto) vis.atualizar(); }, () => { est.modelos = []; }),
       N.ehMaster() ? F.assinarHomologacao((v) => { homolog = v; if (!fechada && est.f && Object.values(carregou).every(Boolean)) { desenharAvisos(); desenharBarra(); } }) : () => {},
     ];
     const aoOcultar = () => { if (document.hidden) salvarAgora(); };
@@ -1023,6 +1222,7 @@
 
     return () => {
       fechada = true;
+      if (vis && vis.aberto) vis.fechar();
       document.removeEventListener('visibilitychange', aoOcultar);
       salvarAgora();
       paradas.forEach((p) => p());

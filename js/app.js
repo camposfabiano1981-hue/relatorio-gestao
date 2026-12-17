@@ -359,6 +359,9 @@
     if (!(m && sessao && sessao.id === m[1] && u)) fecharSessao();
     if (limparPagina) { limparPagina(); limparPagina = null; }
     document.querySelectorAll('dialog[open]').forEach((d) => d.close());
+    // conferência pública de assinaturas e carimbos (QR code): não exige login
+    const conf = /^#\/(?:c|conferir)(?:\/([^/?]*))?\/?(?:\?.*)?$/.exec(location.hash);
+    if (conf) { window.scrollTo(0, 0); RG.conferencia.render($app, decodeURIComponent(conf[1] || '')); return; }
     if (!u) { RG.acesso.renderLogin($app); return; }
     if (u.trocarSenha) { RG.acesso.renderTrocaObrigatoria($app, () => route()); return; }
     if (m) { await abrirEditorOnline(m[1], m[2] || 'capa', seq); return; }
@@ -369,10 +372,10 @@
       limparPagina = (partes[1] ? RG.fluxosProcesso.renderProcesso($app, partes[1]) : RG.fluxosCaixas.renderCaixas($app)) || null;
       return;
     }
-    // o servidor de setor usa só os Fluxos (a página inicial dele é a caixa de entrada)
-    if (u.perfil === 'servidor' && (pagina === '' || pagina === 'acompanhamento')) { location.hash = '#/fluxos'; return; }
+    // o servidor de setor e o ordenador de despesa usam só os Fluxos (a página inicial deles é a caixa de entrada)
+    if ((u.perfil === 'servidor' || u.perfil === 'ordenador') && (pagina === '' || pagina === 'acompanhamento')) { location.hash = '#/fluxos'; return; }
     const paginas = { '': RG.painel.renderRelatorios, acompanhamento: RG.painel.renderAcompanhamento, timbrados: RG.fluxosAdmin.renderTimbrados };
-    if (N.ehMaster()) Object.assign(paginas, { ugs: RG.admin.renderUGs, usuarios: RG.admin.renderUsuarios, setores: RG.fluxosAdmin.renderSetores, assuntos: RG.fluxosAdmin.renderAssuntos, logs: RG.historico.renderLogs });
+    if (N.ehMaster()) Object.assign(paginas, { ugs: RG.admin.renderUGs, usuarios: RG.admin.renderUsuarios, setores: RG.fluxosAdmin.renderSetores, assuntos: RG.fluxosAdmin.renderAssuntos, carimbos: RG.fluxosAdmin.renderCarimbos, logs: RG.historico.renderLogs });
     const render = paginas[pagina];
     if (!render) { location.hash = '#/'; return; }
     window.scrollTo(0, 0);
