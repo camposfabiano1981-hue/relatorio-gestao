@@ -503,6 +503,7 @@
             h('li', {}, 'Assine no ', h('a', { href: 'https://assinador.iti.br/', target: '_blank', rel: 'noopener' }, 'assinador gov.br'), ' (conta prata ou ouro) ou no programa do seu certificado ICP-Brasil, sem alterar o PDF depois de assinar.'),
             h('li', {}, 'Junte aqui a versão assinada: ', botao('Escolher o PDF assinado…', () => ent.click()), ent)),
           h('p', { class: 'help' }, 'A plataforma lê as assinaturas do PDF e confere se o conteúdo assinado continua íntegro. A validação oficial é feita no ', h('a', { href: 'https://validar.iti.gov.br/', target: '_blank', rel: 'noopener' }, 'validar.iti.gov.br'), '.'),
+          h('p', { class: 'help' }, 'Tem certificado A1, A3 ou em nuvem? ', h('a', { href: '#/certificado', target: '_blank', rel: 'noopener', class: 'link-certificado' }, 'Testar meu certificado digital com o Assinador SERPRO'), ' (abre em outra aba).'),
           $res));
       }
     }

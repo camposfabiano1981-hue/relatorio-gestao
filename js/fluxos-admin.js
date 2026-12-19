@@ -607,7 +607,9 @@
           : 'Você ainda não montou o seu carimbo. Enquanto isso, as suas assinaturas levam o carimbo abaixo (nome e cargo). Monte-o como o de almofada que você usa no papel: nome, cargo, registro profissional, matrícula…'),
         est.meuErro ? h('div', { class: 'notice warn' }, est.meuErro, ' Se as regras do Firestore foram atualizadas, peça ao contador que as republique no console do Firebase.') : null,
         h('div', { class: 'previa-carimbo-caixa' }, RG.carimboPessoal.previa(c, 2)),
-        h('div', { class: 'pag-acoes' }, h('button', { type: 'button', class: 'btn primary', onclick: () => editarDe(u, meu) }, meu ? 'Editar meu carimbo' : 'Montar meu carimbo')));
+        h('div', { class: 'pag-acoes' }, h('button', { type: 'button', class: 'btn primary', onclick: () => editarDe(u, meu) }, meu ? 'Editar meu carimbo' : 'Montar meu carimbo')),
+        h('p', { class: 'help' }, 'Tem certificado digital (A1, A3 ou em nuvem)? ', h('a', { href: '#/certificado', class: 'link-certificado' }, 'Testar meu certificado digital (ICP-Brasil)'),
+          ': confere, com o Assinador SERPRO, se ele assina documentos neste computador.'));
     }
 
     const ORDEM_PERFIL = { ordenador: 0, master: 1, gerente: 2, servidor: 3 };

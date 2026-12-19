@@ -72,6 +72,10 @@
         if (!current) { location.hash = '#/'; return; }
       }
       renderEditor(m[2] || 'capa');
+    } else if (/^#\/certificado\/?(?:\?.*)?$/.test(location.hash)) {
+      current = null;
+      window.scrollTo(0, 0);
+      RG.certificado.render($app);
     } else {
       current = null;
       renderHome();
@@ -362,6 +366,8 @@
     // conferência pública de assinaturas e carimbos (QR code): não exige login
     const conf = /^#\/(?:c|conferir)(?:\/([^/?]*))?\/?(?:\?.*)?$/.exec(location.hash);
     if (conf) { window.scrollTo(0, 0); RG.conferencia.render($app, decodeURIComponent(conf[1] || '')); return; }
+    // teste do certificado digital com o Assinador SERPRO: não exige login
+    if (/^#\/certificado\/?(?:\?.*)?$/.test(location.hash)) { window.scrollTo(0, 0); RG.certificado.render($app); return; }
     if (!u) { RG.acesso.renderLogin($app); return; }
     if (u.trocarSenha) { RG.acesso.renderTrocaObrigatoria($app, () => route()); return; }
     if (m) { await abrirEditorOnline(m[1], m[2] || 'capa', seq); return; }

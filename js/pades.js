@@ -251,6 +251,7 @@
         }
         if (!cert) cert = certs[0] || null;
         const resumoAlg = RESUMOS[oid(cms, si.kids[k++].kids[0])] || null;
+        a.resumoAlg = resumoAlg || '';
         let attrs = null;
         if (si.kids[k].cls === 2 && si.kids[k].tag === 0) attrs = si.kids[k++];
         const algAss = oid(cms, si.kids[k++].kids[0]);

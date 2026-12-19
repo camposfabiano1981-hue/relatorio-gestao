@@ -832,3 +832,26 @@ body.vis-aberto { overflow: hidden; }
 .conf-res .hash { word-break: break-all; font-size: 12px; }
 .conf-juridico { font-size: 12px; margin-top: 12px; }
 .conf-rodape { margin-top: 18px; }
+
+/* ---------- Testar meu certificado digital (Assinador SERPRO) ---------- */
+.cert-card { width: min(720px, 100%); }
+.cert-passos { list-style: none; margin: 14px 0 6px; padding: 0 24px; display: flex; flex-direction: column; gap: 12px; }
+.cert-passo { display: flex; gap: 12px; align-items: flex-start; border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; background: var(--card); }
+.cert-passo[data-estado="ok"] { border-color: #9fd3ae; background: #f3fbf5; }
+.cert-passo[data-estado="erro"] { border-color: #efb3a8; background: #fff7f5; }
+.cert-st { flex: 0 0 30px; height: 30px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-weight: 700; background: #e6e9f0; color: var(--navy); }
+.cert-st.andamento { background: #dbe6fb; }
+.cert-st.ok { background: #1e7b3c; color: #fff; }
+.cert-st.erro { background: #b3261e; color: #fff; }
+.cert-corpo { flex: 1; min-width: 0; }
+.cert-corpo h2 { margin: 3px 0 6px; font-size: 16px; color: var(--navy); }
+.cert-det p { margin: 0 0 6px; }
+.cert-det ul, .cert-det ol { margin: 4px 0 8px; padding-left: 20px; }
+.cert-det li { margin-bottom: 4px; }
+.cert-res .campos-doc { margin: 10px 0; }
+.cert-res .notice { margin-top: 8px; }
+.cert-extra { margin: 10px 24px 0; border-top: 1px solid var(--line-soft); padding-top: 8px; }
+.cert-extra summary { cursor: pointer; font-weight: 600; color: var(--navy); }
+.cert-extra .field { max-width: 340px; }
+.cert-rel { max-height: 260px; overflow: auto; white-space: pre-wrap; word-break: break-word; font-size: 12px; background: #f6f7f9; border: 1px solid var(--line-soft); border-radius: 6px; padding: 8px; }
+.cert-card > .help { padding: 0 24px; }

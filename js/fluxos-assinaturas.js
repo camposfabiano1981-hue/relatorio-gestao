@@ -241,7 +241,7 @@
 
   /**
    * Desenho do carimbo de assinatura em pontos, com a origem no canto superior esquerdo: { w, h, itens }.
-   * info = { instante (da assinatura; na prévia, agora), codigo ('' na prévia) }; medir(texto, tamanho, negrito) devolve
+   * info = { instante (da assinatura; na prévia, agora), codigo ('' na prévia), icp (assinatura com certificado: "Assinado digitalmente (ICP-Brasil)") }; medir(texto, tamanho, negrito) devolve
    * a largura em pontos. O tamanho do carimbo é calculado com textos de referência para a data e o código, para a
    * prévia e a assinatura terem o mesmo tamanho; cada texto é reduzido, se preciso, para caber.
    * itens: { tipo: 'texto', t, x, y (linha de base), s, negrito, meio } | { tipo: 'linha', x1, x2, y, e }
@@ -256,11 +256,13 @@
     const quando = dh(info.instante || new Date());
     const cod = info.codigo ? formatarCodigo(info.codigo) : 'XXXX-XXXX-XXXX';
     const url = urlConferencia(info.codigo || '');
+    // assinatura com certificado (ICP-Brasil) × assinatura com a senha do sistema
+    const frase = info.icp ? 'Assinado digitalmente (ICP-Brasil)' : 'Assinado eletronicamente';
     const linhas = c.linhas.map((l) => ({ t: l.t, s: Math.round(base * TAM_LINHA[l.tam] * 10) / 10, negrito: l.negrito }));
     if (!linhas.length) linhas.push({ t: 'Nome', s: base, negrito: true });
-    const topo = c.linhaAssinatura ? { t: 'Assinado eletronicamente' + (c.data ? ` em ${quando}` : ''), ref: 'Assinado eletronicamente' + (c.data ? ` em ${REF_DATA}` : ''), s: peq } : null;
+    const topo = c.linhaAssinatura ? { t: frase + (c.data ? ` em ${quando}` : ''), ref: frase + (c.data ? ` em ${REF_DATA}` : ''), s: peq } : null;
     const rodape = [];
-    if (!c.linhaAssinatura && c.data) rodape.push({ t: `Assinado eletronicamente em ${quando}`, ref: `Assinado eletronicamente em ${REF_DATA}`, s: peq });
+    if (!c.linhaAssinatura && c.data) rodape.push({ t: `${frase} em ${quando}`, ref: `${frase} em ${REF_DATA}`, s: peq });
     if (c.codigo) rodape.push({ t: `Código de conferência ${cod}`, ref: `Código de conferência ${REF_COD}`, s: peq, negrito: true });
     // o endereço de conferência não define a largura: entra se couber (com o QR code ele não é preciso)
     if (c.codigo && !c.qr) rodape.push({ t: `Conferir em ${url.replace(/^https?:\/\//, '')}`, s: Math.max(4, peq * 0.85), flex: true });
@@ -309,8 +311,8 @@
   }
 
   /** Tamanho do carimbo (em pontos) para a posição na folha. */
-  function tamCarimboPessoal(c) {
-    const L = layoutCarimbo(c, {}, medirTela);
+  function tamCarimboPessoal(c, opcoes) {
+    const L = layoutCarimbo(c, { icp: !!(opcoes && opcoes.icp) }, medirTela);
     return { w: L.w, h: L.h };
   }
 
@@ -363,7 +365,7 @@
   function desenharCarimboPessoal(page, m, o) {
     const { rgb } = window.PDFLib;
     const medir = (t, s, negrito) => (negrito ? o.negrito : o.fonte).widthOfTextAtSize(seguro(t), s);
-    const L = layoutCarimbo(m.carimbo, { instante: m.instante, codigo: m.codigo }, medir);
+    const L = layoutCarimbo(m.carimbo, { instante: m.instante, codigo: m.codigo, icp: !!m.icp }, medir);
     const c = L.c;
     const k = Math.min(m.pos.w / L.w, m.pos.h / L.h);
     const ox = m.pos.x + (m.pos.w - L.w * k) / 2;

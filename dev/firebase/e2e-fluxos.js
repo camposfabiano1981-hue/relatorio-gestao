@@ -1718,6 +1718,7 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   await elisa.locator('section.carimbo-meu svg text', { hasText: 'Ordenadora de Despesa' }).waitFor();
   afirmar((await elisa.locator('section.carimbo-meu button', { hasText: 'Editar meu carimbo' }).count()) === 1 && (await elisa.locator('.tab-carimbos').count()) === 0 && (await elisa.locator('button', { hasText: '+ Novo modelo' }).count()) === 0,
     'a ordenadora vê o carimbo que o contador montou para ela e pode editá-lo; não vê os carimbos das outras pessoas nem os modelos');
+  afirmar((await elisa.locator('section.carimbo-meu a.link-certificado[href="#/certificado"]').count()) === 1, 'a página Carimbos oferece “Testar meu certificado digital (ICP-Brasil)”');
   await elisa.goto(BASE + '#/fluxos');
   const abaAss = elisa.locator('.pasta-assinar');
   await abaAss.locator('.badge', { hasText: '1' }).waitFor();
