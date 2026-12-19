@@ -802,6 +802,24 @@ body.vis-aberto { overflow: hidden; }
 .lote-prog { min-height: 1.2em; font-weight: 600; }
 .previa-carimbo { position: relative; flex: none; }
 .previa-carimbo-caixa { padding: 12px; background: var(--bg); border-radius: var(--radius); display: flex; justify-content: center; }
+
+/* ---------- Carimbo de assinatura da pessoa (como o de almofada) ---------- */
+.vis-marca.pessoal svg, .previa-carimbo.pessoal svg, .vis-meu-carimbo svg, .lote-carimbo svg { display: block; }
+.vis-meu-carimbo, .lote-carimbo { padding: 10px; background: #f4f6fb; border-radius: var(--radius); display: flex; justify-content: center; margin: 4px 0; }
+.carimbo-linhas { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.carimbo-linha { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; width: 100%; }
+.carimbo-linha input[type=text] { flex: 1 1 240px; min-width: 180px; }
+.carimbo-linha select { width: auto; }
+.carimbo-linha .check { margin: 0; white-space: nowrap; }
+.carimbo-n { flex: none; width: 1.6em; text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
+.carimbo-cor { display: flex; gap: 6px; align-items: center; }
+.carimbo-cor input[type=color] { width: 44px; height: 34px; padding: 2px; }
+.carimbo-assinatura { border: 1px solid var(--line); border-radius: var(--radius); padding: 6px 12px 10px; margin: 12px 0; display: flex; flex-direction: column; gap: 4px; }
+.carimbo-assinatura legend { font-weight: 600; color: var(--navy); padding: 0 4px; }
+.carimbo-assinatura .check { margin: 0; }
+.carimbo-tam { margin-top: 4px; }
+.carimbo-meu .pag-acoes { margin-top: 10px; }
+.tab-carimbos td { vertical-align: middle; }
 .pades { margin-top: 6px; }
 
 /* ---------- Conferência pública (QR code) ---------- */

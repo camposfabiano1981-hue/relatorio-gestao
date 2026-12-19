@@ -455,6 +455,34 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    // ---------- Carimbo de assinatura de cada pessoa (como o carimbo de almofada usado no papel) ----------
+    // carimbosPessoais/{uid}: linhas [{ t, negrito, tam }] (nome, cargo, registro…), letra, alinhamento, borda, cor,
+    // fundo e o que aparece da assinatura eletrônica (linha, data e hora, código, QR). A pessoa lê e grava o seu; o
+    // contador, o de qualquer pessoa cadastrada. Ao assinar, o carimbo é copiado para o trâmite selado (o que já foi
+    // assinado não muda quando o carimbo é alterado).
+    function carimboPessoalValido(c) {
+      return c.keys().hasOnly(['versao', 'linhas', 'letra', 'alinhar', 'borda', 'cor', 'fundo', 'linhaAssinatura', 'data',
+          'codigo', 'qr', 'atualizadoEm', 'atualizadoPor', 'atualizadoPorNome'])
+        && c.linhas is list && c.linhas.size() >= 1 && c.linhas.size() <= 6
+        && c.letra in ['p', 'm', 'g']
+        && c.alinhar in ['centro', 'esquerda']
+        && c.borda in ['nenhuma', 'simples', 'dupla', 'arredondada']
+        && c.cor is string && c.cor.matches('#[0-9a-fA-F]{6}')
+        && c.fundo is bool && c.linhaAssinatura is bool && c.data is bool && c.codigo is bool && c.qr is bool
+        && (!('atualizadoPorNome' in c) || textoAte(c.atualizadoPorNome, 120))
+        && c.atualizadoEm == request.time && c.atualizadoPor == request.auth.uid;
+    }
+
+    match /carimbosPessoais/{uid} {
+      allow get: if ativo() && (request.auth.uid == uid || master());
+      allow list: if master();
+      allow create, update: if ativo() && carimboPessoalValido(novo()) && (
+        request.auth.uid == uid
+        || (master() && exists(/databases/$(database)/documents/usuarios/$(uid)))
+      );
+      allow delete: if false;
+    }
+
     // ---------- Conferência pública das assinaturas e carimbos (QR code e código no documento) ----------
     // conferencias/{código}: só o essencial (documento, hash, quem assinou, quando, selo). Qualquer pessoa lê pelo
     // código (12 caracteres aleatórios); ninguém lista, salvo o contador. É criada no mesmo lote do trâmite selado.

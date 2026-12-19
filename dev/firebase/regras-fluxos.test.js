@@ -1242,3 +1242,39 @@ test('trâmite: o texto extra selado (pedidos de assinatura, despacho) vai até 
   await assertFails(info(4001));
   await assertSucceeds(info(4000));
 });
+
+test('carimbo pessoal: a pessoa grava o seu; o contador grava o de qualquer pessoa; ninguém lê o dos outros', async () => {
+  const c = (u, o) => Object.assign({
+    versao: 1, linhas: [{ t: u.nome, negrito: true, tam: 'normal' }, { t: 'Cargo', negrito: false, tam: 'normal' }],
+    letra: 'm', alinhar: 'centro', borda: 'nenhuma', cor: '#1A3A8F', fundo: true, linhaAssinatura: true, data: true, codigo: true, qr: false,
+    atualizadoPor: u.uid, atualizadoPorNome: u.nome, atualizadoEm: ST(),
+  }, o || {});
+  // a própria pessoa (qualquer perfil)
+  await assertSucceeds(db(ORD).doc('carimbosPessoais/ord1').set(c(ORD)));
+  await assertSucceeds(db(ORD).doc('carimbosPessoais/ord1').get());
+  await assertSucceeds(db(GER).doc('carimbosPessoais/ger1').set(c(GER)));
+  // ninguém lê nem grava o carimbo de outra pessoa, salvo o contador
+  await assertFails(db(GER).doc('carimbosPessoais/ord1').get());
+  await assertFails(db(GER).doc('carimbosPessoais/ord1').set(c(GER)));
+  await assertFails(db(GER).collection('carimbosPessoais').get());
+  await assertSucceeds(db(MASTER).doc('carimbosPessoais/ord1').get());
+  await assertSucceeds(db(MASTER).collection('carimbosPessoais').get());
+  await assertSucceeds(db(MASTER).doc('carimbosPessoais/ord1').set(c(MASTER)));
+  // o contador só grava o de quem está cadastrado; e grava em nome próprio
+  await assertFails(db(MASTER).doc('carimbosPessoais/naoexiste').set(c(MASTER)));
+  await assertFails(db(MASTER).doc('carimbosPessoais/ger2').set(c(MASTER, { atualizadoPor: 'ger2' })));
+  // validação
+  await assertFails(db(GER).doc('carimbosPessoais/ger1').set(c(GER, { linhas: [] })));
+  await assertFails(db(GER).doc('carimbosPessoais/ger1').set(c(GER, { linhas: Array(7).fill({ t: 'x' }) })));
+  await assertFails(db(GER).doc('carimbosPessoais/ger1').set(c(GER, { cor: 'azul' })));
+  await assertFails(db(GER).doc('carimbosPessoais/ger1').set(c(GER, { borda: 'tracejada' })));
+  await assertFails(db(GER).doc('carimbosPessoais/ger1').set(c(GER, { letra: 'gg' })));
+  await assertFails(db(GER).doc('carimbosPessoais/ger1').set(c(GER, { qr: 'sim' })));
+  await assertFails(db(GER).doc('carimbosPessoais/ger1').set(c(GER, { outro: 1 })));
+  await assertFails(db(GER).doc('carimbosPessoais/ger1').delete());
+  // pessoa desativada não grava
+  await env.withSecurityRulesDisabled(async (ctx) => { await ctx.firestore().doc('usuarios/ger2').update({ ativo: false }); });
+  await assertFails(db(GER2).doc('carimbosPessoais/ger2').set(c(GER2)));
+  // sem login, nada
+  await assertFails(db(null).doc('carimbosPessoais/ord1').get());
+});

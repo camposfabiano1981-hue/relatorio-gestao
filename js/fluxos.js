@@ -545,6 +545,8 @@
       const x = c.o.assina, a = x.arquivo;
       const codigo = A.novoCodigo();
       const extra = { assina: { arquivo: a.id, nome: String(a.arquivo || '').slice(0, 120), sha256: a.sha256, papel: String(x.papel || '').trim().slice(0, 60), pos: x.pos, codigo } };
+      // o carimbo de assinatura da pessoa (nome, cargo, registro…) vai junto e entra no selo
+      if (x.carimbo) extra.assina.carimbo = A.carimboParaGravar(x.carimbo);
       const depois = (c.tramites || []).concat([{ seq: c.f.seq + 1, tipo: 'assinatura', uid: c.u.uid, nome: c.u.nome, extraJSON: JSON.stringify(extra) }]);
       const antes = A.pedidos(c.tramites || []), agora = A.pedidos(depois);
       const avisar = agora.filter((p, i) => p.concluido && antes[i] && !antes[i].concluido).map((p) => p.por);
@@ -787,13 +789,13 @@
 
   /**
    * Assina um documento PDF do processo com a senha. O anexo ainda não selado é selado neste mesmo trâmite.
-   * o = { arquivo (anexo), papel, cargo, pos, senha | senhaConfirmada, setores }
+   * o = { arquivo (anexo), papel, cargo, carimbo (carimbo de assinatura da pessoa), pos, senha | senhaConfirmada, setores }
    */
   function assinarDocumento(fluxo, o) {
     const a = o.arquivo;
     return tramitar(fluxo, 'assinatura', {
       senha: o.senha, senhaConfirmada: o.senhaConfirmada, setores: o.setores || [], cargo: o.cargo,
-      assina: { arquivo: a, papel: o.papel, pos: o.pos }, anexos: a.tramite == null ? [a] : [],
+      assina: { arquivo: a, papel: o.papel, pos: o.pos, carimbo: o.carimbo || null }, anexos: a.tramite == null ? [a] : [],
       texto: `Assinou o documento “${a.arquivo}”${o.papel ? ` como ${String(o.papel).trim()}` : ''}.`,
     });
   }
@@ -826,6 +828,46 @@
   function assinaturasPendentes(f, tramites, uid) {
     if (!f || f.status !== 'tramitando' || f.pausado || f.excluindo) return [];
     return A.pendentesDe(tramites, uid);
+  }
+
+  // ---------- Carimbo de assinatura de cada pessoa (carimbosPessoais/{uid}) ----------
+
+  /** O carimbo de assinatura da pessoa em tempo real; cb(null) enquanto ela não montou o seu. */
+  function assinarCarimboPessoal(uid, cb, falha) {
+    const { db } = I();
+    return db.doc('carimbosPessoais/' + uid).onSnapshot((s) => cb(s.exists ? A.normalizarCarimbo(s.data()) : null), (e) => falha && falha(N.mensagem(e)));
+  }
+
+  /** Lê o carimbo de assinatura da pessoa (null se ela não montou o seu ou se a leitura falhar). */
+  async function lerCarimboPessoal(uid) {
+    const { db } = I();
+    try {
+      const s = await db.doc('carimbosPessoais/' + uid).get();
+      return s.exists ? A.normalizarCarimbo(s.data()) : null;
+    } catch (e) { return null; }
+  }
+
+  /** Todos os carimbos de assinatura (só o contador): cb({ uid: carimbo }). */
+  function assinarCarimbosPessoais(cb, falha) {
+    const { db } = I();
+    return db.collection('carimbosPessoais').onSnapshot((s) => {
+      const m = {};
+      s.docs.forEach((d) => { m[d.id] = Object.assign(A.normalizarCarimbo(d.data()), { atualizadoPorNome: d.data().atualizadoPorNome || '' }); });
+      cb(m);
+    }, (e) => falha && falha(N.mensagem(e)));
+  }
+
+  /** Grava o carimbo de assinatura da pessoa (a própria pessoa ou o contador). nomePessoa: para o log do contador. */
+  async function salvarCarimboPessoal(uid, c, nomePessoa) {
+    const { db, usuario, ST, erro, novoLog, logDoc } = I();
+    const dados = A.carimboParaGravar(c);
+    if (!dados.linhas.length) throw new Error('Escreva ao menos uma linha no carimbo (por exemplo, o nome).');
+    Object.assign(dados, { atualizadoPor: usuario.uid, atualizadoPorNome: usuario.nome, atualizadoEm: ST() });
+    const b = db.batch();
+    b.set(db.doc('carimbosPessoais/' + uid), dados);
+    if (uid !== usuario.uid) b.set(novoLog(), logDoc('carimbo_pessoal_salvo', `Alterou o carimbo de assinatura de ${nomePessoa || uid}`, { alvoUid: uid }));
+    try { await b.commit(); } catch (e) { throw erro(e); }
+    return A.normalizarCarimbo(dados);
   }
 
   /** Modelos de carimbo (todo usuário ativo lê; o contador grava). */
@@ -1423,6 +1465,7 @@
     processosDoSetor, excluirSetor, tramitar, receber, situacaoRecebimento, recebimentosPendentes,
     assinarDocumento, carimbarDocumento, retirarCarimbo, pedirAssinatura, assinaturasPendentes, normalizarPedidos,
     assinarModelosCarimbo, salvarModeloCarimbo, instalarModelosCarimbo, lerConferencia,
+    assinarCarimboPessoal, lerCarimboPessoal, assinarCarimbosPessoais, salvarCarimboPessoal,
     marcarVisto, marcarLido, marcarLidos, favoritar, arquivarParaMim, arquivarNoSetor,
     anexar, removerAnexo, lerAnexo, verificarSelos,
     salvarSetor, sincronizarSetor, salvarAssunto, instalarAssuntoReinf, instalarAssuntoGeral, instalarAssuntoComunicacoes, garantirAssuntoGeral,

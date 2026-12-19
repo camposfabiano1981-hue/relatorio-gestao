@@ -2,7 +2,8 @@
  * Assinaturas e carimbos nos documentos dos processos (modo online), no estilo do FlowDocs.
  *
  *  - Assinatura com a senha: trâmite "assinatura" selado, com o documento (id, nome e SHA-256 do arquivo), o papel de
- *    quem assina (ex.: "Ordenador de despesa"), o local do selo de assinatura na página e um código de conferência.
+ *    quem assina (ex.: "Ordenador de despesa"), o carimbo de assinatura da pessoa (nome, cargo, registro…, como o de
+ *    almofada), o local do carimbo na página e um código de conferência.
  *  - Carimbo (RECEBIDO, CONFERIDO, VISTO…): trâmite "carimbo" com o modelo já resolvido (variáveis trocadas pelo
  *    nome, cargo, data…) e o local. O carimbo pode ser retirado por quem o pôs (outro trâmite "carimbo", com remove).
  *  - Pedido de assinatura: vai no envio, no encaminhamento, na resposta ou num trâmite "pedido" (extra.pedidos), por
@@ -118,9 +119,12 @@
       const m = t.tipo === 'assinatura' ? ex.assina : ex.carimbo;
       if (!m || m.arquivo !== aid || !m.pos) return;
       if (t.tipo === 'carimbo' && removidos.has(t.seq)) return;
+      // assinatura com o carimbo da pessoa (desde 19/12/2026); as anteriores têm o selo “ASSINADO ELETRONICAMENTE”
+      const carimbo = t.tipo === 'assinatura' && m.carimbo ? normalizarCarimbo(m.carimbo) : null;
       l.push({
         tipo: t.tipo, seq: t.seq, t, uid: t.uid, nome: t.nome, cargo: t.cargo || '', papel: m.papel || '', instante: t.instante, codigo: m.codigo || '',
-        pos: m.pos, titulo: m.titulo || '', linhas: m.linhas || [], cor: m.cor || '#1F3864', borda: m.borda !== false, qr: t.tipo === 'assinatura' ? true : !!m.qr,
+        pos: m.pos, titulo: m.titulo || '', linhas: m.linhas || [], cor: carimbo ? carimbo.cor : (m.cor || '#1F3864'), borda: m.borda !== false,
+        qr: t.tipo === 'assinatura' ? (carimbo ? carimbo.qr : true) : !!m.qr, carimbo,
         modelo: m.modelo || '', sha256: m.sha256 || '',
       });
     });
@@ -177,6 +181,220 @@
   function limitar(pos, pg) {
     const w = Math.min(pos.w, pg.w), h = Math.min(pos.h, pg.h);
     return { p: pos.p, x: Math.round(Math.max(0, Math.min(pg.w - w, pos.x)) * 10) / 10, y: Math.round(Math.max(0, Math.min(pg.h - h, pos.y)) * 10) / 10, w, h };
+  }
+
+  // ---------- Carimbo de assinatura da pessoa (como o de almofada usado no papel) ----------
+  // Cada pessoa monta o seu (nome, cargo, registro…) na página Carimbos; o contador pode montar o de qualquer pessoa.
+  // Ao assinar, o carimbo é copiado para o trâmite (extra.assina.carimbo) e entra no selo: o que já foi assinado não
+  // muda quando a pessoa altera o carimbo depois.
+
+  const CORES_TINTA = [['#1A3A8F', 'Azul'], ['#111111', 'Preto'], ['#8B0000', 'Vermelho'], ['#1B5E20', 'Verde'], ['#4A148C', 'Roxo']];
+  const LETRAS = { p: 7, m: 8.5, g: 10 };
+  const TAM_LINHA = { menor: 0.85, normal: 1, maior: 1.2 };
+  const BORDAS = { nenhuma: 'Sem borda', simples: 'Simples', dupla: 'Dupla', arredondada: 'Arredondada' };
+  const MAX_LINHAS_CARIMBO = 6;
+  const tem = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+
+  /** Carimbo com valores válidos (venha do servidor, do trâmite ou do editor). */
+  function normalizarCarimbo(c) {
+    c = c || {};
+    const linhas = (Array.isArray(c.linhas) ? c.linhas : []).map((l) => (typeof l === 'string' ? { t: l } : (l || {})))
+      .map((l) => ({ t: String(l.t == null ? '' : l.t).replace(/\s+/g, ' ').trim().slice(0, 80), negrito: !!l.negrito, tam: tem(TAM_LINHA, l.tam) ? l.tam : 'normal' }))
+      .filter((l) => l.t).slice(0, MAX_LINHAS_CARIMBO);
+    const codigo = c.codigo !== false;
+    return {
+      versao: 1, linhas,
+      letra: tem(LETRAS, c.letra) ? c.letra : 'm',
+      alinhar: c.alinhar === 'esquerda' ? 'esquerda' : 'centro',
+      borda: tem(BORDAS, c.borda) ? c.borda : 'nenhuma',
+      cor: /^#[0-9a-fA-F]{6}$/.test(c.cor || '') ? c.cor : CORES_TINTA[0][0],
+      fundo: c.fundo !== false,
+      linhaAssinatura: c.linhaAssinatura !== false, data: c.data !== false, codigo, qr: codigo && !!c.qr,
+    };
+  }
+
+  /** Carimbo de quem ainda não montou o seu: o nome (em negrito) e o cargo. */
+  function carimboPadrao(nome, cargo) {
+    return normalizarCarimbo({ linhas: [{ t: nome || 'Nome', negrito: true }, cargo ? { t: cargo } : null].filter(Boolean) });
+  }
+
+  /** O que é gravado (no servidor e no trâmite): só os campos do carimbo. */
+  function carimboParaGravar(c) {
+    const n = normalizarCarimbo(c);
+    return { versao: n.versao, linhas: n.linhas, letra: n.letra, alinhar: n.alinhar, borda: n.borda, cor: n.cor, fundo: n.fundo, linhaAssinatura: n.linhaAssinatura, data: n.data, codigo: n.codigo, qr: n.qr };
+  }
+
+  /** Reduz o tamanho da letra até o texto caber na largura; se ainda não couber, corta com reticências (corta = false: devolve null). */
+  function encaixar(medir, t, s, negrito, larg, min, corta) {
+    let tam = s;
+    while (tam > min && medir(t, tam, negrito) > larg) tam = Math.round((tam - 0.2) * 100) / 100;
+    if (medir(t, tam, negrito) <= larg + 0.01) return { t, s: tam };
+    if (corta === false) return null;
+    let x = t;
+    while (x.length > 4 && medir(x + '…', tam, negrito) > larg) x = x.slice(0, -1);
+    return { t: x + '…', s: tam };
+  }
+
+  const REF_DATA = '00/00/0000, 00:00';
+  const REF_COD = 'WWWW-WWWW-WWWW';
+  const ALT_LINHA = 1.25;
+
+  /**
+   * Desenho do carimbo de assinatura em pontos, com a origem no canto superior esquerdo: { w, h, itens }.
+   * info = { instante (da assinatura; na prévia, agora), codigo ('' na prévia) }; medir(texto, tamanho, negrito) devolve
+   * a largura em pontos. O tamanho do carimbo é calculado com textos de referência para a data e o código, para a
+   * prévia e a assinatura terem o mesmo tamanho; cada texto é reduzido, se preciso, para caber.
+   * itens: { tipo: 'texto', t, x, y (linha de base), s, negrito, meio } | { tipo: 'linha', x1, x2, y, e }
+   *        | { tipo: 'borda', estilo, x, y, w, h } | { tipo: 'qr', x, y, lado, url, vazio }
+   */
+  function layoutCarimbo(cOriginal, info, medir) {
+    const c = normalizarCarimbo(cOriginal);
+    info = info || {};
+    const base = LETRAS[c.letra];
+    const pad = c.borda === 'nenhuma' ? 3 : 6;
+    const peq = Math.max(5, Math.round(base * 0.68 * 10) / 10);
+    const quando = dh(info.instante || new Date());
+    const cod = info.codigo ? formatarCodigo(info.codigo) : 'XXXX-XXXX-XXXX';
+    const url = urlConferencia(info.codigo || '');
+    const linhas = c.linhas.map((l) => ({ t: l.t, s: Math.round(base * TAM_LINHA[l.tam] * 10) / 10, negrito: l.negrito }));
+    if (!linhas.length) linhas.push({ t: 'Nome', s: base, negrito: true });
+    const topo = c.linhaAssinatura ? { t: 'Assinado eletronicamente' + (c.data ? ` em ${quando}` : ''), ref: 'Assinado eletronicamente' + (c.data ? ` em ${REF_DATA}` : ''), s: peq } : null;
+    const rodape = [];
+    if (!c.linhaAssinatura && c.data) rodape.push({ t: `Assinado eletronicamente em ${quando}`, ref: `Assinado eletronicamente em ${REF_DATA}`, s: peq });
+    if (c.codigo) rodape.push({ t: `Código de conferência ${cod}`, ref: `Código de conferência ${REF_COD}`, s: peq, negrito: true });
+    // o endereço de conferência não define a largura: entra se couber (com o QR code ele não é preciso)
+    if (c.codigo && !c.qr) rodape.push({ t: `Conferir em ${url.replace(/^https?:\/\//, '')}`, s: Math.max(4, peq * 0.85), flex: true });
+
+    let tw = Math.max(80, ...linhas.map((l) => medir(l.t, l.s, l.negrito)), topo ? medir(topo.ref, topo.s, false) : 0,
+      ...rodape.filter((r) => !r.flex).map((r) => medir(r.ref, r.s, !!r.negrito)));
+    tw = Math.min(300, Math.ceil(tw + 1));
+    let ch = 0;
+    if (topo) ch += topo.s * ALT_LINHA + 3.5;
+    linhas.forEach((l) => { ch += l.s * ALT_LINHA; });
+    if (rodape.length) ch += 1.5 + rodape.reduce((n, r) => n + r.s * ALT_LINHA, 0);
+    const lado = c.qr ? Math.max(34, Math.min(56, ch)) : 0;
+    const corpoH = Math.max(ch, lado);
+    const w = Math.ceil(pad * 2 + tw + (lado ? lado + 5 : 0));
+    const hh = Math.ceil(pad * 2 + corpoH);
+
+    const itens = [];
+    if (c.borda !== 'nenhuma') itens.push({ tipo: 'borda', estilo: c.borda, x: 0.7, y: 0.7, w: w - 1.4, h: hh - 1.4 });
+    const meio = c.alinhar === 'centro';
+    const tx = pad + (meio ? tw / 2 : 0);
+    let y = pad + (corpoH - ch) / 2;
+    const texto = (t, s, negrito, min, corta) => {
+      const r = encaixar(medir, t, s, negrito, tw, min, corta);
+      if (r) itens.push({ tipo: 'texto', t: r.t, x: tx, y: y + s * 0.9, s: r.s, negrito: !!negrito, meio });
+      y += s * ALT_LINHA;
+    };
+    if (topo) {
+      texto(topo.t, topo.s, false, topo.s * 0.7);
+      const larg = tw * 0.9;
+      itens.push({ tipo: 'linha', x1: meio ? tx - larg / 2 : pad, x2: meio ? tx + larg / 2 : pad + larg, y: y + 1, e: 0.6 });
+      y += 3.5;
+    }
+    linhas.forEach((l) => texto(l.t, l.s, l.negrito, l.s * 0.6));
+    if (rodape.length) y += 1.5;
+    rodape.forEach((r) => texto(r.t, r.s, r.negrito, r.flex ? 3.2 : r.s * 0.7, r.flex ? false : true));
+    if (lado) itens.push({ tipo: 'qr', x: pad + tw + 5, y: pad + (corpoH - lado) / 2, lado, url, vazio: !info.codigo });
+    return { w, h: hh, itens, c };
+  }
+
+  /** Largura do texto na tela (Helvetica/Arial, com as mesmas proporções da fonte do PDF). */
+  let ctxMedida = null;
+  function medirTela(t, s, negrito) {
+    if (!ctxMedida) ctxMedida = document.createElement('canvas').getContext('2d');
+    ctxMedida.font = `${negrito ? 'bold ' : ''}${s * 10}px Helvetica, Arial, sans-serif`;
+    return ctxMedida.measureText(String(t)).width / 10;
+  }
+
+  /** Tamanho do carimbo (em pontos) para a posição na folha. */
+  function tamCarimboPessoal(c) {
+    const L = layoutCarimbo(c, {}, medirTela);
+    return { w: L.w, h: L.h };
+  }
+
+  /** Carimbo de assinatura em SVG (tela): cabe em larguraPx × alturaPx, sem distorcer. */
+  function carimboSVG(cOriginal, info, larguraPx, alturaPx) {
+    const L = layoutCarimbo(cOriginal, info, medirTela);
+    const c = L.c;
+    const ns = 'http://www.w3.org/2000/svg';
+    const el = (tag, at) => { const e = document.createElementNS(ns, tag); Object.entries(at).forEach(([k, v]) => e.setAttribute(k, String(v))); return e; };
+    const svg = el('svg', {
+      viewBox: `0 0 ${L.w} ${L.h}`, width: larguraPx || L.w, height: alturaPx || L.h, preserveAspectRatio: 'xMidYMid meet',
+      class: 'carimbo-svg', role: 'img', 'aria-label': 'Carimbo de assinatura: ' + c.linhas.map((l) => l.t).join(', '),
+    });
+    const raio = c.borda === 'arredondada' ? 6 : 0;
+    if (c.fundo) svg.appendChild(el('rect', { x: 0, y: 0, width: L.w, height: L.h, rx: raio, fill: '#fff', 'fill-opacity': 0.82 }));
+    L.itens.forEach((it) => {
+      if (it.tipo === 'borda') {
+        svg.appendChild(el('rect', { x: it.x, y: it.y, width: it.w, height: it.h, rx: raio, fill: 'none', stroke: c.cor, 'stroke-width': it.estilo === 'dupla' ? 1.4 : 1.1 }));
+        if (it.estilo === 'dupla') svg.appendChild(el('rect', { x: it.x + 2.2, y: it.y + 2.2, width: it.w - 4.4, height: it.h - 4.4, fill: 'none', stroke: c.cor, 'stroke-width': 0.5 }));
+      } else if (it.tipo === 'linha') {
+        svg.appendChild(el('line', { x1: it.x1, x2: it.x2, y1: it.y, y2: it.y, stroke: c.cor, 'stroke-width': it.e }));
+      } else if (it.tipo === 'texto') {
+        const t = el('text', { x: it.x, y: it.y, 'font-size': it.s, 'font-family': 'Helvetica, Arial, sans-serif', 'font-weight': it.negrito ? 'bold' : 'normal', 'text-anchor': it.meio ? 'middle' : 'start', fill: c.cor });
+        t.textContent = it.t;
+        svg.appendChild(t);
+      } else if (it.tipo === 'qr') {
+        if (it.vazio) {
+          svg.appendChild(el('rect', { x: it.x, y: it.y, width: it.lado, height: it.lado, fill: 'none', stroke: c.cor, 'stroke-width': 0.6, 'stroke-dasharray': '2 2' }));
+          const t = el('text', { x: it.x + it.lado / 2, y: it.y + it.lado / 2 + 3, 'font-size': 8, 'text-anchor': 'middle', 'font-family': 'Helvetica, Arial, sans-serif', fill: c.cor });
+          t.textContent = 'QR';
+          svg.appendChild(t);
+        } else {
+          const q = qrSVG(it.url);
+          [['x', it.x], ['y', it.y], ['width', it.lado], ['height', it.lado]].forEach(([k, v]) => q.setAttribute(k, v));
+          svg.appendChild(q);
+        }
+      }
+    });
+    return svg;
+  }
+
+  /** Contorno de retângulo com cantos arredondados (caminho SVG, para o pdf-lib). */
+  function caminhoArredondado(w, h, r) {
+    const k = r * 0.5523;
+    return `M ${r} 0 L ${w - r} 0 C ${w - r + k} 0 ${w} ${r - k} ${w} ${r} L ${w} ${h - r} C ${w} ${h - r + k} ${w - r + k} ${h} ${w - r} ${h} `
+      + `L ${r} ${h} C ${r - k} ${h} 0 ${h - r + k} 0 ${h - r} L 0 ${r} C 0 ${r - k} ${r - k} 0 ${r} 0 Z`;
+  }
+
+  /** Desenha o carimbo de assinatura no PDF (pdf-lib), dentro da posição da marca, sem distorcer. */
+  function desenharCarimboPessoal(page, m, o) {
+    const { rgb } = window.PDFLib;
+    const medir = (t, s, negrito) => (negrito ? o.negrito : o.fonte).widthOfTextAtSize(seguro(t), s);
+    const L = layoutCarimbo(m.carimbo, { instante: m.instante, codigo: m.codigo }, medir);
+    const c = L.c;
+    const k = Math.min(m.pos.w / L.w, m.pos.h / L.h);
+    const ox = m.pos.x + (m.pos.w - L.w * k) / 2;
+    const topo = o.base + o.altura - m.pos.y - (m.pos.h - L.h * k) / 2;
+    const X = (x) => ox + x * k;
+    const Y = (y) => topo - y * k;
+    const cor = corRGB(c.cor);
+    const raio = c.borda === 'arredondada' ? 6 * k : 0;
+    if (c.fundo) {
+      if (raio) page.drawSvgPath(caminhoArredondado(L.w * k, L.h * k, raio), { x: X(0), y: Y(0), color: rgb(1, 1, 1), opacity: 0.82 });
+      else page.drawRectangle({ x: X(0), y: Y(L.h), width: L.w * k, height: L.h * k, color: rgb(1, 1, 1), opacity: 0.82 });
+    }
+    L.itens.forEach((it) => {
+      if (it.tipo === 'borda') {
+        if (raio) page.drawSvgPath(caminhoArredondado(it.w * k, it.h * k, raio), { x: X(it.x), y: Y(it.y), borderColor: cor, borderWidth: 1.1 * k });
+        else {
+          page.drawRectangle({ x: X(it.x), y: Y(it.y + it.h), width: it.w * k, height: it.h * k, borderColor: cor, borderWidth: (it.estilo === 'dupla' ? 1.4 : 1.1) * k });
+          if (it.estilo === 'dupla') page.drawRectangle({ x: X(it.x + 2.2), y: Y(it.y + it.h - 2.2), width: (it.w - 4.4) * k, height: (it.h - 4.4) * k, borderColor: cor, borderWidth: 0.5 * k });
+        }
+      } else if (it.tipo === 'linha') {
+        page.drawLine({ start: { x: X(it.x1), y: Y(it.y) }, end: { x: X(it.x2), y: Y(it.y) }, thickness: it.e * k, color: cor });
+      } else if (it.tipo === 'texto') {
+        const f = it.negrito ? o.negrito : o.fonte;
+        const s = it.s * k;
+        const t = seguro(it.t);
+        const lw = f.widthOfTextAtSize(t, s);
+        page.drawText(t, { x: it.meio ? X(it.x) - lw / 2 : X(it.x), y: Y(it.y), size: s, font: f, color: cor });
+      } else if (it.tipo === 'qr' && !it.vazio) {
+        desenharQR(page, it.url, X(it.x), Y(it.y + it.lado), it.lado * k);
+      }
+    });
   }
 
   // ---------- QR code (vendor/qrcode.js) ----------
@@ -260,6 +478,7 @@
       const { x, w, h } = m.pos;
       const y = o.base + o.altura - m.pos.y - h;
       const cor = corRGB(m.cor);
+      if (m.tipo === 'assinatura' && m.carimbo) { desenharCarimboPessoal(page, m, o); return; }
       if (m.tipo === 'assinatura') {
         page.drawRectangle({ x, y, width: w, height: h, color: rgb(1, 1, 1), opacity: 0.88, borderColor: cor, borderWidth: 0.9 });
         const lado = Math.min(h - 6, 58);
@@ -308,5 +527,7 @@
     cancelados, pedidos, listaAssinar, pendentesDe, assinou, marcasDoArquivo, retiradas,
     PAPEIS, VARIAVEIS, MODELOS_PADRAO, resolver, TAM_ASSINATURA, tamCarimbo, posicaoPadrao, limitar,
     qrModulos, qrSVG, desenharMarcas, dh, extraDe,
+    CORES_TINTA, LETRAS, TAM_LINHA, BORDAS, MAX_LINHAS_CARIMBO, normalizarCarimbo, carimboPadrao, carimboParaGravar,
+    layoutCarimbo, tamCarimboPessoal, carimboSVG, medirTela,
   };
 })(window.RG = window.RG || {});

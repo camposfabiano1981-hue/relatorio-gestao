@@ -1554,6 +1554,7 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   const obj = (x) => Object.fromEntries(Object.entries(x.fields || {}).map(([k, v]) => [k, leitura(v)]));
   const tramitesDe = async (id) => (await listar(`/fluxos/${id}/tramites`)).map(obj).sort((a, b) => a.seq - b.seq);
   const arquivosDe = async (id) => (await listar(`/fluxos/${id}/arquivos`)).map((x) => Object.assign(obj(x), { id: x.name.split('/').pop() }));
+  const A_COD = (c) => String(c).replace(/(.{4})(?=.)/g, '$1-');
   const sobrepoe = (a, b) => a.p === b.p && a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
   await criarConta(ELISA);
 
@@ -1587,6 +1588,42 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   await esperar(async () => (await listar('/modelosCarimbo')).length === 4);
   await ana.locator('tr', { hasText: 'Confere com o original' }).waitFor();
   afirmar((await ler('/modelosCarimbo/conferido')).titulo === 'CONFERIDO' && (await ana.locator('.previa-carimbo').count()) >= 4, 'os quatro modelos de carimbo (RECEBIDO, CONFERIDO, CONFERE COM O ORIGINAL e VISTO) são instalados, com prévia');
+
+  // carimbo de assinatura (como o de almofada): a contadora monta o seu e o da ordenadora, pela página Carimbos
+  const CRC = 'CRC-MS 000000/O-0';
+  const secMeu = ana.locator('section.carimbo-meu');
+  await secMeu.locator('button', { hasText: 'Montar meu carimbo' }).click();
+  d = dialogo(ana);
+  await d.locator('h2', { hasText: 'Meu carimbo de assinatura' }).waitFor();
+  const linhasC = d.locator('.carimbo-linha input[type=text]');
+  afirmar((await linhasC.count()) === 2 && (await linhasC.nth(0).inputValue()) === ANA.nome && (await linhasC.nth(1).inputValue()) === 'Contadora', 'o editor começa com o carimbo padrão: o nome e o cargo no setor');
+  await d.locator('button', { hasText: '+ Linha' }).click();
+  await linhasC.nth(2).fill(CRC);
+  await d.locator('select[aria-label="Borda"]').selectOption('dupla');
+  await d.locator('select[aria-label="Cor da tinta"]').selectOption({ label: 'Preto' });
+  await d.locator('.previa-carimbo-caixa svg text', { hasText: CRC }).waitFor();
+  await foto(ana, '32a-meu-carimbo');
+  await d.locator('button[type=submit]', { hasText: 'Salvar o carimbo' }).click();
+  await toast(ana, 'Carimbo salvo');
+  const cAna = await esperar(async () => { try { return await ler('/carimbosPessoais/' + ANA.uid); } catch (e) { return null; } });
+  afirmar(cAna.linhas.length === 3 && cAna.linhas[0].t === ANA.nome && cAna.linhas[0].negrito === true && cAna.linhas[2].t === CRC && cAna.borda === 'dupla' && cAna.cor === '#111111' && cAna.atualizadoPor === ANA.uid,
+    'o carimbo da contadora (nome em negrito, cargo e registro no CRC, borda dupla, tinta preta) é gravado');
+  await secMeu.locator('button', { hasText: 'Editar meu carimbo' }).waitFor();
+  const linhaElisa = ana.locator('.tab-carimbos tr', { hasText: ELISA.nome });
+  await linhaElisa.locator('button', { hasText: 'Montar' }).click();
+  d = dialogo(ana);
+  await d.locator('h2', { hasText: `Carimbo de assinatura – ${ELISA.nome}` }).waitFor();
+  afirmar((await d.locator('.carimbo-linha input[type=text]').nth(1).inputValue()) === ELISA.cargo, 'para a ordenadora, o carimbo padrão traz o cargo de ordenador da UG');
+  await d.locator('button', { hasText: '+ Linha' }).click();
+  await d.locator('.carimbo-linha input[type=text]').nth(2).fill('Ordenadora de Despesa');
+  await d.locator('label.check', { hasText: 'QR code de conferência' }).locator('input').check();
+  await d.locator('button[type=submit]', { hasText: 'Salvar o carimbo' }).click();
+  await toast(ana, `Carimbo de ${ELISA.nome} salvo`);
+  const cEl = await esperar(async () => { try { return await ler('/carimbosPessoais/' + ELISA.uid); } catch (e) { return null; } });
+  afirmar(cEl.linhas.map((l) => l.t).join('|') === [ELISA.nome, ELISA.cargo, 'Ordenadora de Despesa'].join('|') && cEl.qr === true && cEl.atualizadoPor === ANA.uid
+    && (await listar('/logs')).map(obj).some((l) => l.tipo === 'carimbo_pessoal_salvo' && l.alvoUid === ELISA.uid),
+    'o contador monta o carimbo da ordenadora (com QR code), e isso fica no log de auditoria');
+  await linhaElisa.locator('.previa-carimbo svg').waitFor();
   await foto(ana, '32-carimbos');
 
   // o gerente de GAF não abre o balancete
@@ -1622,6 +1659,8 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   await vis.locator('.vis-aba', { hasText: /^Assinar$/ }).click();
   await vis.locator('.vis-folha[data-pg="1"] .vis-marca.nova.assinatura').waitFor();
   afirmar((await vis.locator('.vis-painel input[list=vis-papeis]').inputValue()) === 'Contador responsável', 'antes de assinar, o selo aparece na última folha, e o papel sugerido é “Contador responsável” (contador da UG)');
+  afirmar((await vis.locator('.vis-folha[data-pg="1"] .vis-marca.nova.pessoal svg text', { hasText: CRC }).count()) === 1 && (await vis.locator('.vis-meu-carimbo svg text', { hasText: CRC }).count()) === 1
+    && (await vis.locator('.vis-painel button', { hasText: 'Editar meu carimbo' }).count()) === 1, 'o visualizador mostra o carimbo da contadora na folha e no painel, com “Editar meu carimbo”');
   await foto(ana, '33-visualizador-assinar');
   await vis.locator('.vis-painel input[type=password]').fill(ANA.senha);
   await vis.locator('.vis-painel button', { hasText: 'Assinar com a senha' }).click();
@@ -1630,6 +1669,7 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   const tA = (await tramitesDe(IDB)).find((t) => t.seq === 1);
   const exA = JSON.parse(tA.extraJSON).assina;
   afirmar(tA.tipo === 'assinatura' && tA.uid === ANA.uid && exA.papel === 'Contador responsável' && exA.sha256 === sha(BAL) && exA.pos.p === 1 && f.status === 'rascunho', 'a assinatura do contador é um trâmite selado, com o SHA-256 do documento e a posição na última folha');
+  afirmar(exA.carimbo && exA.carimbo.linhas[2].t === CRC && exA.carimbo.borda === 'dupla' && exA.pos.w !== 214, 'a assinatura leva o carimbo da contadora (com o CRC), no tamanho do carimbo');
   const confA = await ler('/conferencias/' + exA.codigo);
   afirmar(confA.tipo === 'assinatura' && confA.nome === ANA.nome && confA.sha256 === sha(BAL) && confA.fluxoId === IDB && confA.selo === tA.hash, 'a conferência pública (código e QR) é gravada junto com o trâmite');
   await vis.locator('.vis-marca.assinatura:not(.nova)').waitFor();
@@ -1673,7 +1713,12 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   const elisa = await novaPagina(browser, 'elisa');
   await entrar(elisa, ELISA);
   await elisa.waitForURL((url) => url.hash === '#/fluxos');
-  afirmar((await elisa.locator('.topnav a', { hasText: /^(Relatórios|Acompanhamento|Timbrados)$/ }).count()) === 0, 'a ordenadora vê só os Fluxos (sem Relatórios, Acompanhamento e Timbrados)');
+  afirmar((await elisa.locator('.topnav a', { hasText: /^(Relatórios|Acompanhamento|Timbrados)$/ }).count()) === 0 && (await elisa.locator('.topnav a', { hasText: /^Carimbos$/ }).count()) === 1, 'a ordenadora vê só os Fluxos e a página Carimbos (sem Relatórios, Acompanhamento e Timbrados)');
+  await elisa.goto(BASE + '#/carimbos');
+  await elisa.locator('section.carimbo-meu svg text', { hasText: 'Ordenadora de Despesa' }).waitFor();
+  afirmar((await elisa.locator('section.carimbo-meu button', { hasText: 'Editar meu carimbo' }).count()) === 1 && (await elisa.locator('.tab-carimbos').count()) === 0 && (await elisa.locator('button', { hasText: '+ Novo modelo' }).count()) === 0,
+    'a ordenadora vê o carimbo que o contador montou para ela e pode editá-lo; não vê os carimbos das outras pessoas nem os modelos');
+  await elisa.goto(BASE + '#/fluxos');
   const abaAss = elisa.locator('.pasta-assinar');
   await abaAss.locator('.badge', { hasText: '1' }).waitFor();
   ok('a aba “✍ Para assinar” mostra o balancete à espera da assinatura');
@@ -1686,6 +1731,8 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   await d.locator('h2', { hasText: 'Assinar 1 documento(s)' }).waitFor();
   afirmar((await d.locator('input[name=cargo]').inputValue()) === ELISA.cargo && (await d.locator('.lote-docs li', { hasText: 'como Ordenador de despesa' }).count()) >= 1 && await d.locator('input[name=devolver]').isChecked(),
     'o lote lista o documento e o papel pedido, traz o cargo da ordenadora na UG e já marca “devolver a quem pediu”');
+  await d.locator('.lote-carimbo svg text', { hasText: 'Ordenadora de Despesa' }).waitFor();
+  ok('o lote mostra o carimbo de assinatura da ordenadora');
   await foto(elisa, '37-assinar-lote');
   await assinar(elisa, ELISA.senha, 'Assinar 1 documento(s)');
   d = dialogo(elisa);
@@ -1696,6 +1743,7 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   let tsB = await tramitesDe(IDB);
   const tE = tsB.find((t) => t.tipo === 'assinatura' && t.uid === ELISA.uid);
   const exE = JSON.parse(tE.extraJSON).assina;
+  afirmar(exE.carimbo && exE.carimbo.qr === true && exE.carimbo.linhas[2].t === 'Ordenadora de Despesa', 'a assinatura em lote leva o carimbo da ordenadora (com o QR code)');
   afirmar(exE.papel === 'Ordenador de despesa' && tE.cargo === ELISA.cargo && exE.sha256 === sha(BAL) && exE.pos.p === 1 && !sobrepoe(exE.pos, exA.pos) && f.etapa === 2
     && tsB.some((t) => t.tipo === 'encaminhamento' && t.uid === ELISA.uid && t.seq === tE.seq + 1), 'a assinatura da ordenadora vai para a última folha sem sobrepor a do contador, e o encaminhamento vem logo depois (etapa 2)');
   await elisa.locator('.pasta-assinar').waitFor({ state: 'detached' }).catch(() => {});
@@ -1752,6 +1800,7 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   f = await esperar(async () => { const x = await fluxo(IDB); return !(x.assinar || []).length && x; });
   const exBr = JSON.parse((await tramitesDe(IDB)).find((t) => t.tipo === 'assinatura' && t.uid === BRUNO.uid).extraJSON).assina;
   afirmar(exBr.pos.p === 1 && !sobrepoe(exBr.pos, exA.pos) && !sobrepoe(exBr.pos, exE.pos), 'aberto direto na aba Assinar, o selo do gerente vai para a última folha, sem sobrepor as outras assinaturas');
+  afirmar(exBr.carimbo && exBr.carimbo.linhas[0].t === BRUNO.nome && exBr.carimbo.linhas[0].negrito === true && exBr.carimbo.linhas.length === 2, 'quem não montou o carimbo assina com o carimbo padrão (nome em negrito e cargo)');
   await visB.locator('button', { hasText: '✕ Fechar' }).click();
   await avB.waitFor({ state: 'detached' });
   ok('depois de assinar, o aviso some e ninguém mais está na lista de quem deve assinar');
@@ -1763,12 +1812,13 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   await vis.locator('.vis-marca.assinatura').nth(2).waitFor();
   const marc = await baixar(ana, async () => { await vis.locator('.menu-susp > button', { hasText: 'Baixar' }).click(); await ana.locator('.menu-susp-lista:not([hidden]) button', { hasText: 'PDF com as marcações' }).click(); });
   const txtM = await pdfTexto(marc.bytes, 'fluxos-balancete-com-marcacoes.pdf');
-  afirmar(marc.nome.endsWith('-com-marcacoes.pdf') && (txtM.match(/ASSINADO ELETRONICAMENTE/g) || []).length === 3 && txtM.includes(ELISA.nome) && txtM.includes(BRUNO.nome) && /Fl\. 2\/2/.test(txtM) && txtM.includes('CONTEUDO-ORIGINAL pagina 2') && !txtM.includes('CONFERIDO'),
-    'o PDF com as marcações traz o conteúdo original, as três assinaturas, as folhas numeradas e não traz o carimbo retirado');
+  afirmar(marc.nome.endsWith('-com-marcacoes.pdf') && (txtM.match(/Assinado eletronicamente em/g) || []).length === 3 && txtM.includes(ELISA.nome) && txtM.includes(BRUNO.nome) && txtM.includes(CRC) && txtM.includes('Ordenadora de Despesa')
+    && txtM.includes(A_COD(exA.codigo)) && /Fl\. 2\/2/.test(txtM) && txtM.includes('CONTEUDO-ORIGINAL pagina 2') && !txtM.includes('CONFERIDO'),
+    'o PDF com as marcações traz o conteúdo original, os três carimbos de assinatura (com o CRC da contadora e o código de conferência), as folhas numeradas e não traz o carimbo retirado');
   await vis.locator('button', { hasText: '✕ Fechar' }).click();
   const compB = await baixar(ana, async () => { await ana.locator('.barra-processo .menu-susp > button', { hasText: 'Mais' }).click(); await ana.locator('.menu-susp-lista:not([hidden]) button', { hasText: 'Baixar PDF do processo' }).click(); });
   const txtCB = await pdfTexto(compB.bytes, 'fluxos-balancete-completo.pdf');
-  afirmar(txtCB.includes("Assinaturas e carimbos nos documentos") && /ASSINADO ELETRONICAMENTE/.test(txtCB) && txtCB.includes("Fls.") && txtCB.includes("Balancete assinado no gov.br"), 'o PDF completo do processo lista as assinaturas e os carimbos, desenha os selos no balancete e inclui a versão assinada no gov.br');
+  afirmar(txtCB.includes("Assinaturas e carimbos nos documentos") && /Assinado eletronicamente em/.test(txtCB) && txtCB.includes(CRC) && txtCB.includes("Fls.") && txtCB.includes("Balancete assinado no gov.br"), 'o PDF completo do processo lista as assinaturas e os carimbos, desenha os selos no balancete e inclui a versão assinada no gov.br');
 
   // arquivamento pelo contador (última etapa do roteiro)
   await menu(ana, 'Arquivar', 'Arquivar e finalizar');

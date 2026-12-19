@@ -61,6 +61,12 @@
       style: `left:${num(p.x, 0) * s}px;top:${num(p.y, 0) * s}px;width:${num(p.w, 100) * s}px;height:${num(p.h, 50) * s}px;--cor:${cor}`,
       title: m.tipo === 'assinatura' ? `Assinado por ${m.nome}` : `Carimbo ${m.titulo} – ${m.nome}`,
     });
+    // assinatura com o carimbo da pessoa (nome, cargo, registro…), desenhado em SVG com as medidas do PDF
+    if (m.tipo === 'assinatura' && m.carimbo) {
+      box.classList.add('pessoal');
+      por(box, A.carimboSVG(m.carimbo, { instante: m.instante, codigo: m.codigo }, num(p.w, 100) * s, num(p.h, 50) * s));
+      return box;
+    }
     const dentro = h('div', { class: 'vis-marca-in', style: `width:${num(p.w, 100)}px;height:${num(p.h, 50)}px;transform:scale(${s})` });
     if (m.tipo === 'assinatura') {
       const lado = Math.min(num(p.h, 50) - 6, 58);
@@ -86,6 +92,7 @@
     const st = {
       aid: o.arquivoId, aba: o.aba || 'assinaturas', pdf: null, paginas: [], escala: 1, ajustar: true, blob: null, confere: true,
       fantasma: null, ocupado: false, fechado: false, carregamento: 0, img: null,
+      papel: null, cargo: null, carimboVisto: JSON.stringify(o.dados().meuCarimbo || null),
     };
     const D = () => o.dados();
     const arq = () => (D().arquivos || []).find((a) => a.id === st.aid) || null;
@@ -318,6 +325,17 @@
       setTimeout(() => { const el = $paginas.querySelector('.vis-marca.nova'); if (el) el.scrollIntoView({ block: 'center' }); }, 80);
     }
 
+    /** Troca o carimbo da marca nova (o tamanho muda; a folha e o canto ficam). */
+    function trocarCarimboDoFantasma(c) {
+      const fa = st.fantasma;
+      if (!fa || fa.tipo !== 'assinatura') return;
+      const t = A.tamCarimboPessoal(c);
+      fa.carimbo = c; fa.cor = c.cor;
+      const pg = st.paginas[fa.pos.p];
+      fa.pos = pg ? A.limitar(Object.assign({}, fa.pos, { w: t.w, h: t.h }), pg) : Object.assign({}, fa.pos, { w: t.w, h: t.h });
+      desenharCamadas();
+    }
+
     let $local = null;
     function atualizarLocal() {
       if (!$local) return;
@@ -411,34 +429,51 @@
         if (pend) por($painel, h('div', { class: 'notice info' }, `${pend.pedido.porNome} pediu a sua assinatura${pend.papel ? ` como ${pend.papel}` : ''}.`));
         const espera = A.pedidos(d.tramites).find((p) => p.arquivo === a.id && !p.agora.includes(u.uid) && p.itens.some((i) => i.uid === u.uid && !i.feita));
         if (espera) por($painel, h('div', { class: 'notice warn' }, 'O pedido de assinatura segue uma ordem e ainda não é a sua vez. Você pode assinar mesmo assim, mas o normal é aguardar.'));
-        const papel = h('input', { list: 'vis-papeis', maxlength: 60, value: papelPadrao(d), placeholder: 'Ex.: Ordenador de despesa' });
-        const cargo = h('input', { maxlength: 120, value: cargoPadrao(d), placeholder: 'Ex.: Secretário(a) Municipal de …' });
+        const papel = h('input', { list: 'vis-papeis', maxlength: 60, value: st.papel != null ? st.papel : papelPadrao(d), placeholder: 'Ex.: Ordenador de despesa' });
+        const cargo = h('input', { maxlength: 120, value: st.cargo != null ? st.cargo : cargoPadrao(d), placeholder: 'Ex.: Secretário(a) Municipal de …' });
         const sb = blocoSenha();
         const btn = h('button', { type: 'button', class: 'btn primary' }, 'Assinar com a senha');
         $local = h('p', { class: 'help vis-local' });
+        const meu = D().meuCarimbo || null;
+        const carimbo = () => meu || A.carimboPadrao(u.nome, cargo.value.trim());
+        const $previa = h('div', { class: 'vis-meu-carimbo' });
+        const desenharPrevia = () => { $previa.innerHTML = ''; const t = A.tamCarimboPessoal(carimbo()); por($previa, A.carimboSVG(carimbo(), {}, t.w * 1.3, t.h * 1.3)); };
+        const editar = async () => {
+          const c = await RG.carimboPessoal.editar({ uid: u.uid, nome: u.nome, cargo: cargo.value.trim(), atual: meu });
+          if (c) RG.toast('Carimbo salvo. Ele aparece nas próximas assinaturas; as já feitas não mudam.');
+        };
         por($painel,
           h('h3', {}, 'Assinar com a senha do sistema'),
+          h('div', { class: 'field full' }, h('span', { class: 'lbl' }, 'Seu carimbo de assinatura'), $previa,
+            meu ? null : h('p', { class: 'help' }, 'Você ainda não montou o seu carimbo: vai o nome e o cargo. Monte-o como o de almofada que você usa no papel (nome, cargo, registro).'),
+            h('div', { class: 'vis-li-acoes' }, botao(meu ? 'Editar meu carimbo' : 'Montar meu carimbo', editar))),
           h('label', { class: 'field full' }, h('span', { class: 'lbl' }, 'Assina como (papel)'), papel, h('datalist', { id: 'vis-papeis' }, PAPEIS.map((p) => h('option', { value: p })))),
-          h('label', { class: 'field full' }, h('span', { class: 'lbl' }, 'Cargo'), cargo),
-          h('div', { class: 'field full' }, h('span', { class: 'lbl' }, 'Local do selo de assinatura'), $local,
-            h('div', { class: 'vis-li-acoes' }, botao('Posição padrão (última folha)', () => { novoFantasma(fantasmaAss(), A.TAM_ASSINATURA); atualizarLocal(); }))),
+          h('label', { class: 'field full' }, h('span', { class: 'lbl' }, 'Cargo'), cargo, h('span', { class: 'help' }, 'Fica no registro da assinatura e na página de conferência.')),
+          h('div', { class: 'field full' }, h('span', { class: 'lbl' }, 'Local do carimbo'), $local,
+            h('div', { class: 'vis-li-acoes' }, botao('Posição padrão (última folha)', () => { novoFantasma(fantasmaAss(), A.tamCarimboPessoal(carimbo())); atualizarLocal(); }))),
           sb.el, btn,
-          h('p', { class: 'help' }, 'O selo de assinatura (nome, papel, data e hora, código e QR code de conferência) é desenhado sobre o PDF; o arquivo original não muda. A assinatura entra no selo SHA-256 do trâmite.'));
-        const fantasmaAss = () => ({ tipo: 'assinatura', nome: u.nome, papel: papel.value.trim(), cargo: cargo.value.trim(), cor: '#1F3864' });
-        if (!st.fantasma || st.fantasma.tipo !== 'assinatura') novoFantasma(fantasmaAss(), A.TAM_ASSINATURA);
+          h('p', { class: 'help' }, 'O seu carimbo, com a data e a hora e o código de conferência da assinatura, é desenhado sobre o PDF; o arquivo original não muda. A assinatura entra no selo SHA-256 do trâmite.'));
+        desenharPrevia();
+        const fantasmaAss = () => ({ tipo: 'assinatura', nome: u.nome, papel: papel.value.trim(), cargo: cargo.value.trim(), carimbo: carimbo(), cor: carimbo().cor });
+        if (!st.fantasma || st.fantasma.tipo !== 'assinatura') novoFantasma(fantasmaAss(), A.tamCarimboPessoal(carimbo()));
+        else trocarCarimboDoFantasma(carimbo());
         atualizarLocal();
-        const refletir = () => { if (st.fantasma && st.fantasma.tipo === 'assinatura') { Object.assign(st.fantasma, { papel: papel.value.trim(), cargo: cargo.value.trim() }); desenharCamadas(); } };
+        const refletir = () => {
+          st.papel = papel.value; st.cargo = cargo.value;
+          if (!meu) desenharPrevia();
+          if (st.fantasma && st.fantasma.tipo === 'assinatura') { Object.assign(st.fantasma, { papel: papel.value.trim(), cargo: cargo.value.trim() }); trocarCarimboDoFantasma(carimbo()); }
+        };
         papel.addEventListener('input', refletir); cargo.addEventListener('input', refletir);
         btn.addEventListener('click', async () => {
           sb.erro.textContent = '';
           if (!sb.senha.value) { sb.erro.textContent = 'Informe a sua senha.'; sb.senha.focus(); return; }
           if (!papel.value.trim()) { sb.erro.textContent = 'Informe o papel em que você assina (ex.: Ordenador de despesa).'; papel.focus(); return; }
-          if (!st.fantasma) novoFantasma(fantasmaAss(), A.TAM_ASSINATURA);
+          if (!st.fantasma) novoFantasma(fantasmaAss(), A.tamCarimboPessoal(carimbo()));
           if (!st.fantasma) { sb.erro.textContent = 'Aguarde o documento abrir para escolher o local da assinatura.'; return; }
           btn.disabled = true; btn.textContent = 'Assinando…';
           try {
-            const r = await F.assinarDocumento(D().f, { arquivo: arq(), papel: papel.value.trim(), cargo: cargo.value.trim(), pos: st.fantasma.pos, senha: sb.senha.value, setores: D().setores });
-            st.fantasma = null;
+            const r = await F.assinarDocumento(D().f, { arquivo: arq(), papel: papel.value.trim(), cargo: cargo.value.trim(), carimbo: carimbo(), pos: st.fantasma.pos, senha: sb.senha.value, setores: D().setores });
+            st.fantasma = null; st.papel = null; st.cargo = null;
             RG.toast(`Documento assinado. Código de conferência ${A.formatarCodigo(r.codigo)}; selo ${Sel.codigo(r.hash)}.`);
             st.aba = 'assinaturas';
             if (o.aoAgir) o.aoAgir('assinatura');
@@ -601,7 +636,11 @@
         desenharCamadas();
         const foco2 = document.activeElement;
         const digitando = foco2 && $painel.contains(foco2) && /INPUT|SELECT|TEXTAREA/.test(foco2.tagName);
-        if (!digitando && !['assinar', 'carimbos'].includes(st.aba)) desenharPainel();
+        // o carimbo de assinatura da pessoa mudou (editado agora ou em outra aba): a aba Assinar mostra o novo
+        const carimbo = JSON.stringify(D().meuCarimbo || null);
+        const carimboMudou = carimbo !== st.carimboVisto;
+        st.carimboVisto = carimbo;
+        if (!digitando && (!['assinar', 'carimbos'].includes(st.aba) || (carimboMudou && st.aba === 'assinar'))) desenharPainel();
       },
       fechar,
       get aberto() { return !st.fechado; },

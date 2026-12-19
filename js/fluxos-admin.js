@@ -561,10 +561,27 @@
     if (r) RG.toast(novo ? 'Modelo de carimbo cadastrado.' : 'Modelo de carimbo atualizado.');
   }
 
+  /** Cargo de uma pessoa para o carimbo padrão: o de ordenador da UG ou o do setor. */
+  function cargoDaPessoa(uid, setores, ugs) {
+    const g = (ugs || []).find((x) => x.ordenadorUid === uid && x.ordenadorCargo);
+    if (g) return g.ordenadorCargo;
+    const p = F.montarDiretorio(setores || [], ugs || []).get(uid);
+    return (p && p.cargo) || '';
+  }
+
+  /**
+   * Página Carimbos: o carimbo de assinatura da pessoa (todos os perfis, como o carimbo de almofada que ela usa no
+   * papel) e, para o contador, os carimbos de assinatura de todas as pessoas e os modelos de carimbo (RECEBIDO,
+   * CONFERIDO, VISTO…).
+   */
   function renderCarimbos($app) {
-    const est = { modelos: null, erro: null };
+    const u = N.usuario();
+    const master = N.ehMaster();
+    const est = { modelos: master ? null : [], erro: null, meu: undefined, meuErro: null, todos: master ? null : {}, usuarios: master ? null : [], setores: null, ugs: null };
     document.title = 'Carimbos – Fluxos';
-    const descricao = 'Modelos de carimbo aplicados nos documentos em PDF pelo visualizador dos Fluxos (RECEBIDO, CONFERIDO, VISTO…). Cada carimbo fica registrado num trâmite selado e pode ser conferido pelo código.';
+    const descricao = master
+      ? 'O carimbo de assinatura de cada pessoa (como o de almofada usado no papel) e os modelos de carimbo aplicados nos documentos pelo visualizador dos Fluxos (RECEBIDO, CONFERIDO, VISTO…).'
+      : 'Monte aqui o seu carimbo de assinatura, como o de almofada que você usa no papel. Ele aparece nos documentos que você assinar nos Fluxos.';
     async function instalar() {
       try {
         const n = await F.instalarModelosCarimbo();
@@ -574,13 +591,56 @@
     async function alternar(m) {
       try { await F.salvarModeloCarimbo(Object.assign({}, m, { ativo: m.ativo === false })); RG.toast(m.ativo === false ? 'Modelo ativado.' : 'Modelo desativado: os carimbos já aplicados continuam nos documentos.'); } catch (e) { RG.toast(e.message, 'erro'); }
     }
-    function desenhar() {
-      if (est.erro) { pagina($app, 'carimbos', 'Carimbos', descricao, null, h('div', { class: 'notice warn' }, est.erro, ' Se as regras do Firestore foram atualizadas, republique-as no console do Firebase.')); return; }
-      if (!est.modelos) { pagina($app, 'carimbos', 'Carimbos', descricao, null, UI.carregando()); return; }
-      const faltam = A.MODELOS_PADRAO.some((p) => !est.modelos.some((m) => m.id === p.id));
-      pagina($app, 'carimbos', 'Carimbos', descricao,
-        [faltam ? h('button', { type: 'button', class: 'btn', onclick: instalar }, 'Instalar modelos padrão') : null,
-          h('button', { type: 'button', class: 'btn primary', onclick: () => dialogoCarimbo(null) }, '+ Novo modelo')],
+    async function editarDe(pessoa, atual) {
+      const c = await RG.carimboPessoal.editar({ uid: pessoa.uid, nome: pessoa.nome, cargo: cargoDaPessoa(pessoa.uid, est.setores, est.ugs), atual });
+      if (c) RG.toast(pessoa.uid === u.uid ? 'Carimbo salvo. Ele aparece nas próximas assinaturas; as já feitas não mudam.' : `Carimbo de ${pessoa.nome} salvo.`);
+    }
+
+    function secaoMeu() {
+      if (est.meu === undefined && !est.meuErro) return h('section', { class: 'card' }, h('h2', { class: 'card-title' }, 'Meu carimbo de assinatura'), UI.carregando());
+      const meu = est.meu || null;
+      const c = meu || A.carimboPadrao(u.nome, cargoDaPessoa(u.uid, est.setores, est.ugs));
+      return h('section', { class: 'card carimbo-meu' },
+        h('h2', { class: 'card-title' }, 'Meu carimbo de assinatura'),
+        h('p', { class: 'card-desc' }, meu
+          ? 'É este o carimbo que aparece nos documentos que você assina nos Fluxos, com a data e a hora e o código de conferência.'
+          : 'Você ainda não montou o seu carimbo. Enquanto isso, as suas assinaturas levam o carimbo abaixo (nome e cargo). Monte-o como o de almofada que você usa no papel: nome, cargo, registro profissional, matrícula…'),
+        est.meuErro ? h('div', { class: 'notice warn' }, est.meuErro, ' Se as regras do Firestore foram atualizadas, peça ao contador que as republique no console do Firebase.') : null,
+        h('div', { class: 'previa-carimbo-caixa' }, RG.carimboPessoal.previa(c, 2)),
+        h('div', { class: 'pag-acoes' }, h('button', { type: 'button', class: 'btn primary', onclick: () => editarDe(u, meu) }, meu ? 'Editar meu carimbo' : 'Montar meu carimbo')));
+    }
+
+    const ORDEM_PERFIL = { ordenador: 0, master: 1, gerente: 2, servidor: 3 };
+    function secaoPessoas() {
+      if (!master) return null;
+      const cab = [h('h2', { class: 'card-title' }, 'Carimbos de assinatura das pessoas'),
+        h('p', { class: 'card-desc' }, 'Monte o carimbo de quem ainda não montou o seu (por exemplo, os ordenadores de despesa). Cada pessoa também pode alterar o próprio carimbo nesta página.')];
+      if (!est.usuarios || !est.todos) return h('section', { class: 'card' }, cab, UI.carregando());
+      const lista = est.usuarios.filter((p) => p.ativo !== false)
+        .sort((a, b) => (ORDEM_PERFIL[a.perfil] ?? 9) - (ORDEM_PERFIL[b.perfil] ?? 9) || String(a.nome).localeCompare(String(b.nome), 'pt-BR'));
+      return h('section', { class: 'card' }, cab,
+        h('div', { class: 'scroll-x' }, h('table', { class: 'tab-painel tab-carimbos' },
+          h('thead', {}, h('tr', {}, ['Pessoa', 'Carimbo de assinatura', ''].map((x) => h('th', {}, x)))),
+          h('tbody', {}, lista.map((p) => {
+            const c = est.todos[p.uid] || null;
+            return h('tr', { 'data-uid': p.uid },
+              h('td', {}, h('strong', {}, p.nome), h('div', { class: 'help' }, N.PERFIS[p.perfil] || p.perfil)),
+              h('td', {}, c ? RG.carimboPessoal.previa(c, 1) : h('span', { class: 'help' }, 'Não montado: assina com o nome e o cargo.'),
+                c && c.atualizadoPorNome && c.atualizadoPorNome !== p.nome ? h('div', { class: 'help' }, `Montado por ${c.atualizadoPorNome}`) : null),
+              h('td', { class: 'act' }, h('button', { type: 'button', class: 'btn small', onclick: () => editarDe(p, c) }, c ? 'Editar' : 'Montar')));
+          })))));
+    }
+
+    function secaoModelos() {
+      if (!master) return null;
+      const cab = h('div', { class: 'pag-cab' },
+        h('div', {}, h('h2', { class: 'card-title' }, 'Modelos de carimbo'),
+          h('p', { class: 'card-desc' }, 'Carimbos aplicados nos documentos em PDF pelo visualizador (RECEBIDO, CONFERIDO, VISTO…). Cada carimbo fica registrado num trâmite selado e pode ser conferido pelo código.')),
+        h('div', { class: 'pag-acoes' },
+          est.modelos && A.MODELOS_PADRAO.some((x) => !est.modelos.some((m) => m.id === x.id)) ? h('button', { type: 'button', class: 'btn', onclick: instalar }, 'Instalar modelos padrão') : null,
+          h('button', { type: 'button', class: 'btn primary', onclick: () => dialogoCarimbo(null) }, '+ Novo modelo')));
+      if (!est.modelos) return h('section', { class: 'card' }, cab, UI.carregando());
+      return h('section', { class: 'card' }, cab,
         est.modelos.length ? h('div', { class: 'scroll-x' }, h('table', { class: 'tab-painel' },
           h('thead', {}, h('tr', {}, ['Modelo', 'Prévia', 'Situação', ''].map((x) => h('th', {}, x)))),
           h('tbody', {}, est.modelos.map((m) => h('tr', {},
@@ -592,9 +652,25 @@
               h('button', { type: 'button', class: 'btn small', onclick: () => alternar(m) }, m.ativo !== false ? 'Desativar' : 'Ativar')))))))
           : h('div', { class: 'empty-state' }, 'Nenhum modelo de carimbo cadastrado.', h('div', { class: 'help' }, 'Use “Instalar modelos padrão” (RECEBIDO, CONFERIDO, CONFERE COM O ORIGINAL e VISTO) ou crie um modelo novo.')));
     }
+
+    function desenhar() {
+      if (est.erro) { pagina($app, 'carimbos', 'Carimbos', descricao, null, h('div', { class: 'notice warn' }, est.erro, ' Se as regras do Firestore foram atualizadas, republique-as no console do Firebase.')); return; }
+      pagina($app, 'carimbos', 'Carimbos', descricao, null, secaoMeu(), secaoPessoas(), secaoModelos());
+    }
     desenhar();
-    const parar = F.assinarModelosCarimbo((l) => { est.modelos = l; desenhar(); }, (m) => { est.erro = m; desenhar(); });
-    return () => parar();
+    const falha = (m) => { est.erro = m; desenhar(); };
+    const paradas = [
+      F.assinarCarimboPessoal(u.uid, (c) => { est.meu = c; est.meuErro = null; desenhar(); }, (m) => { est.meu = null; est.meuErro = m; desenhar(); }),
+      F.assinarSetores((l) => { est.setores = l; desenhar(); }, () => { est.setores = []; desenhar(); }),
+      N.assinarTodasUGs((l) => { est.ugs = l; desenhar(); }, () => { est.ugs = []; desenhar(); }),
+    ];
+    if (master) {
+      paradas.push(
+        F.assinarModelosCarimbo((l) => { est.modelos = l; desenhar(); }, falha),
+        F.assinarCarimbosPessoais((m) => { est.todos = m; desenhar(); }, (m) => { est.todos = {}; est.meuErro = m; desenhar(); }),
+        N.assinarUsuarios((l) => { est.usuarios = l; desenhar(); }, falha));
+    }
+    return () => paradas.forEach((p) => p());
   }
 
   RG.fluxosAdmin = { renderSetores, renderAssuntos, renderTimbrados, renderCarimbos };

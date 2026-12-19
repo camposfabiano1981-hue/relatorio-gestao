@@ -536,8 +536,8 @@
     }
 
     /**
-     * Assinatura em lote (como no FlowDocs): a senha é pedida uma vez; cada documento pendente recebe o selo de
-     * assinatura na posição padrão (última folha). Opcionalmente devolve o processo a quem pediu.
+     * Assinatura em lote (como no FlowDocs): a senha é pedida uma vez; cada documento pendente recebe o carimbo de
+     * assinatura da pessoa na posição padrão (última folha). Opcionalmente devolve o processo a quem pediu.
      */
     async function assinarLote(lista) {
       if (!lista.length) return;
@@ -558,6 +558,13 @@
       const cargoPadrao = (f) => { const g = ugOrd(f); return (g && g.ordenadorCargo) || ((dir.get(u.uid) || {}).cargo) || ''; };
       const papelLivre = h('input', { name: 'papel', maxlength: 60, list: 'papeis-lote', placeholder: 'Ex.: Ordenador de despesa', value: u.perfil === 'ordenador' ? 'Ordenador de despesa' : '' });
       const cargo = h('input', { name: 'cargo', maxlength: 120, value: cargoPadrao(lista[0]), placeholder: 'Seu cargo' });
+      // o carimbo de assinatura da pessoa (quem não montou o seu assina com o nome e o cargo)
+      const meu = await F.lerCarimboPessoal(u.uid);
+      const carimbo = () => meu || A.carimboPadrao(u.nome, cargo.value.trim());
+      const $carimbo = h('div', { class: 'lote-carimbo' });
+      const desenharCarimbo = () => { $carimbo.innerHTML = ''; const t = A.tamCarimboPessoal(carimbo()); por($carimbo, A.carimboSVG(carimbo(), {}, t.w * 1.3, t.h * 1.3)); };
+      desenharCarimbo();
+      if (!meu) cargo.addEventListener('input', desenharCarimbo);
       const devolver = h('input', { type: 'checkbox', name: 'devolver', checked: true });
       const $prog = h('p', { class: 'help lote-prog', role: 'status' });
       const semPapel = itens.some((x) => x.pend.some((p) => !p.papel));
@@ -570,8 +577,10 @@
           semPapel ? h('label', { class: 'field full' }, h('span', { class: 'lbl' }, 'Assina como (onde o pedido não diz o papel)'), papelLivre) : null,
           h('datalist', { id: 'papeis-lote' }, A.PAPEIS.map((x) => h('option', { value: x }))),
           h('label', { class: 'field full' }, h('span', { class: 'lbl' }, 'Cargo'), cargo),
+          h('div', { class: 'field full' }, h('span', { class: 'lbl' }, 'Seu carimbo de assinatura'), $carimbo,
+            meu ? null : h('p', { class: 'help' }, 'Você ainda não montou o seu carimbo: vai o nome e o cargo. Monte-o na página ', h('a', { href: '#/carimbos' }, 'Carimbos'), '.')),
           h('label', { class: 'check' }, devolver, 'Depois de assinar, devolver cada processo a quem pediu a assinatura (quando ele estiver com você)'),
-          h('div', { class: 'notice info' }, 'O selo de assinatura (nome, papel, data e hora, código e QR code de conferência) vai para a última folha de cada documento, sem sobrepor as marcas que já estão lá. Cada assinatura é um trâmite selado por hash. Não é assinatura digital ICP-Brasil: para isso, use o gov.br no visualizador.'),
+          h('div', { class: 'notice info' }, 'O seu carimbo, com a data e a hora e o código de conferência, vai para a última folha de cada documento, sem sobrepor as marcas que já estão lá. Cada assinatura é um trâmite selado por hash. Não é assinatura digital ICP-Brasil: para isso, use o gov.br no visualizador.'),
           h('label', { class: 'field full' }, h('span', { class: 'lbl' }, 'Sua senha'), h('input', { type: 'password', name: 'senha', required: true, autocomplete: 'current-password' })),
           $prog],
         botoes: [{ rotulo: 'Cancelar', valor: null }, { rotulo: `Assinar ${total} documento(s)`, valor: 'ok', primario: true, enviar: true }],
@@ -592,8 +601,9 @@
                 const lido = await F.lerAnexo(f.id, p.a);
                 if (!lido.confere) throw new Error('o arquivo no servidor não confere com o hash registrado');
                 const folhas = await folhasDoPdf(new Uint8Array(await lido.blob.arrayBuffer()));
-                const pos = A.posicaoPadrao(folhas, A.marcasDoArquivo(tramites, p.a.id), A.TAM_ASSINATURA);
-                await F.assinarDocumento(f, { arquivo: p.a, papel: p.papel || String(d.papel || '').trim(), cargo: String(d.cargo || '').trim(), pos, senhaConfirmada: true, setores: est.setores });
+                const c = carimbo();
+                const pos = A.posicaoPadrao(folhas, A.marcasDoArquivo(tramites, p.a.id), A.tamCarimboPessoal(c));
+                await F.assinarDocumento(f, { arquivo: p.a, papel: p.papel || String(d.papel || '').trim(), cargo: String(d.cargo || '').trim(), carimbo: c, pos, senhaConfirmada: true, setores: est.setores });
                 feitos++;
                 nomes.push(p.a.arquivo);
               } catch (e) { falhou = `${p.a.arquivo}: ${e.message}`; break; }

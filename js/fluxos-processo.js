@@ -762,7 +762,7 @@
       if (vis && vis.aberto) vis.fechar();
       vis = RG.visualizador.abrir({
         arquivoId: aid, aba,
-        dados: () => ({ f: est.f, tramites: est.tramites, arquivos: est.arquivos, setores: est.setores, ugs: est.ugs, modelos: est.modelos || [] }),
+        dados: () => ({ f: est.f, tramites: est.tramites, arquivos: est.arquivos, setores: est.setores, ugs: est.ugs, modelos: est.modelos || [], meuCarimbo: est.meuCarimbo || null }),
         motivo: (k) => (est.f ? av()[k] : 'O processo não está disponível.'),
         anexarVersao,
         aoFechar: () => { vis = null; },
@@ -1215,6 +1215,8 @@
       // o timbrado só é usado nas comunicações: se a leitura falhar, as demais telas continuam funcionando
       RG.timbrado.assinar((l) => { est.timbrados = l; carregou.tb = true; atualizar(); if ($previa) atualizarPrevia(); }, () => { est.timbrados = []; est.tbErro = true; carregou.tb = true; atualizar(); }),
       F.assinarModelosCarimbo((l) => { est.modelos = l; if (vis && vis.aberto) vis.atualizar(); }, () => { est.modelos = []; }),
+      // o carimbo de assinatura da pessoa (se a leitura falhar, as assinaturas usam o nome e o cargo)
+      F.assinarCarimboPessoal(N.usuario().uid, (c) => { est.meuCarimbo = c; if (vis && vis.aberto) vis.atualizar(); }, () => { est.meuCarimbo = null; }),
       N.ehMaster() ? F.assinarHomologacao((v) => { homolog = v; if (!fechada && est.f && Object.values(carregou).every(Boolean)) { desenharAvisos(); desenharBarra(); } }) : () => {},
     ];
     const aoOcultar = () => { if (document.hidden) salvarAgora(); };

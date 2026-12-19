@@ -220,7 +220,9 @@
     ]).concat([
       ['fluxos', '#/fluxos', 'Fluxos'],
     ]).concat(perfil === 'ordenador' ? [] : [['timbrados', '#/timbrados', 'Timbrados']])
-      .concat(master ? [['ugs', '#/ugs', 'UGs'], ['usuarios', '#/usuarios', 'Usuários'], ['setores', '#/setores', 'Setores'], ['assuntos', '#/assuntos', 'Assuntos'], ['carimbos', '#/carimbos', 'Carimbos'], ['logs', '#/logs', 'Log de auditoria']] : []);
+      // Carimbos: todos montam o seu carimbo de assinatura; o contador também cadastra os modelos (RECEBIDO, CONFERIDO…)
+      .concat([['carimbos', '#/carimbos', 'Carimbos']])
+      .concat(master ? [['ugs', '#/ugs', 'UGs'], ['usuarios', '#/usuarios', 'Usuários'], ['setores', '#/setores', 'Setores'], ['assuntos', '#/assuntos', 'Assuntos'], ['logs', '#/logs', 'Log de auditoria']] : []);
     return h('header', { class: 'topbar' },
       marca(`Perfil: ${({ master: 'contador (master)', gerente: 'gerente de GAF', servidor: 'servidor de setor', ordenador: 'ordenador de despesa' })[perfil] || perfil || ''}`),
       h('nav', { class: 'topnav', 'aria-label': 'Páginas' },
