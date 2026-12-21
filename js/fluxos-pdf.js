@@ -15,7 +15,8 @@
   const dh = (d) => (d ? new Date(d).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '');
   const dia = (d) => (d ? new Date(d).toLocaleDateString('pt-BR') : '');
   const moeda = (v) => (v == null || v === '' ? '' : U.money(v));
-  const celula = (text, o) => Object.assign({ text: String(text == null ? '' : text), fontSize: 8.5 }, o || {});
+  // nome de arquivo longo sem espaço alargaria a coluna '*' além da folha (veja RG.util.quebravel)
+  const celula = (text, o) => Object.assign({ text: U.quebravel(text), fontSize: 8.5 }, o || {});
   const cab = (t, al) => ({ text: t, bold: true, color: '#FFFFFF', fillColor: NAVY, fontSize: 8.5, alignment: al || 'left' });
   const nomes = (l) => (l || []).map((p) => (p.tipo === 'setor' ? `setor ${p.nome}` : p.nome)).join(', ');
 
@@ -187,13 +188,22 @@
     return 'outro';
   }
 
-  /** Quebra o texto em linhas que caibam na largura. */
+  /** Quebra o texto em linhas que caibam na largura; palavra maior que a linha (nome de arquivo sem espaço) é cortada. */
   function quebrar(texto, fonte, tamanho, largura) {
     const linhas = [];
+    const cabe = (t) => fonte.widthOfTextAtSize(t, tamanho) <= largura;
     let atual = '';
     String(texto).split(/\s+/).forEach((p) => {
       const tent = atual ? `${atual} ${p}` : p;
-      if (fonte.widthOfTextAtSize(tent, tamanho) <= largura || !atual) atual = tent; else { linhas.push(atual); atual = p; }
+      if (cabe(tent)) { atual = tent; return; }
+      if (atual) linhas.push(atual);
+      atual = p;
+      while (atual.length > 1 && !cabe(atual)) {
+        let i = atual.length - 1;
+        while (i > 1 && !cabe(atual.slice(0, i))) i--;
+        linhas.push(atual.slice(0, i));
+        atual = atual.slice(i);
+      }
     });
     if (atual) linhas.push(atual);
     return linhas;

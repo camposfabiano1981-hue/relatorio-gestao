@@ -187,9 +187,27 @@
 
   const clone = (o) => JSON.parse(JSON.stringify(o));
 
+  /**
+   * Pontos de quebra invisíveis (U+200B) nas palavras longas sem espaço, como nomes de arquivo
+   * ("OFICIO_SETOR_NOVEMBRO_2026_assinado_assinado"), para os PDFs do pdfmake: ele não quebra dentro de uma
+   * palavra, e a coluna '*' de uma tabela se alarga até a maior delas, empurrando a tabela para fora da folha.
+   * Quebra depois de _ . / \ e do hífen e, nos trechos ainda longos, a cada `max` caracteres. O U+200B não é
+   * desenhado nem sai no texto copiado do PDF. Só para texto alinhado à esquerda, à direita ou ao centro: no
+   * justificado, o pdfmake espaçaria as partes.
+   */
+  function quebravel(texto, max) {
+    const n = max || 20;
+    const longo = new RegExp(`([^]{${n}})(?=[^])`, 'gu');
+    return String(texto == null ? '' : texto).replace(/\S+/gu, (w) => {
+      if (w.length <= n) return w;
+      return w.replace(/([_./\\\-\u2011])(?=[^\s_./\\\-\u2011])/gu, '$1\u200B').split('\u200B')
+        .map((p) => (p.length > n ? p.replace(longo, '$1\u200B') : p)).join('\u200B');
+    });
+  }
+
   RG.util = {
     MESES, MESES_ABREV, isBlank, parseNum, num, money, int, pct, sum, parseISO, dateBR, dateExtenso,
     todayISO, roman, uid, debounce, get, set, esc, slug, cnpjValido, formatCNPJ, fill, unresolved,
-    runs, paragraphs, clone,
+    runs, paragraphs, clone, quebravel,
   };
 })(window.RG = window.RG || {});

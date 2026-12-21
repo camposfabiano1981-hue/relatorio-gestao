@@ -425,13 +425,17 @@
   const dataHora = (d) => `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()} às ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
   const semQuebraNoHifen = (t) => String(t).replace(/(\p{L})-(?=\p{L})/gu, '$1\u2011');
 
-  /** Definição (pdfmake) da capa com o índice das folhas. linhas: [{ n, rotulo, conta, ini, fim, carimbo }]. */
+  /**
+   * Definição (pdfmake) da capa com o índice das folhas. linhas: [{ n, rotulo, conta, ini, fim, carimbo }].
+   * O rótulo dos outros documentos traz o nome do arquivo, que pode ser longo e sem espaço: passa por
+   * RG.util.quebravel, senão a coluna Documento se alargava e a tabela saía da folha pela direita.
+   */
   function definicaoCapa(ctx, linhas, p) {
     const comp = compExtenso(ctx.competencia);
     const celula = (t, o) => Object.assign({ text: t, fontSize: 9, margin: [2, 2, 2, 2] }, o || {});
     const cab = ['Nº', 'Documento', 'Conta', 'Folhas', 'Carimbo'].map((t) => celula(t, { bold: true, fillColor: '#E8ECF3' }));
     const corpo = linhas.map((l) => [
-      celula(String(l.n), { alignment: 'center' }), celula(semQuebraNoHifen(l.rotulo)), celula(l.conta || '–', { alignment: 'center' }),
+      celula(String(l.n), { alignment: 'center' }), celula(RG.util.quebravel(semQuebraNoHifen(l.rotulo))), celula(l.conta || '–', { alignment: 'center' }),
       celula(l.ini === l.fim ? String(l.ini) : `${l.ini} a ${l.fim}`, { alignment: 'center' }), celula(l.carimbo ? 'Sim' : '–', { alignment: 'center' }),
     ]);
     const content = [

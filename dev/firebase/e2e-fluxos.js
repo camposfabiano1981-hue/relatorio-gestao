@@ -308,6 +308,16 @@ async function pdfTexto(bytes, nome) {
   fs.writeFileSync(arq, bytes);
   try { return execFileSync('pdftotext', ['-layout', arq, '-'], { encoding: 'utf8' }); } catch (e) { return ''; }
 }
+/** Palavras da folha `pg` fora das margens laterais (56,7 pt), pelas caixas do pdftotext -bbox; null sem o pdftotext. */
+function pdfForaDaMargem(arq, pg, margem = 56.7) {
+  let html;
+  try { html = execFileSync('pdftotext', ['-bbox', '-f', String(pg), '-l', String(pg), arq, '-'], { encoding: 'utf8' }); } catch (e) { return null; }
+  const larg = +(/<page width="([\d.]+)"/.exec(html) || [])[1];
+  const palavras = [...html.matchAll(/<word xMin="([\d.]+)" yMin="[\d.]+" xMax="([\d.]+)" yMax="[\d.]+">([^<]*)<\/word>/g)].map((m) => ({ x0: +m[1], x1: +m[2], t: m[3] }));
+  const fora = palavras.filter((w) => w.x0 < margem - 1 || w.x1 > larg - margem + 1).map((w) => `${w.t} (${Math.round(w.x0)}–${Math.round(w.x1)})`);
+  const carimbo = palavras.find((w) => w.t === 'Carimbo');
+  return { palavras: palavras.length, largura: larg, fora, carimbo: carimbo ? Math.round(carimbo.x1) : null };
+}
 function docxPartes(bytes, nome) {
   const arq = path.join(SAIDA, nome);
   fs.writeFileSync(arq, bytes);
@@ -1983,6 +1993,8 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   ok('o modelo da montagem é gravado com o assunto');
 
   // PDFs fictícios de dezembro, com nomes que não dizem o que são: duas contas, um repetido, um idêntico e um desconhecido
+  // (este com nome longo e sem espaço, que antes alargava a coluna Documento da capa e empurrava a tabela para fora da folha)
+  const NOME_LONGO = 'OFICIO_SETOR_FICTICIO_DEZEMBRO_2026_assinado_assinado_assinado.pdf';
   const C1 = '12345-6', C2 = '7890-1';
   const fontesBal = [
     ['scan-0007.pdf', { titulo: 'disp', cabecalho: ['DISPONIBILIDADE FINANCEIRA', 'DIA 31/12/2026'], ate: 0.3 }],
@@ -2001,7 +2013,7 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
     ['scan-0014.pdf', { titulo: 'op', cabecalho: ['LISTAGEM DAS ORDENS DE PAGAMENTO', 'PAGAS ENTRE 01/12/2026 E 31/12/2026'], folhas: 3 }],
     ['scan-0015.pdf', { titulo: 'op', cabecalho: ['LISTAGEM DAS ORDENS DE PAGAMENTO', 'PAGAS ENTRE 01/12/2026 E 31/12/2026'], folhas: 3, variar: 'copia' }],
     ['scan-0016.pdf', { titulo: 'iso', cabecalho: ['BALANCETE-ISOLADO', 'Dezembro'], folhas: 4, ate: 0.5 }],
-    ['scan-0017.pdf', { titulo: 'nota', cabecalho: ['NOTA DE ESCLARECIMENTO FICTICIA', 'Dezembro de 2026'], ate: 0.2 }],
+    [NOME_LONGO, { titulo: 'nota', cabecalho: ['NOTA DE ESCLARECIMENTO FICTICIA', 'Dezembro de 2026'], ate: 0.2 }],
   ];
   const pdfsBal = {};
   for (const [nome, o] of fontesBal) pdfsBal[nome] = await pdfBalancete(o);
@@ -2073,9 +2085,13 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   const bytesM = Buffer.concat(partesM);
   afirmar(sha(bytesM) === aM.sha256 && (await PDFLIB.PDFDocument.load(bytesM)).getPageCount() === 25, 'o PDF montado guardado no servidor confere com o hash e tem 25 folhas');
   const txtMont = await pdfTexto(bytesM, 'fluxos-balancete-montado.pdf');
-  if (txtMont) afirmar(/BALANCETE MENSAL/.test(txtMont) && /dezembro de 2026/.test(txtMont) && /Folha de conciliação bancária/.test(txtMont) && /7890-1/.test(txtMont) && /Outros documentos: scan-0017/.test(txtMont) && /NOTA DE ESCLARECIMENTO FICTICIA/.test(txtMont),
+  if (txtMont) afirmar(/BALANCETE MENSAL/.test(txtMont) && /dezembro de 2026/.test(txtMont) && /Folha de conciliação bancária/.test(txtMont) && /7890-1/.test(txtMont) && /Outros documentos: OFICIO_SETOR_FICTICIO_/.test(txtMont) && /NOTA DE ESCLARECIMENTO FICTICIA/.test(txtMont),
     'a capa traz a competência e o índice (documentos, contas e folhas), e os documentos seguem depois dela');
   else ok('(pdftotext indisponível: conferência do texto do balancete montado dispensada)');
+  const capaFora = pdfForaDaMargem(path.join(SAIDA, 'fluxos-balancete-montado.pdf'), 1);
+  if (capaFora) afirmar(capaFora.palavras > 50 && !capaFora.fora.length && capaFora.carimbo,
+    'a tabela da capa fica dentro das margens da folha mesmo com o nome de arquivo longo e sem espaço (que quebra na linha): ' + JSON.stringify(capaFora));
+  else ok('(pdftotext indisponível: conferência das margens da capa dispensada)');
   await cardAnexos.locator('.lista-anexos > li', { hasText: 'balancete-12-2026-fms.pdf' }).locator('.help', { hasText: 'Balancete montado na plataforma' }).waitFor();
   ok('o cartão Anexos resume a montagem (documentos, folhas e quem tem carimbo reservado)');
 
