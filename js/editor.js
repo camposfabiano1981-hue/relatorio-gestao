@@ -886,7 +886,7 @@
     const issues = B.validate(ctx.report);
     const nome = Object.fromEntries(SECTIONS.map((s) => [s.id, s.nav]));
     const assinatura = /273\/2025/.test(ctx.report.config.resolucao || '') ? h('div', { class: 'notice info' }, h('strong', {}, 'Assinatura: '),
-      'o relatório de gestão deve ser assinado digitalmente pelo dirigente máximo da unidade (art. 10, § 1º, da Resolução TCE-MS nº 273/2025, com a redação da Res. 283/2026). Gere o PDF e assine com o certificado digital, por exemplo no Assinador SERPRO.') : null;
+      'o relatório de gestão deve ser assinado digitalmente pelo dirigente máximo da unidade (art. 10, § 1º, da Resolução TCE-MS nº 273/2025, com a redação da Res. 283/2026). O PDF sai em PDF/A; use o botão “Assinar (ICP-Brasil)”, no alto, para assinar com o certificado digital pelo Assinador SERPRO (cada signatário assina o seu campo, inclusive em outro computador).') : null;
     if (!issues.length) return [assinatura, card('Verificações', null, h('p', { class: 'ok-msg' }, '✓ Nenhuma pendência encontrada. O relatório está pronto para ser gerado.'))];
     const order = { erro: 0, alerta: 1, info: 2 };
     issues.sort((a, b) => order[a.nivel] - order[b.nivel]);

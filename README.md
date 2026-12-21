@@ -1,6 +1,6 @@
 # Relatório de Gestão – Anexo II
 
-Plataforma web para elaborar o **Relatório de Gestão (Anexo II)** da Prestação de Contas Anual, nos moldes da Resolução TCE-MS nº 273/2025. Atende a administração direta e a indireta: Prefeitura, Câmara, autarquias, fundações, fundos, RPPS, estatais dependentes e consórcios. Gera o documento final em **DOCX** e em **PDF**.
+Plataforma web para elaborar o **Relatório de Gestão (Anexo II)** da Prestação de Contas Anual, nos moldes da Resolução TCE-MS nº 273/2025. Atende a administração direta e a indireta: Prefeitura, Câmara, autarquias, fundações, fundos, RPPS, estatais dependentes e consórcios. Gera o documento final em **DOCX** e em **PDF/A** e permite assiná-lo com **certificado digital ICP-Brasil** (Assinador SERPRO), com vários signatários.
 
 Funciona de dois modos:
 
@@ -13,7 +13,8 @@ Funciona de dois modos:
 2. Clique em **Novo relatório** e escolha o tipo de entidade e o exercício. No modo online, o contador cria o relatório de cada UG, um a um ou em lote.
 3. Preencha as seções pelo menu lateral. Os textos-padrão já vêm adaptados ao tipo de entidade e podem ser editados.
 4. Antes de gerar o documento, confira a aba **Verificações**.
-5. Clique em **Gerar DOCX** ou **Gerar PDF**.
+5. Clique em **Gerar DOCX** ou **Gerar PDF** (o PDF sai em PDF/A-2b).
+6. Para assinar com certificado digital, clique em **Assinar (ICP-Brasil)** (veja "Assinatura digital do relatório", abaixo).
 
 ### Recursos
 
@@ -22,6 +23,8 @@ Funciona de dois modos:
 - **Marcadores** nos textos, como `{denominacao}`, `{exercicio}`, `{gestor}` e `{loa}`, são substituídos automaticamente.
 - **Orientações `[[...]]`:** trechos que precisam ser preenchidos pela unidade. Ficam destacados em amarelo no documento até serem substituídos.
 - **Verificações de consistência:** CNPJ inválido, programas executados abaixo de 100% sem justificativa, saldo de Restos a Pagar que não fecha, contradição entre os Termos de Fomento, Colaboração e Parceria (Seção IV) e a Seção VII, itens exigidos pelo Anexo II que faltam nos contratos de gestão (Seção VI) e nos termos de parceria (Seção VII), período dos responsáveis fora do exercício, entre outras. Lembra também que o relatório deve ser assinado digitalmente pelo dirigente máximo (art. 10, § 1º).
+- **PDF/A:** o **Gerar PDF** produz PDF/A-2b (ISO 19005-2), o formato de arquivamento de longo prazo: fontes embutidas, perfil de cor sRGB e metadados XMP. A conformidade foi conferida no validador veraPDF.
+- **Assinatura digital do relatório (ICP-Brasil):** o botão **Assinar (ICP-Brasil)** gera a versão do PDF/A para assinatura, com um campo reservado para cada signatário (o gestor da declaração e as assinaturas das considerações finais; quem aparece duas vezes assina uma só) e assina pelo **Assinador SERPRO**, programa gratuito do Governo Federal que funciona com certificado A1, A3 (token ou cartão) ou em nuvem de qualquer autoridade certificadora da ICP-Brasil. Cada pessoa assina o seu campo no próprio computador: quem assinou baixa o PDF e o envia ao próximo, que abre a página **`#/assinar`** do site (sem login), escolhe o arquivo e assina o dele. Cada assinatura é acrescentada no fim do arquivo (atualização incremental), sem alterar o que já foi assinado, e o carimbo "Documento assinado digitalmente" aparece acima da linha de assinatura. A plataforma avisa quando o certificado é de outra pessoa e descarta a assinatura que não confere. Nada é gravado nem enviado a servidor. Antes de enviar ao TCE-MS, confira o arquivo no [validar.iti.gov.br](https://validar.iti.gov.br/).
 - **Textos de não ocorrência:** onde não houve nada a relatar (contingenciamento, Restos a Pagar, quadro próprio de pessoal, terceirização, benefícios previdenciários, diretoria e conselhos, cada quadro vazio da Seção IV, recomendações do controle interno, contrato de gestão e termos de parceria), basta marcar "não houve": entra um texto-padrão pronto, que pode ser editado ou restaurado. As Verificações listam essas declarações para conferência antes da aprovação.
 - **Organograma (Seção I › Estrutura Organizacional):** ligue "Incluir organograma" e escreva as unidades, uma por linha: autoridade do topo, quem fica ao lado (vice, conselho), assessoramento e controle, colunas de órgãos subordinados (com ou sem título) e administração indireta (fundações, autarquias, em linha tracejada). O desenho é montado sozinho, aparece numa prévia ao vivo e sai igual na pré-visualização, no PDF (vetorial) e no Word (SVG, com imagem PNG de reserva para versões antigas). Substitui a lista de unidades no documento e passa para o exercício seguinte. Em todos os relatórios de Corumbá/MS, o organograma já vem preenchido com a estrutura do Poder Executivo (Lei Complementar nº 287/2021, alterada pela Lei Complementar nº 349/2024), e o gerente de GAF ajusta o que for preciso. Vem ligado na administração direta e nas unidades do Executivo (fundos, fundações, autarquias, RPPS e empresas, que recebem um texto situando a unidade no organograma); na Câmara e em consórcio, que não integram o Executivo, vem desligado. Em outros municípios, vem só a moldura, que cada UG preenche.
 - **Criar o exercício seguinte:** copia cadastros e textos, zera os valores e leva o saldo final de Restos a Pagar para o saldo inicial do novo exercício.
@@ -102,7 +105,9 @@ js/organograma.js       desenho do organograma (SVG) e imagem PNG para o Word
 js/builder.js           montagem do documento e verificações de consistência
 js/render-html.js       pré-visualização
 js/render-docx.js       geração do DOCX
-js/render-pdf.js        geração do PDF
+js/render-pdf.js        geração do PDF (e da versão com os campos de assinatura)
+js/pdfa.js              conversão do PDF em PDF/A-2b (metadados XMP, perfil de cor sRGB)
+js/assinar-relatorio.js assinatura do relatório com certificado ICP-Brasil (diálogo do editor e página #/assinar)
 js/editor.js            formulários e tabelas editáveis de cada seção
 js/diff.js              diferenças campo a campo (histórico), mesclagem e rótulos dos campos
 js/ui.js                componentes do modo online: diálogos, situação, progresso, planilha
@@ -127,7 +132,7 @@ js/timbrado.js          papel timbrado: cadastro, importação de .docx, imagens
 js/comunicacao.js       CI, ofício e despacho: pré-visualização, PDF e Word em papel timbrado
 js/fluxos-pdf.js        PDF do processo com o registro de tramitação, os selos e as marcas nos documentos
 js/conferencia.js       página pública de conferência de assinaturas e carimbos (#/c/<código>)
-js/icp.js               Assinador SERPRO (conexão local) e PDF com assinatura digital PAdES
+js/icp.js               Assinador SERPRO (conexão local), PDF com assinatura digital PAdES e assinaturas acrescentadas por atualização incremental
 js/certificado.js       página pública "Testar meu certificado digital" (#/certificado)
 js/app.js               telas, rotas, ações e fluxo de envio/aprovação
 vendor/                 bibliotecas de terceiros, incluídas para funcionar sem CDN
@@ -147,12 +152,13 @@ Em `dev/firebase/`, com Node.js, Java 11 ou superior e o Playwright com o Chromi
 - `npm run test:e2e` executa o roteiro completo no navegador: configuração inicial, cadastros, preenchimento, envio, devolução, edição simultânea, restauração, aprovação, painel e log;
 - `npm run test:e2e-fluxos` executa o roteiro do módulo Fluxos (239 verificações): cadastro de setor e assuntos, abertura e preenchimento do processo, anexo, envio assinado com senha, cancelamento e reenvio, acesso negado a outra UG, caixa do setor e novo membro, recebimento automático ao abrir, resposta, correção e reencaminhamento, pausa, interessado, transmissão, arquivamento, conferência de selos, PDF, acompanhamento, processo geral com roteiro, comunicações numeradas por setor (número escrito no formato do setor, sem repetir), despachos em papel timbrado, detecção de adulteração, servidor de setor abrindo as retenções e pastas com triagem automática (inclusive o aviso quando o roteiro do assunto manda os processos para outra caixa), a exclusão de processos e o modo homologação (rascunho, processo enviado, lote, esvaziar pasta, setor de teste e limpeza com a numeração zerada) e o balancete mensal (ordenador vinculado à UG, assinatura no visualizador, versão assinada no gov.br lida no navegador, pedido de assinatura pelo roteiro, aba Para assinar e assinatura em lote, carimbo aplicado e retirado, pedido avulso, PDF com as marcações, conferência pública sem login e acompanhamento).
 - `npm run test:certificado` executa o roteiro da página "Testar meu certificado digital" com o Assinador SERPRO simulado (`assinador-simulado.js`, com certificado fictício gerado na hora pelo openssl; não precisa dos emuladores): orientação sem o Assinador e sem a autorização, cancelamento, erro do token, assinatura com resumo SHA-512 e SHA-256, resumo trocado acusado, o PDF assinado conferido pelo `openssl` e pelo `pdfsig`, o teste do PDF inteiro e o relatório técnico sem o CPF.
+- `npm run test:assinatura` executa o roteiro do PDF/A e da assinatura do relatório com vários signatários (46 verificações), também com o Assinador simulado (dois titulares fictícios): PDF/A do "Gerar PDF", versão com os campos, assinatura no editor, cancelamento, certificado de outra pessoa, assinatura que não confere, aviso ao fechar sem baixar, segunda assinatura na página `#/assinar` e o arquivo final conferido pelo `openssl`, pelo `pdfsig` e, se configurados, pelo veraPDF (variável `VERAPDF`) e pelo pyHanko (variável `PYHANKO`).
 
 ## Bibliotecas incluídas
 
 - [docx](https://github.com/dolanmiu/docx) 9.5.1 (licença MIT)
 - [pdfmake](https://github.com/bpampuch/pdfmake) 0.2.12 (licença MIT), com a fonte Roboto (licença Apache 2.0)
-- [pdf-lib](https://github.com/Hopding/pdf-lib) 1.17.1 (licença MIT), usada nos Fluxos para incorporar os anexos ao PDF do processo e desenhar as assinaturas e os carimbos
+- [pdf-lib](https://github.com/Hopding/pdf-lib) 1.17.1 (licença MIT), usada para converter o relatório em PDF/A e acrescentar as assinaturas digitais e, nos Fluxos, para incorporar os anexos ao PDF do processo e desenhar as assinaturas e os carimbos
 - [PDF.js](https://github.com/mozilla/pdf.js) 3.11.174, versão *legacy* (licença Apache 2.0, em `vendor/pdfjs/LICENSE`), usada no visualizador de documentos e carregada só quando ele é aberto
 - [QR Code Generator](https://github.com/kazuhikoarase/qrcode-generator) 1.4.4 (licença MIT), para o QR code de conferência
 - [Firebase JS SDK](https://github.com/firebase/firebase-js-sdk) 13.1.0, versões *compat* de app, auth e firestore (licença Apache 2.0); carregado só no modo online

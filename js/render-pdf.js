@@ -79,7 +79,16 @@
     return { stack, alignment: 'center' };
   }
 
-  function definition(doc) {
+  /**
+   * o.campos (lista): versão para assinatura digital. Cada linha de assinatura com nome ganha um id e entra na lista
+   * ({ id, nome, cargo, largura }); as posições finais vêm do pageBreakBefore (o.posicoes) e as linhas de assinatura
+   * seguintes ficam mais afastadas, para o carimbo da assinatura caber acima da linha.
+   */
+  function definition(doc, o) {
+    o = o || {};
+    const campos = o.campos || null;
+    const posicoes = o.posicoes || {};
+    let nAssin = 0;
     const content = [];
     // Títulos aguardam o bloco seguinte para formar um conjunto inquebrável (evita título órfão no pé da página).
     let heads = [];
@@ -130,21 +139,32 @@
         }
         case 'spacer': emit({ text: '', margin: [0, b.h, 0, 0] }, false); break;
         case 'signs': {
-          const sign = (a, line) => ({
-            alignment: 'center',
-            stack: [{ text: line }, { text: (a.nome || '').toUpperCase(), bold: true, margin: [0, 2, 0, 0] }, { text: a.cargo || '' }],
-          });
+          const sign = (a, line, largura) => {
+            const linha = { text: line };
+            if (campos && String(a.nome || '').trim()) {
+              linha.id = `rg-assinatura-${++nAssin}`;
+              campos.push({ id: linha.id, nome: String(a.nome).trim(), cargo: String(a.cargo || '').trim(), largura });
+            }
+            return {
+              alignment: 'center',
+              stack: [linha, { text: (a.nome || '').toUpperCase(), bold: true, margin: [0, 2, 0, 0] }, { text: a.cargo || '' }],
+            };
+          };
           // Local/data fica no mesmo bloco inquebrável que a primeira linha de assinaturas.
           const local = b.local ? [{ text: b.local, alignment: 'right', margin: [0, 0, 0, 72] }] : [];
+          // Na versão para assinatura, o bloco não é "inquebrável" (dentro dele o pdfmake informa a posição do bloco, e
+          // não a de cada linha): leva um id, e o pageBreakBefore o passa inteiro para a página seguinte se ele se dividir.
+          const inteiro = (no) => (campos ? Object.assign(no, { id: `rg-bloco-${++nAssin}` }) : Object.assign(no, { unbreakable: true }));
           if (b.items.length === 1) {
-            emit({ stack: local.concat(sign(b.items[0], '_______________________________________________')), unbreakable: true }, false);
+            emit(inteiro({ stack: local.concat(sign(b.items[0], '_______________________________________________', CONTENT_W)) }), false);
             break;
           }
           // Várias assinaturas: duas por linha.
           for (let i = 0; i < b.items.length; i += 2) {
-            const pair = b.items.slice(i, i + 2).map((a) => sign(a, '___________________________________'));
+            const itens = b.items.slice(i, i + 2);
+            const pair = itens.map((a) => sign(a, '___________________________________', itens.length === 2 ? (CONTENT_W - 24) / 2 : CONTENT_W));
             const row = pair.length === 2 ? { columns: pair, columnGap: 24 } : pair[0];
-            emit({ stack: (i ? [] : local).concat(row), margin: [0, i ? 40 : 0, 0, 0], unbreakable: true }, false);
+            emit(inteiro({ stack: (i ? [] : local).concat(row), margin: [0, i ? (campos ? 66 : 40) : 0, 0, 0] }), false);
           }
           break;
         }
@@ -175,22 +195,67 @@
         ],
       }),
       // Títulos seguidos de tabelas/listas longas (não agrupados) não começam no pé da página.
-      pageBreakBefore: (node) => !!node.headlineLevel && node.startPosition.verticalRatio > 0.85,
+      // (Na versão para assinatura, guarda também a posição das linhas de assinatura: cada nó é avaliado uma vez,
+      // e os que vêm antes de uma quebra inserida não mudam de lugar nas passadas seguintes.)
+      pageBreakBefore: (node) => {
+        if (campos && node.id && node.startPosition) {
+          posicoes[node.id] = Object.assign({}, node.startPosition);
+          if (/^rg-bloco-/.test(node.id) && node.pageNumbers.length > 1) return true;
+        }
+        return !!node.headlineLevel && node.startPosition.verticalRatio > 0.85;
+      },
       content,
     };
   }
 
-  function render(doc) {
+  /** PDF do pdfmake (bytes), antes da conversão em PDF/A. */
+  function bruto(doc, o) {
     if (!window.pdfMake) return Promise.reject(new Error('Biblioteca PDF não carregada.'));
     return new Promise((resolve, reject) => {
       try {
-        window.pdfMake.createPdf(definition(doc)).getBlob(resolve);
+        window.pdfMake.createPdf(definition(doc, o)).getBuffer((buf) => resolve(new Uint8Array(buf)));
       } catch (e) {
         reject(e);
       }
     });
   }
 
+  const metadados = (doc) => ({ titulo: doc.title, assunto: 'Relatório de Gestão – Anexo II da Prestação de Contas Anual', criador: 'Relatório de Gestão – Anexo II' });
+
+  /** PDF do relatório em PDF/A-2b (exigência do TCE-MS para os documentos da prestação de contas). */
+  async function render(doc) {
+    const bytes = await bruto(doc);
+    return new Blob([await RG.pdfa.converter(bytes, metadados(doc))], { type: 'application/pdf' });
+  }
+
+  /**
+   * Versão para assinatura digital (ICP-Brasil): o mesmo PDF/A, com mais espaço entre as linhas de assinatura e um
+   * campo de assinatura reservado para cada signatário (pelo nome), acima da última linha em que ele aparece.
+   * Devolve { bytes, campos: [{ nome, cargo, pagina, rect }] }.
+   */
+  async function renderAssinatura(doc) {
+    const o = { campos: [], posicoes: {} };
+    const bytes = await bruto(doc, o);
+    const ALTURA = 841.89;
+    const chave = (t) => RG.icp.chaveNome(t);
+    const porPessoa = new Map();
+    o.campos.forEach((c) => {
+      const p = o.posicoes[c.id];
+      if (!p) return;
+      const w = Math.min(c.largura - 8, RG.icp.CARIMBO_RELATORIO.w);
+      const h = RG.icp.CARIMBO_RELATORIO.h;
+      const x = p.left + c.largura / 2 - w / 2;
+      const base = ALTURA - p.top - 5; // a base do carimbo encosta na linha de assinatura
+      porPessoa.set(chave(c.nome), { nome: c.nome, cargo: c.cargo, pagina: p.pageNumber - 1, rect: [x, base, x + w, base + h].map((v) => Math.round(v * 100) / 100) });
+    });
+    const campos = [...porPessoa.values()];
+    const pdf = await window.PDFLib.PDFDocument.load(bytes, { updateMetadata: false });
+    RG.icp.reservarCampos(pdf, campos);
+    RG.pdfa.aplicar(pdf, metadados(doc));
+    return { bytes: await RG.pdfa.salvar(pdf), campos };
+  }
+
   RG.renderPDF = render;
+  RG.renderPDFAssinatura = renderAssinatura;
   RG.pdfDefinition = definition;
 })(window.RG = window.RG || {});

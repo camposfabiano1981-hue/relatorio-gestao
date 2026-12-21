@@ -76,6 +76,10 @@
       current = null;
       window.scrollTo(0, 0);
       RG.certificado.render($app);
+    } else if (/^#\/assinar\/?(?:\?.*)?$/.test(location.hash)) {
+      current = null;
+      window.scrollTo(0, 0);
+      RG.assinarRelatorio.pagina($app);
     } else {
       current = null;
       renderHome();
@@ -259,6 +263,27 @@
     }
   }
 
+  /** Assinatura digital (ICP-Brasil) do relatório pelo Assinador SERPRO: versão PDF/A com os campos de assinatura. */
+  async function assinarICP() {
+    const issues = RG.builder.validate(current);
+    const erros = issues.filter((i) => i.nivel === 'erro').length;
+    if (erros && !confirm(`Há ${erros} erro(s) nas verificações. Deseja gerar a versão para assinatura mesmo assim?`)) {
+      location.hash = `#/r/${current.id}/checks`;
+      return;
+    }
+    const rel = current;
+    const c = rel.config;
+    await RG.assinarRelatorio.dialogo({
+      local: [c.municipio, c.uf].filter(Boolean).join('/'),
+      gerar: async () => {
+        const doc = RG.builder.build(rel);
+        const r = await RG.renderPDFAssinatura(doc);
+        if (sessao) sessao.registrarExportacao('pdf');
+        return { bytes: r.bytes, nome: doc.fileBase, campos: r.campos };
+      },
+    });
+  }
+
   function exportarDados() {
     RG.storage.exportJSON(current);
     if (sessao) sessao.registrarExportacao('json');
@@ -302,7 +327,8 @@
         h('div', { class: 'top-actions' },
           h('button', { type: 'button', class: 'btn', onclick: exportarDados, title: 'Baixa uma cópia dos dados (.json) para backup ou compartilhamento' }, 'Exportar dados'),
           h('button', { type: 'button', class: 'btn primary', id: 'btn-docx', onclick: () => exportar('docx') }, 'Gerar DOCX'),
-          h('button', { type: 'button', class: 'btn primary', id: 'btn-pdf', onclick: () => exportar('pdf') }, 'Gerar PDF')),
+          h('button', { type: 'button', class: 'btn primary', id: 'btn-pdf', onclick: () => exportar('pdf'), title: 'PDF/A, o formato de arquivamento exigido para a prestação de contas' }, 'Gerar PDF'),
+          h('button', { type: 'button', class: 'btn primary', id: 'btn-assinar', onclick: () => assinarICP(), title: 'Assinar o PDF/A do relatório com certificado digital ICP-Brasil, pelo Assinador SERPRO' }, 'Assinar (ICP-Brasil)')),
         online ? RG.acesso.menuUsuario() : null),
       online ? h('div', { id: 'faixa', class: 'faixa' }) : null,
       h('div', { class: 'editor' }, nav, main)].filter(Boolean));
@@ -368,6 +394,8 @@
     if (conf) { window.scrollTo(0, 0); RG.conferencia.render($app, decodeURIComponent(conf[1] || '')); return; }
     // teste do certificado digital com o Assinador SERPRO: não exige login
     if (/^#\/certificado\/?(?:\?.*)?$/.test(location.hash)) { window.scrollTo(0, 0); RG.certificado.render($app); return; }
+    // assinatura do relatório de gestão pelos signatários que recebem o PDF: não exige login
+    if (/^#\/assinar\/?(?:\?.*)?$/.test(location.hash)) { window.scrollTo(0, 0); RG.assinarRelatorio.pagina($app); return; }
     if (!u) { RG.acesso.renderLogin($app); return; }
     if (u.trocarSenha) { RG.acesso.renderTrocaObrigatoria($app, () => route()); return; }
     if (m) { await abrirEditorOnline(m[1], m[2] || 'capa', seq); return; }

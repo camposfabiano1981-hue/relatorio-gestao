@@ -8,7 +8,8 @@
  *  - wss://127.0.0.1:65156/signer/       → comandos JSON: sign (type hash ou pdf), list
  *
  * Uso no teste: const S = await require('./assinador-simulado').iniciar(); S.modo = 'cancelar' | 'erro' | 'alterar' | '';
- *   S.pedidos (comandos recebidos), S.pasta (ca.crt e assinante.crt), await S.parar().
+ *   S.titular = 1 | 2 (qual certificado fictício assina), S.pedidos (comandos recebidos), S.pasta (ca.crt e
+ *   assinante.crt), await S.parar().
  * Uso manual:   node assinador-simulado.js   (depois abra #/certificado; o navegador precisa aceitar o certificado
  *   do endereço https://127.0.0.1:65156/, como no programa verdadeiro).
  */
@@ -25,6 +26,7 @@ const PORTA_HTTP = 65056;
 const PORTA_WS = 65156;
 const GIF = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64');
 const TITULAR = 'PESSOA DE TESTE:00000000000'; // CPF fictício (só zeros): a página não deve exibi-lo
+const TITULAR2 = 'OUTRA PESSOA FICTICIA:00000000000'; // segundo titular (relatório com vários signatários)
 
 // ---------- DER mínimo ----------
 
@@ -96,6 +98,8 @@ function gerarCertificados(pasta) {
   ossl('req', '-newkey', 'rsa:2048', '-nodes', '-keyout', q('assinante.key'), '-out', q('assinante.csr'), '-subj', `/C=BR/O=ICP-Brasil/OU=Somente para testes/CN=${TITULAR}`);
   fs.writeFileSync(q('ext.cnf'), 'basicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature,nonRepudiation\n');
   ossl('x509', '-req', '-in', q('assinante.csr'), '-CA', q('ca.crt'), '-CAkey', q('ca.key'), '-CAcreateserial', '-out', q('assinante.crt'), '-days', '30', '-extfile', q('ext.cnf'));
+  ossl('req', '-newkey', 'rsa:2048', '-nodes', '-keyout', q('assinante2.key'), '-out', q('assinante2.csr'), '-subj', `/C=BR/O=ICP-Brasil/OU=Somente para testes/CN=${TITULAR2}`);
+  ossl('x509', '-req', '-in', q('assinante2.csr'), '-CA', q('ca.crt'), '-CAkey', q('ca.key'), '-CAcreateserial', '-out', q('assinante2.crt'), '-days', '30', '-extfile', q('ext.cnf'));
   ossl('req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', q('tls.key'), '-out', q('tls.crt'), '-days', '2', '-subj', '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1');
 }
 
@@ -104,10 +108,12 @@ async function iniciar(o) {
   const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'assinador-simulado-'));
   gerarCertificados(pasta);
   const q = (n) => path.join(pasta, n);
-  const chave = crypto.createPrivateKey(fs.readFileSync(q('assinante.key')));
-  const certDer = pemParaDer(fs.readFileSync(q('assinante.crt'), 'utf8'));
+  const titulares = ['assinante', 'assinante2'].map((n) => ({
+    chave: crypto.createPrivateKey(fs.readFileSync(q(`${n}.key`))),
+    certDer: pemParaDer(fs.readFileSync(q(`${n}.crt`), 'utf8')),
+  }));
   const acDer = pemParaDer(fs.readFileSync(q('ca.crt'), 'utf8'));
-  const S = { pasta, modo: '', pedidos: [], atraso: o.atraso == null ? 250 : o.atraso };
+  const S = { pasta, modo: '', titular: 1, pedidos: [], atraso: o.atraso == null ? 250 : o.atraso };
 
   const web = http.createServer((req, res) => {
     const u = new URL(req.url, `http://127.0.0.1:${PORTA_HTTP}`);
@@ -143,7 +149,8 @@ async function iniciar(o) {
         resumo = crypto.createHash('sha256').update(entrada).digest();
       } else { responder({ error: `Tipo não suportado pelo simulador: ${p.type}` }); return; }
       if (S.modo === 'alterar') resumo[0] ^= 0xff; // assina um resumo diferente (a página deve acusar)
-      responder({ signature: cms(resumo, alg, chave, certDer, acDer).toString('base64'), original: p.inputData });
+      const t = titulares[S.titular === 2 ? 1 : 0];
+      responder({ signature: cms(resumo, alg, t.chave, t.certDer, acDer).toString('base64'), original: p.inputData });
     });
   });
 
@@ -160,7 +167,7 @@ async function iniciar(o) {
   return S;
 }
 
-module.exports = { iniciar, TITULAR };
+module.exports = { iniciar, TITULAR, TITULAR2 };
 
 if (require.main === module) {
   iniciar().then((S) => {

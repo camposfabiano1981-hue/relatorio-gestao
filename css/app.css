@@ -855,3 +855,21 @@ body.vis-aberto { overflow: hidden; }
 .cert-extra .field { max-width: 340px; }
 .cert-rel { max-height: 260px; overflow: auto; white-space: pre-wrap; word-break: break-word; font-size: 12px; background: #f6f7f9; border: 1px solid var(--line-soft); border-radius: 6px; padding: 8px; }
 .cert-card > .help { padding: 0 24px; }
+
+/* Assinatura do relatório com certificado digital (ICP-Brasil) */
+.dialog.dlg-assinar { width: min(820px, calc(100vw - 32px)); }
+.assin-card .assin-painel { padding: 0 24px; }
+.assin-secao { border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px 12px; margin: 0 0 12px; background: var(--card); }
+.assin-secao h3 { margin: 0 0 8px; font-size: 15px; color: var(--navy); display: flex; align-items: center; gap: 8px; }
+.assin-n { flex: 0 0 24px; height: 24px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; background: #e6e9f0; font-size: 13px; }
+.assin-secao .pag-acoes { margin-top: 8px; }
+.assin-escolher { position: relative; overflow: hidden; }
+.assin-escolher input[type="file"] { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; }
+.assin-tab { width: 100%; border-collapse: collapse; font-size: 14px; }
+.assin-tab th { text-align: left; font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--line); padding: 4px 6px; }
+.assin-tab td { border-bottom: 1px solid var(--line-soft); padding: 8px 6px; vertical-align: top; }
+.assin-tab td.assin-acao { text-align: right; white-space: nowrap; width: 1%; }
+.assin-ok { color: #1e7b3c; }
+.assin-pend { color: var(--muted); }
+.assin-msg .notice, .assin-saida .notice { margin-top: 10px; }
+.assin-proximo a { word-break: break-all; }

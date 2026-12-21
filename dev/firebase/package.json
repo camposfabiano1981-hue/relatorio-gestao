@@ -8,7 +8,8 @@
     "test:regras": "npm run copiar-regras && firebase emulators:exec --only firestore --project demo-rg \"node --test --test-concurrency=1 --test-reporter=spec regras.test.js regras-fluxos.test.js\"",
     "test:e2e": "npm run copiar-regras && firebase emulators:exec --only auth,firestore --project demo-rg \"node e2e.js\"",
     "test:e2e-fluxos": "npm run copiar-regras && firebase emulators:exec --only auth,firestore --project demo-rg \"node e2e-fluxos.js\"",
-    "test:certificado": "node e2e-certificado.js"
+    "test:certificado": "node e2e-certificado.js",
+    "test:assinatura": "node e2e-assinatura.js"
   },
   "devDependencies": {
     "@firebase/rules-unit-testing": "^6.0.0",
