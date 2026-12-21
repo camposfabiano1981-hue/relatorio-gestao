@@ -220,6 +220,14 @@ async function pdfBalancete(o) {
     const ate = i === n ? (o.ate || 0.45) : 0.88;
     let k = 0;
     while (y > H * (1 - ate)) { linha(`${String(++k).padStart(3, '0')}  Lançamento fictício de teste ${i}.${k}   ${o.conta ? 'C/C ' + o.conta : ''}   1.234,${String(k).padStart(2, '0')}`); }
+    // saldos no fim da última folha, como no SCPI: o valor, longe do rótulo, é desenhado antes dele, e o rótulo em
+    // negrito sai sobreposto (o mesmo texto duas vezes); a leitura junta os pedaços pela altura na folha
+    if (i === n) (o.saldos || []).forEach(([t, v, negr]) => {
+      p.drawText(v, { x: W - 130, y, size: 9, font: fonte });
+      p.drawText(t, { x: 40, y, size: 9, font: negr ? negrito : fonte });
+      if (negr) p.drawText(t, { x: 40.3, y, size: 9, font: negrito });
+      y -= 14;
+    });
     if (i === n) fim = H - y;
     p.drawLine({ start: { x: 40, y: 30 }, end: { x: W - 40, y: 30 }, thickness: 0.5 });
     p.drawText(`Emitido em 05/01/2027 - ${o.titulo || ''}`, { x: 40, y: 18, size: 7, font: fonte });
@@ -1998,13 +2006,22 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   const C1 = '12345-6', C2 = '7890-1';
   const fontesBal = [
     ['scan-0007.pdf', { titulo: 'disp', cabecalho: ['DISPONIBILIDADE FINANCEIRA', 'DIA 31/12/2026'], ate: 0.3 }],
-    ['scan-0002.pdf', { titulo: 'conc2', cabecalho: ['FOLHA DE CONCILIAÇÃO BANCÁRIA', `Recurso BANCO FICTICIO C/C ${C2} FUNDO`, 'Saldo em 31/12/2026 conforme extrato'], conta: C2 }],
-    ['scan-0011.pdf', { titulo: 'conc1', cabecalho: ['FOLHA DE CONCILIAÇÃO BANCÁRIA', `Recurso BANCO FICTICIO C/C ${C1} FUNDO`, 'Saldo em 31/12/2026 conforme extrato'], conta: C1 }],
-    ['scan-0004.pdf', { titulo: 'scpi1', cabecalho: ['Extrato Bancário do Período de 01/12/2026 até 31/12/2026', `Conta: 099990000 - ${C1} BANCO`], folhas: 2, conta: C1 }],
-    ['scan-0009.pdf', { titulo: 'scpi2', cabecalho: ['Extrato Bancário do Período de 01/12/2026 até 31/12/2026', `Conta: 099990001 - ${C2} BANCO`], folhas: 2, conta: C2 }],
-    ['scan-0013.pdf', { titulo: 'cc2', cabecalho: ['Extrato de Conta Corrente', `Conta corrente ${C2} FUNDO FICTICIO`, 'Período do extrato 12/2026'] }],
-    ['scan-0001.pdf', { titulo: 'inv1', cabecalho: ['Investimentos - Investimentos Fundos - Mensal', `Conta ${C1} FUNDO FICTICIO`, 'Mês/ano referência DEZEMBRO/2026'], folhas: 2 }],
-    ['scan-0005.pdf', { titulo: 'cc1', cabecalho: ['Extrato de Conta Corrente', `Conta corrente ${C1} FUNDO FICTICIO`, 'Período do extrato 12/2026'] }],
+    // a conciliação da 7890-1 não traz "C/C" (só o código da conta no SCPI, "Conta 099990001"): a conta vem do extrato do SCPI
+    ['scan-0002.pdf', { titulo: 'conc2', cabecalho: ['FOLHA DE CONCILIAÇÃO BANCÁRIA', 'Recurso BANCO FICTICIO S/A - 7.890-1 Banco 001 Conta 099990001'],
+      saldos: [['Saldo em 31/12/2026 conforme extrato bancário', '5.000,00'], ['Saldo de acordo com a contabilidade', '5.000,00']] }],
+    ['scan-0011.pdf', { titulo: 'conc1', cabecalho: ['FOLHA DE CONCILIAÇÃO BANCÁRIA', `Recurso BANCO FICTICIO C/C ${C1} FUNDO`], conta: C1,
+      saldos: [['Saldo em 31/12/2026 conforme extrato bancário', '10.250,75'], ['(-) Tarifas bancárias não contabilizadas', '100,00'], ['Saldo de acordo com a contabilidade', '10.150,75']] }],
+    ['scan-0004.pdf', { titulo: 'scpi1', cabecalho: ['Extrato Bancário do Período de 01/12/2026 até 31/12/2026', `Conta: 099990000 - ${C1} BANCO`], folhas: 2, conta: C1,
+      saldos: [['Saldo Anterior da Conta Corrente', '9.000,00', true], ['Saldo Atual da Conta Corrente . . . . . . .', '10.150,75', true]] }],
+    // o extrato contábil da 7890-1 não confere com a conciliação (4.800,00 × 5.000,00)
+    ['scan-0009.pdf', { titulo: 'scpi2', cabecalho: ['Extrato Bancário do Período de 01/12/2026 até 31/12/2026', `Conta: 099990001 - ${C2} BANCO`], folhas: 2, conta: C2,
+      saldos: [['Saldo Atual da Conta Corrente . . . . . . .', '4.800,00', true]] }],
+    ['scan-0013.pdf', { titulo: 'cc2', cabecalho: ['Extrato de Conta Corrente', `Conta corrente ${C2} FUNDO FICTICIO`, 'Período do extrato 12/2026'],
+      saldos: [['01/12/2026 Saldo Anterior', '4.700,00 C'], ['31/12/2026 S A L D O', '5.000,00 C']] }],
+    ['scan-0001.pdf', { titulo: 'inv1', cabecalho: ['Investimentos - Investimentos Fundos - Mensal', `Conta ${C1} FUNDO FICTICIO`, 'Mês/ano referência DEZEMBRO/2026'], folhas: 2,
+      saldos: [['FUNDO RENDA FIXA FICTICIO   SALDO ATUAL =', '6.000,00'], ['FUNDO CURTO PRAZO FICTICIO   SALDO ATUAL =', '4.000,00']] }],
+    ['scan-0005.pdf', { titulo: 'cc1', cabecalho: ['Extrato de Conta Corrente', `Conta corrente ${C1} FUNDO FICTICIO`, 'Período do extrato 12/2026'],
+      saldos: [['01/12/2026 Saldo Anterior', '300,00 C'], ['31/12/2026 S A L D O', '250,75 C']] }],
     ['scan-0003.pdf', { titulo: 'rec', cabecalho: ['COMPARATIVO DA RECEITA ORÇADA COM A ARRECADADA', 'JAN FEV MAR ABR MAI JUN JUL AGO SET OUT NOV DEZ'], paisagem: true, ate: 0.4 }],
     ['scan-0012.pdf', { titulo: 'paga', cabecalho: ['BALANCETE FINANCEIRO DE DEZEMBRO DE 2026', 'DESPESA PAGA'], ate: 0.7 }],
     ['scan-0006.pdf', { titulo: 'emp', cabecalho: ['BALANCETE FINANCEIRO DE DEZEMBRO DE 2026', 'DESPESA EMPENHADA'], ate: 0.7 }],
@@ -2045,7 +2062,24 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   afirmar(tiposNaTela.join() === 'disponibilidade,conciliacao,conciliacao,extrato_scpi,extrato_scpi,extrato_cc,extrato_investimentos,extrato_cc,receita,fin_paga,fin_empenhada,sintetico_despesa,despesa_autorizada,ordens_pagamento,balancete_isolado,outros',
     'cada PDF é reconhecido pelo conteúdo (qualquer nome) e posto na ordem do modelo, agrupado por tipo; o desconhecido vai ao fim: ' + tiposNaTela.join());
   afirmar(contasNaTela.slice(1, 8).join() === [C2, C1, C2, C1, C2, C1, C1].join() && arqsNaTela.slice(1, 3).join() === 'scan-0002.pdf,scan-0011.pdf',
-    'a conta é lida de cada documento e as contas seguem a ordem numérica em cada tipo (conciliações, extratos do SCPI); os extratos do banco de cada conta ficam juntos (a 7890-1 só tem conta corrente; a 12345-6, investimentos e conta corrente): ' + contasNaTela.join());
+    'a conta é lida de cada documento (a folha de conciliação da 7890-1, que não traz "C/C", pelo código da conta no extrato do SCPI) e as contas seguem a ordem numérica em cada tipo (conciliações, extratos do SCPI); os extratos do banco de cada conta ficam juntos (a 7890-1 só tem conta corrente; a 12345-6, investimentos e conta corrente): ' + contasNaTela.join());
+  // correspondência das contas: os documentos de cada conta e os saldos lidos neles, conferidos entre si
+  const quadroContas = await d.locator('table.bal-contas tbody tr[data-conta]').evaluateAll((l) => l.map((tr) => ({ conta: tr.dataset.conta, txt: tr.textContent.replace(/\s+/g, ' '), sit: tr.querySelector('.bal-sit').className + ' ' + tr.querySelector('.bal-sit').textContent })));
+  const [q2, q1] = quadroContas;
+  afirmar(quadroContas.length === 2 && q2.conta === C2 && q1.conta === C1
+    && /Conciliação: scan-0002\.pdf/.test(q2.txt) && /Extrato contábil: scan-0009\.pdf/.test(q2.txt) && /Banco: scan-0013\.pdf/.test(q2.txt)
+    && /Conciliação: scan-0011\.pdf/.test(q1.txt) && /Extrato contábil: scan-0004\.pdf/.test(q1.txt) && /Banco: scan-0005\.pdf, scan-0001\.pdf/.test(q1.txt),
+    'o quadro "Correspondência das contas bancárias" liga a cada conta a sua folha de conciliação, o extrato contábil (SCPI) e os extratos do banco: ' + JSON.stringify(quadroContas));
+  afirmar(/\bok\b/.test(q1.sit) && /Confere, com pendência de R\$ 100,00/.test(q1.sit) && /R\$ 10\.150,75 = R\$ 10\.150,75/.test(q1.txt) && /R\$ 10\.250,75 = R\$ 10\.250,75/.test(q1.txt)
+    && /conta corrente R\$ 250,75 \+ investimentos R\$ 10\.000,00/.test(q1.txt),
+    'na 12345-6 os saldos conferem: o contábil (10.150,75) na conciliação e no SCPI, e o do banco (10.250,75) na conciliação e na soma da conta corrente com os dois fundos de investimento; a diferença de 100,00 aparece como pendência');
+  afirmar(/\bnao\b/.test(q2.sit) && /Não confere \(contábil\)/.test(q2.sit) && /R\$ 5\.000,00 ≠ R\$ 4\.800,00/.test(q2.txt) && /R\$ 5\.000,00 = R\$ 5\.000,00/.test(q2.txt),
+    'na 7890-1 o saldo da contabilidade na conciliação (5.000,00) não confere com o do extrato do SCPI (4.800,00), e o quadro aponta');
+  await d.locator('.bal-avisos li', { hasText: 'Conta 7890-1: o saldo de acordo com a contabilidade na folha de conciliação (R$ 5.000,00) não confere' }).waitFor();
+  await d.locator('.bal-avisos li', { hasText: 'Saldos conferidos' }).filter({ hasText: 'conta 12345-6, R$ 10.150,75' }).waitFor();
+  ok('a conferência avisa a conta que não confere e lista as que conferem');
+  await d.locator('table.bal-contas').scrollIntoViewIfNeeded();
+  await foto(ana, '41b-correspondencia-contas');
   const foraTxt = (await d.locator('table.bal tbody tr.bal-fora').allTextContents()).join(' | ');
   afirmar((await d.locator('table.bal tbody tr.bal-fora').count()) === 2 && /scan-0015\.pdf.*repetido/.test(foraTxt) && /scan-0018\.pdf.*idêntico/.test(foraTxt),
     'o arquivo idêntico e o documento repetido (mesmo texto, outro arquivo) ficam de fora, com o motivo');
@@ -2055,7 +2089,9 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   // a prévia abre o PDF montado com os lugares dos carimbos
   await ana.evaluate(() => { window.__abertos = []; const abrir = window.open; window.open = (u, ...r) => { window.__abertos.push(String(u)); return abrir.call(window, u, ...r); }; });
   const [prev] = await Promise.all([ana.context().waitForEvent('page'), d.locator('button', { hasText: 'Ver prévia (PDF)' }).click()]);
-  await d.locator('.bal-prog', { hasText: 'Balancete montado: 25 folhas' }).waitFor({ timeout: 60000 });
+  await d.locator('.bal-prog', { hasText: 'Balancete montado: 26 folhas' }).waitFor({ timeout: 60000 });
+  const folhasNaTela = await d.locator('table.bal tbody tr:not(.bal-fora) td:nth-child(5)').allTextContents();
+  afirmar(folhasNaTela[0].trim() === '3' && folhasNaTela[15].trim() === '26', 'depois da prévia, a tabela numera as folhas a partir da capa de 2 folhas: ' + folhasNaTela.join(' | '));
   const abertos = await ana.evaluate(() => window.__abertos);
   afirmar(abertos.length === 1 && /^blob:/.test(abertos[0]), 'a prévia (com os lugares dos carimbos tracejados) abre o PDF numa nova aba');
   await prev.close().catch(() => {});
@@ -2066,8 +2102,12 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   await toast(ana, 'Balancete montado e juntado ao processo');
   const aM = await esperar(async () => (await arquivosDe(IDM)).find((x) => x.montagem));
   const mm = aM.montagem;
-  afirmar(aM.arquivo === 'balancete-12-2026-fms.pdf' && aM.tramite === null && mm.capa === 1 && mm.folhas === 25 && mm.docs.length === 16 && mm.docs[0].ini === 2 && mm.docs[15].tipo === 'outros' && mm.docs[15].carimbo === false,
-    'o balancete montado é anexado (capa + 24 folhas), com o índice dos documentos gravado no anexo');
+  afirmar(aM.arquivo === 'balancete-12-2026-fms.pdf' && aM.tramite === null && mm.capa === 2 && mm.folhas === 26 && mm.docs.length === 16 && mm.docs[0].ini === 3 && mm.docs[15].tipo === 'outros' && mm.docs[15].carimbo === false,
+    'o balancete montado é anexado (capa de 2 folhas, com o índice e o quadro das contas, + 24 folhas), com o índice dos documentos gravado no anexo');
+  const mc = mm.contas || [];
+  afirmar(mc.length === 2 && mc[0].conta === C2 && mc[0].confere === false && mc[0].conciliacao === '4' && mc[0].extratoContabil === '6 e 7' && mc[0].extratosBanco === '10'
+    && mc[1].conta === C1 && mc[1].confere === true && mc[1].saldoContabil === 10150.75 && mc[1].saldoBanco === 10250.75 && mc[1].extratosBanco === '11 a 13' && /pendência/.test(mc[1].situacao),
+    'a correspondência das contas (folhas, saldos e situação) fica gravada com a montagem: ' + JSON.stringify(mc));
   const carimbados = mm.docs.filter((x) => x.carimbo);
   afirmar(carimbados.length === 12 && !carimbados.some((x) => /^extrato_(investimentos|cc)$/.test(x.tipo)), 'levam carimbo os 12 relatórios contábeis; os extratos do banco, a capa e os outros documentos não');
   const rsv = aM.reservas;
@@ -2083,22 +2123,25 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   // o PDF guardado: capa com o índice, as folhas de cada documento e o texto pesquisável
   const partesM = (await listar(`/fluxos/${IDM}/arquivos/${aM.id}/partes`)).sort((a, b) => +a.name.split('/p').pop() - +b.name.split('/p').pop()).map((x) => Buffer.from(x.fields.dados.bytesValue, 'base64'));
   const bytesM = Buffer.concat(partesM);
-  afirmar(sha(bytesM) === aM.sha256 && (await PDFLIB.PDFDocument.load(bytesM)).getPageCount() === 25, 'o PDF montado guardado no servidor confere com o hash e tem 25 folhas');
+  afirmar(sha(bytesM) === aM.sha256 && (await PDFLIB.PDFDocument.load(bytesM)).getPageCount() === 26, 'o PDF montado guardado no servidor confere com o hash e tem 26 folhas');
   const txtMont = await pdfTexto(bytesM, 'fluxos-balancete-montado.pdf');
-  if (txtMont) afirmar(/BALANCETE MENSAL/.test(txtMont) && /dezembro de 2026/.test(txtMont) && /Folha de conciliação bancária/.test(txtMont) && /7890-1/.test(txtMont) && /Outros documentos: OFICIO_SETOR_FICTICIO_/.test(txtMont) && /NOTA DE ESCLARECIMENTO FICTICIA/.test(txtMont),
-    'a capa traz a competência e o índice (documentos, contas e folhas), e os documentos seguem depois dela');
+  if (txtMont) afirmar(/BALANCETE MENSAL/.test(txtMont) && /dezembro de 2026/.test(txtMont) && /Folha de conciliação bancária/.test(txtMont) && /7890-1/.test(txtMont) && /Outros documentos: OFICIO_SETOR_FICTICIO_/.test(txtMont) && /NOTA DE ESCLARECIMENTO FICTICIA/.test(txtMont)
+    && /Correspondência das contas bancárias/.test(txtMont) && /7890-1\s+4\s+6\s*e\s*7\s+10\s+4\.800,00\s+5\.000,00\s+Não confere \(contábil\)/.test(txtMont) && /12345-6\s+5\s+8\s*e\s*9\s+11 a 13\s+10\.150,75\s+10\.250,75\s+Confere, com/.test(txtMont),
+    'a capa traz a competência, o índice (documentos, contas e folhas) e o quadro da correspondência das contas (folhas de cada conta, saldos e situação), e os documentos seguem depois dela');
   else ok('(pdftotext indisponível: conferência do texto do balancete montado dispensada)');
   const capaFora = pdfForaDaMargem(path.join(SAIDA, 'fluxos-balancete-montado.pdf'), 1);
-  if (capaFora) afirmar(capaFora.palavras > 50 && !capaFora.fora.length && capaFora.carimbo,
-    'a tabela da capa fica dentro das margens da folha mesmo com o nome de arquivo longo e sem espaço (que quebra na linha): ' + JSON.stringify(capaFora));
+  const capaFora2 = pdfForaDaMargem(path.join(SAIDA, 'fluxos-balancete-montado.pdf'), 2);
+  if (capaFora) afirmar(capaFora.palavras > 50 && !capaFora.fora.length && capaFora.carimbo && capaFora2.palavras > 10 && !capaFora2.fora.length,
+    'as tabelas da capa ficam dentro das margens da folha mesmo com o nome de arquivo longo e sem espaço (que quebra na linha): ' + JSON.stringify([capaFora, capaFora2]));
   else ok('(pdftotext indisponível: conferência das margens da capa dispensada)');
   await cardAnexos.locator('.lista-anexos > li', { hasText: 'balancete-12-2026-fms.pdf' }).locator('.help', { hasText: 'Balancete montado na plataforma' }).waitFor();
-  ok('o cartão Anexos resume a montagem (documentos, folhas e quem tem carimbo reservado)');
+  await cardAnexos.locator('.lista-anexos > li', { hasText: 'balancete-12-2026-fms.pdf' }).locator('.bal-resumo-contas', { hasText: `${C2} (⚠ não confere (contábil))` }).filter({ hasText: `${C1} (confere, com pendência de R$ 100,00)` }).waitFor();
+  ok('o cartão Anexos resume a montagem (documentos, folhas, quem tem carimbo reservado e a situação de cada conta)');
 
   // a contadora assina: o carimbo vai em todas as folhas reservadas, com uma só senha
   const liM = (page) => page.locator('.lista-anexos > li', { hasText: 'balancete-12-2026-fms.pdf' });
   await liM(ana).locator('button', { hasText: 'Visualizar' }).click();
-  await vis.locator('.vis-folha').nth(24).waitFor();
+  await vis.locator('.vis-folha').nth(25).waitFor();
   await vis.locator('.vis-aba', { hasText: /^Assinar$/ }).click();
   await vis.locator('.vis-reservas', { hasText: 'foram reservados 12 lugar(es)' }).waitFor();
   await esperar(async () => (await vis.locator('.vis-marca.nova.assinatura').count()) === 12);
@@ -2123,7 +2166,7 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   await secM.locator('.secao-assinar-quem li', { hasText: 'Ana Contadora' }).filter({ hasText: 'com a senha do sistema' }).filter({ hasText: 'em 12 folhas' }).waitFor();
   ok('depois de assinar, a seção mostra a contadora como assinada com a senha, em 12 folhas');
   await liM(ana).locator('button', { hasText: 'Visualizar' }).click();
-  await vis.locator('.vis-folha').nth(24).waitFor();
+  await vis.locator('.vis-folha').nth(25).waitFor();
   const exM = JSON.parse((await tramitesDe(IDM)).find((t) => t.seq === 1).extraJSON).assina;
   const lugaresAna = [exM.pos].concat(exM.mais.map(([p, x, y, w, h]) => ({ p, x, y, w, h })));
   // o lugar reservado cabe também o carimbo da assinatura com certificado (um pouco mais largo): o carimbo vai centrado nele

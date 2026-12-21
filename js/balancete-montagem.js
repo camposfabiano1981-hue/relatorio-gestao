@@ -141,6 +141,35 @@
   const hex = (buf) => Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, '0')).join('');
   async function sha256(bytes) { return hex(await crypto.subtle.digest('SHA-256', bytes)); }
 
+  /**
+   * Linhas da folha na ordem de leitura (de cima para baixo e, na linha, da esquerda para a direita), montadas pela
+   * posição de cada trecho de texto na folha exibida. O texto do pdf.js vem na ordem em que foi desenhado, que nos
+   * relatórios do SCPI não é a da leitura: o negrito é o mesmo texto desenhado várias vezes, quase no mesmo lugar, e o
+   * valor do "Saldo Atual da Conta Corrente" vem longe do rótulo. As cópias do negrito são descartadas.
+   */
+  function linhasDaFolha(items, vp, lib) {
+    const mult = (m, n) => (lib && lib.Util ? lib.Util.transform(m, n) : n);
+    const t = [];
+    (items || []).forEach((x) => {
+      if (!x || !x.str || !x.str.trim() || !x.transform) return;
+      const m = vp ? mult(vp.transform, x.transform) : x.transform;
+      t.push({ s: x.str.trim(), x: m[4], y: m[5], h: Math.max(4, Math.hypot(m[2], m[3]) || x.height || 8) });
+    });
+    // na folha exibida a origem fica no alto (y cresce para baixo)
+    t.sort((a, b) => a.y - b.y || a.x - b.x);
+    const linhas = [];
+    t.forEach((p) => {
+      const l = linhas[linhas.length - 1];
+      if (l && Math.abs(p.y - l.y) <= Math.max(2, Math.min(l.h, p.h) * 0.4)) l.itens.push(p);
+      else linhas.push({ y: p.y, h: p.h, itens: [p] });
+    });
+    return linhas.map((l) => {
+      l.itens.sort((a, b) => a.x - b.x);
+      const sem = l.itens.filter((p, i, arr) => !arr.slice(0, i).some((q) => q.s === p.s && Math.abs(q.x - p.x) < 2.5));
+      return sem.map((p) => p.s).join(' ').replace(/\s+/g, ' ').trim();
+    }).filter(Boolean);
+  }
+
   let seq = 0;
   /**
    * Lê um arquivo PDF (File ou { name, bytes }): bytes, SHA-256, folhas (tamanho na orientação exibida), texto de cada
@@ -152,7 +181,7 @@
     // atenção: no Chrome recente o File tem o método bytes(); por isso confere o tipo em vez de testar arq.bytes
     const dado = arq.bytes;
     const bytes = dado instanceof Uint8Array || dado instanceof ArrayBuffer ? new Uint8Array(dado) : new Uint8Array(await arq.arrayBuffer());
-    const item = { id: `a${++seq}`, nome, tamanho: bytes.length, bytes, sha256: await sha256(bytes), folhas: [], textos: [], tipoAuto: OUTROS.id, conta: '', contaAuto: '', incluir: true };
+    const item = { id: `a${++seq}`, nome, tamanho: bytes.length, bytes, sha256: await sha256(bytes), folhas: [], textos: [], linhas: [], tipoAuto: OUTROS.id, conta: '', contaAuto: '', incluir: true };
     if (!String.fromCharCode.apply(null, bytes.subarray(0, Math.min(1024, bytes.length))).includes('%PDF-')) {
       item.erro = 'não é um PDF'; item.incluir = false; return item;
     }
@@ -172,6 +201,7 @@
         item.folhas.push({ w: vp.width, h: vp.height });
         const tc = await pg.getTextContent();
         item.textos.push(tc.items.map((x) => x.str).join(' '));
+        item.linhas.push(linhasDaFolha(tc.items, vp, lib));
       }
     } catch (e) {
       item.erro = 'não foi possível ler o texto do PDF'; item.incluir = false;
@@ -192,7 +222,45 @@
       it.empate = r.empate;
       it.contaAuto = contaDoTexto(it.textos[0] || '') || contaDoTexto(it.textos.join(' '));
       if (!it.tipoManual) it.tipo = it.tipoAuto;
-      if (!it.contaManual) it.conta = it.contaAuto;
+    });
+    contasPorReferencia(itens, modelo);
+    itens.forEach((it) => { if (!it.erro && !it.contaManual) it.conta = it.contaAuto; });
+  }
+
+  /**
+   * Conta dos documentos por conta em que ela não aparece depois de "C/C" ou "CONTA" (a folha de conciliação do SCPI
+   * traz "Recurso BANCO DO BRASIL S/A - 12.345-6 … Conta 012340000"), pelos outros documentos escolhidos:
+   * 1) o código interno da conta no SCPI ("Conta 012340000"), quando o extrato do SCPI de uma só conta o cita;
+   * 2) o número de uma conta já achada noutro documento, citado em qualquer lugar da folha (o que mais aparece).
+   */
+  function contasPorReferencia(itens, modelo) {
+    const porConta = (it) => !it.erro && docDoModelo(modelo, it.tipo).porConta;
+    const comConta = itens.filter((it) => porConta(it) && (it.contaManual ? it.conta : it.contaAuto));
+    const contaDe = (it) => (it.contaManual ? it.conta : it.contaAuto);
+    const conhecidas = new Set(comConta.map(contaDe));
+    if (!conhecidas.size) return;
+    const codigos = new Map(); // código de 6 a 12 algarismos → contas em cujos documentos ele aparece
+    comConta.forEach((it) => {
+      const vistos = new Set(plano(it.textos.join(' ')).match(/(?<![\d.,/-])\d{6,12}(?![\d.,/-])/g) || []);
+      vistos.forEach((c) => { if (!codigos.has(c)) codigos.set(c, new Set()); codigos.get(c).add(contaDe(it)); });
+    });
+    itens.filter((it) => porConta(it) && !it.contaAuto).forEach((it) => {
+      const t = plano(it.textos.join(' '));
+      let m;
+      const reCod = /\bCONTA\s*:?\s*(\d{6,12})(?![\d.,/-])/g;
+      while ((m = reCod.exec(t))) {
+        const l = codigos.get(m[1]);
+        if (l && l.size === 1) { it.contaAuto = Array.from(l)[0]; it.contaPor = 'codigo'; return; }
+      }
+      const cont = new Map();
+      const reNum = /(?<![\d.])(\d[\d.]{2,14})\s?-\s?([0-9X])(?![0-9])/g;
+      while ((m = reNum.exec(t))) {
+        const k = normalizarConta(`${m[1]}-${m[2]}`);
+        if (k && conhecidas.has(k)) cont.set(k, (cont.get(k) || 0) + 1);
+      }
+      let melhor = '', vezes = 0, empate = false;
+      cont.forEach((v, k) => { if (v > vezes) { melhor = k; vezes = v; empate = false; } else if (v === vezes) empate = true; });
+      if (melhor && !empate) { it.contaAuto = melhor; it.contaPor = 'citada'; }
     });
   }
 
@@ -239,6 +307,126 @@
       return natural(a.it, b.it) || a.k - b.k;
     });
     return ordem.map((x) => x.it);
+  }
+
+  // ---------- Correspondência das contas bancárias ----------
+
+  /**
+   * Papel de cada tipo do modelo na correspondência de uma conta: a folha de conciliação, o extrato contábil (extrato
+   * bancário do período, do SCPI) e os extratos do banco (conta corrente e investimentos).
+   */
+  const PAPEIS = { conciliacao: 'conc', extrato_scpi: 'scpi', extrato_cc: 'cc', extrato_investimentos: 'inv' };
+  const RE_VALOR = /(?<![\d.,])-?\d{1,3}(?:\.\d{3})*,\d{2}(?![\d,])/g;
+  const valorBR = (t) => Number(String(t).replace(/\./g, '').replace(',', '.'));
+  const centavos = (v) => Math.round(v * 100);
+  const moeda = (v) => (v == null ? '–' : (v < 0 ? '-' : '') + RG.util.money(Math.abs(v)));
+
+  /** Último valor (R$) de uma linha; "D" logo depois (extrato do banco) o torna negativo. */
+  function ultimoValor(linha) {
+    const l = String(linha || '');
+    let m, ult = null;
+    RE_VALOR.lastIndex = 0;
+    while ((m = RE_VALOR.exec(l))) ult = { v: valorBR(m[0]), fim: m.index + m[0].length };
+    if (!ult) return null;
+    return /^\s*D\b/.test(l.slice(ult.fim)) ? -Math.abs(ult.v) : ult.v;
+  }
+
+  /**
+   * Saldos lidos nas linhas de um documento, conforme o papel dele na conta (null quando não acha):
+   * conciliação: { banco ("conforme extrato bancário"), contabil ("de acordo com a contabilidade") };
+   * extrato do SCPI: { contabil ("Saldo Atual da Conta Corrente", o último); extrato de conta corrente do banco:
+   * { banco } (a última linha de saldo com valor, sem o saldo anterior); investimentos: { banco } (soma dos
+   * "Saldo Atual =", um por aplicação, ou a última linha "Saldo Atual").
+   */
+  function saldosDo(it) {
+    const papel = PAPEIS[it.tipo];
+    if (!papel || !it.linhas) return null;
+    const L = [].concat(...it.linhas).map((l) => ({ l, k: plano(l) }));
+    const ultimaCom = (re) => { for (let i = L.length - 1; i >= 0; i--) if (re.test(L[i].k) && ultimoValor(L[i].l) != null) return ultimoValor(L[i].l); return null; };
+    const primeiraCom = (re) => { const x = L.find((y) => re.test(y.k) && ultimoValor(y.l) != null); return x ? ultimoValor(x.l) : null; };
+    if (papel === 'conc') return { banco: primeiraCom(/CONFORME EXTRATO/), contabil: primeiraCom(/DE ACORDO COM A CONTABILIDADE/) };
+    if (papel === 'scpi') return { contabil: ultimaCom(/SALDO ATUAL DA CONTA CORRENTE/) };
+    if (papel === 'cc') return { banco: ultimaCom(/(^|[^A-Z])S ?A ?L ?D ?O(?! ?ANTERIOR)(?![A-Z])/) };
+    const iguais = L.filter((y) => /SALDO ATUAL\s*=/.test(y.k) && ultimoValor(y.l) != null).map((y) => ultimoValor(y.l));
+    return { banco: iguais.length ? iguais.reduce((a, b) => a + b, 0) : ultimaCom(/SALDO ATUAL/) };
+  }
+
+  /**
+   * Correspondência de cada conta bancária: os documentos dela (folha de conciliação, extrato contábil do SCPI e
+   * extratos do banco) e a conferência dos saldos. Uma entrada por conta, na ordem das contas:
+   * { conta, docs: { conc, scpi, cc, inv } (listas de itens), conc: { banco, contabil } | null, contabil (SCPI),
+   *   cc, inv, banco (cc + inv), confereContabil, confereBanco (true | false | null: não deu para conferir),
+   *   pendencia (banco − contabil na conciliação), naoLidos: [itens] }.
+   */
+  function correspondencia(itens, modelo) {
+    const ok = itens.filter((it) => !it.erro && it.incluir && PAPEIS[it.tipo] && docDoModelo(modelo, it.tipo).porConta && it.conta);
+    const contas = Array.from(new Set(ok.map((it) => it.conta))).sort((a, b) => numeroConta(a) - numeroConta(b) || a.localeCompare(b));
+    const soma = (l) => (l.length && l.every((v) => v != null) ? l.reduce((a, b) => a + b, 0) : null);
+    return contas.map((conta) => {
+      const docs = { conc: [], scpi: [], cc: [], inv: [] };
+      const naoLidos = [];
+      ok.filter((it) => it.conta === conta).forEach((it) => {
+        const papel = PAPEIS[it.tipo];
+        const sd = saldosDo(it) || {};
+        docs[papel].push(Object.assign({ it }, sd));
+        if (papel === 'conc' ? sd.banco == null || sd.contabil == null : (papel === 'scpi' ? sd.contabil : sd.banco) == null) naoLidos.push(it);
+      });
+      const c = docs.conc[0] || null;
+      const conc = c ? { banco: c.banco, contabil: c.contabil } : null;
+      const contabil = docs.scpi.length ? soma(docs.scpi.map((x) => x.contabil)) : null;
+      const cc = docs.cc.length ? soma(docs.cc.map((x) => x.banco)) : null;
+      const inv = docs.inv.length ? soma(docs.inv.map((x) => x.banco)) : null;
+      const temBanco = (docs.cc.length || docs.inv.length) && (!docs.cc.length || cc != null) && (!docs.inv.length || inv != null);
+      const banco = temBanco ? (cc || 0) + (inv || 0) : null;
+      const igual = (a, b) => (a == null || b == null ? null : centavos(a) === centavos(b));
+      return {
+        conta, docs: { conc: docs.conc.map((x) => x.it), scpi: docs.scpi.map((x) => x.it), cc: docs.cc.map((x) => x.it), inv: docs.inv.map((x) => x.it) },
+        conc, contabil, cc, inv, banco,
+        confereContabil: igual(conc && conc.contabil, contabil),
+        confereBanco: igual(conc && conc.banco, banco),
+        pendencia: conc && conc.banco != null && conc.contabil != null ? (centavos(conc.banco) - centavos(conc.contabil)) / 100 : null,
+        naoLidos,
+      };
+    });
+  }
+
+  /** Situação de uma conta na correspondência, em poucas palavras (para a capa e o diálogo). */
+  function situacaoConta(c) {
+    if (c.confereContabil === false || c.confereBanco === false) {
+      return { ok: false, texto: c.confereContabil === false && c.confereBanco === false ? 'Não confere' : c.confereContabil === false ? 'Não confere (contábil)' : 'Não confere (banco)' };
+    }
+    if (c.confereContabil && c.confereBanco) return { ok: true, texto: c.pendencia ? `Confere, com pendência de R$ ${moeda(c.pendencia)}` : 'Confere' };
+    return { ok: null, texto: 'Conferir à mão' };
+  }
+
+  /** Avisos da correspondência das contas (entram na conferência). */
+  function avisosCorrespondencia(contas) {
+    const av = [];
+    const nomes = (l) => l.map((it) => `“${it.nome}”`).join(', ');
+    contas.forEach((c) => {
+      if (!c.docs.conc.length || !c.docs.scpi.length) return; // a falta do documento já é avisada
+      if (c.confereContabil === false) av.push({ nivel: 'alerta', texto: `Conta ${c.conta}: o saldo de acordo com a contabilidade na folha de conciliação (R$ ${moeda(c.conc.contabil)}) não confere com o saldo atual do extrato contábil do SCPI (R$ ${moeda(c.contabil)}).` });
+      if (c.confereBanco === false) {
+        const partes = [c.docs.cc.length ? `conta corrente R$ ${moeda(c.cc)}` : '', c.docs.inv.length ? `investimentos R$ ${moeda(c.inv)}` : ''].filter(Boolean);
+        av.push({ nivel: 'alerta', texto: `Conta ${c.conta}: o saldo conforme extrato bancário na folha de conciliação (R$ ${moeda(c.conc.banco)}) não confere com os extratos do banco (${partes.join(' + ')}${partes.length > 1 ? ` = R$ ${moeda(c.banco)}` : ''}).` });
+      }
+      if (c.pendencia && c.confereContabil !== false && c.confereBanco !== false) av.push({ nivel: 'info', texto: `Conta ${c.conta}: a folha de conciliação tem diferença de R$ ${moeda(c.pendencia)} entre o saldo do banco e o da contabilidade; confira as pendências conciliadas.` });
+      if (c.naoLidos.length) av.push({ nivel: 'info', texto: `Conta ${c.conta}: não consegui ler o saldo em ${nomes(c.naoLidos)}; confira a correspondência à mão.` });
+    });
+    const certas = contas.filter((c) => c.confereContabil && c.confereBanco);
+    if (certas.length) av.push({ nivel: 'info', texto: `Saldos conferidos (folha de conciliação, extrato contábil do SCPI e extratos do banco): ${certas.map((c) => `conta ${c.conta}, R$ ${moeda(c.contabil)}`).join('; ')}.` });
+    return av;
+  }
+
+  /** Folhas de uma lista de linhas do índice: "5", "7 e 8", "7 a 9", "3, 7 e 8". */
+  function folhasDe(linhas) {
+    const fls = [];
+    linhas.forEach((l) => { for (let f = l.ini; f <= l.fim; f++) fls.push(f); });
+    fls.sort((a, b) => a - b);
+    const faixas = [];
+    fls.forEach((f) => { const u = faixas[faixas.length - 1]; if (u && f === u[1] + 1) u[1] = f; else faixas.push([f, f]); });
+    const txt = [].concat(...faixas.map(([a, b]) => (a === b ? [String(a)] : b === a + 1 ? [String(a), String(b)] : [`${a} a ${b}`])));
+    return txt.length > 1 ? `${txt.slice(0, -1).join(', ')} e ${txt[txt.length - 1]}` : (txt[0] || '–');
   }
 
   // ---------- Conferência ----------
@@ -298,6 +486,7 @@
     const outros = ok.filter((it) => it.tipo === OUTROS.id);
     if (outros.length) av.push({ nivel: 'info', texto: `${outros.length} documento(s) não reconhecido(s) vão ao fim, como “Outros documentos”, sem carimbo: ${outros.map((it) => `“${it.nome}”`).join(', ')}.` });
     if (ctx.competencia) ok.forEach((it) => { const o = deOutroMes(it, ctx.competencia); if (o) av.push({ nivel: 'alerta', texto: `“${it.nome}” parece ser de ${o}, e não da competência ${compExtenso(ctx.competencia)}: confira.` }); });
+    av.push(...avisosCorrespondencia(correspondencia(itens, modelo)));
     if (!(ctx.assinantes || []).length) av.push({ nivel: 'alerta', texto: 'A UG não tem ordenador de despesa nem contador com login: os espaços dos carimbos não serão reservados.' });
     else if (ctx.assinantes.length < 2) av.push({ nivel: 'alerta', texto: `Só ${ctx.assinantes[0].papel.toLowerCase()} tem login vinculado à UG: só o espaço desse carimbo será reservado.` });
     return av;
@@ -432,22 +621,23 @@
    */
   function definicaoCapa(ctx, linhas, p) {
     const comp = compExtenso(ctx.competencia);
-    const celula = (t, o) => Object.assign({ text: t, fontSize: 9, margin: [2, 2, 2, 2] }, o || {});
+    const celula = (t, o) => Object.assign({ text: t, fontSize: 9, lineHeight: 1.05, margin: [2, 1.5, 2, 1.5] }, o || {});
     const cab = ['Nº', 'Documento', 'Conta', 'Folhas', 'Carimbo'].map((t) => celula(t, { bold: true, fillColor: '#E8ECF3' }));
     const corpo = linhas.map((l) => [
       celula(String(l.n), { alignment: 'center' }), celula(RG.util.quebravel(semQuebraNoHifen(l.rotulo))), celula(l.conta || '–', { alignment: 'center' }),
       celula(l.ini === l.fim ? String(l.ini) : `${l.ini} a ${l.fim}`, { alignment: 'center' }), celula(l.carimbo ? 'Sim' : '–', { alignment: 'center' }),
     ]);
     const content = [
-      { text: 'BALANCETE MENSAL', bold: true, fontSize: 22, alignment: 'center', margin: [0, 18, 0, 6], color: '#1F3864' },
-      { text: `Competência: ${comp}`, fontSize: 13, alignment: 'center', margin: [0, 0, 0, 14] },
+      { text: 'BALANCETE MENSAL', bold: true, fontSize: 22, alignment: 'center', margin: [0, 12, 0, 4], color: '#1F3864' },
+      { text: `Competência: ${comp}`, fontSize: 13, alignment: 'center', margin: [0, 0, 0, 10] },
       { text: ctx.ugNome || '', bold: true, fontSize: 12, alignment: 'center', margin: [0, 0, 0, 2] },
       ctx.cnpj ? { text: `CNPJ ${ctx.cnpj}`, fontSize: 10, alignment: 'center', margin: [0, 0, 0, 2] } : null,
       ctx.processo ? { text: ctx.processo, fontSize: 10, alignment: 'center', color: '#555555', margin: [0, 0, 0, 2] } : null,
-      { text: 'Documentos', bold: true, fontSize: 11, margin: [0, 16, 0, 6] },
+      { text: 'Documentos', bold: true, fontSize: 11, margin: [0, 12, 0, 4] },
       { table: { headerRows: 1, widths: [24, '*', 62, 52, 44], body: [cab].concat(corpo) }, layout: { hLineColor: () => '#B0BEC5', vLineColor: () => '#B0BEC5', hLineWidth: () => 0.6, vLineWidth: () => 0.6 } },
+      ...tabelaContas(ctx.contas, linhas),
       (ctx.assinantes || []).length ? {
-        margin: [0, 14, 0, 0], fontSize: 9.5,
+        margin: [0, 12, 0, 0], fontSize: 9.5,
         text: [{ text: 'Assinam: ', bold: true }, ctx.assinantes.map((a) => `${a.nome} (${a.papel.toLowerCase()})`).join(' e '),
           '. Os carimbos vão na última folha de cada relatório marcado com “Sim”; a capa, os extratos bancários e os outros documentos não recebem carimbo.'],
       } : null,
@@ -456,6 +646,35 @@
     const dd = RG.comunicacao.moldura(p, content, { title: `Balancete mensal ${ctx.competencia ? `${ctx.competencia.slice(5)}/${ctx.competencia.slice(0, 4)}` : ''} – ${ctx.ugNome || ''}` });
     dd.defaultStyle = Object.assign({}, dd.defaultStyle, { fontSize: 11, lineHeight: 1.2 });
     return dd;
+  }
+
+  /**
+   * Quadro da capa com a correspondência de cada conta bancária: as folhas da folha de conciliação, do extrato contábil
+   * (SCPI) e dos extratos do banco, os saldos lidos e a situação. contas: correspondencia(); linhas: o índice da capa.
+   */
+  function tabelaContas(contas, linhas) {
+    if (!(contas || []).length) return [];
+    const celula = (t, o) => Object.assign({ text: t, fontSize: 8.5, lineHeight: 1.05, margin: [2, 1.5, 2, 1.5], alignment: 'center' }, o || {});
+    const fls = (lista) => folhasDe(linhas.filter((l) => lista.includes(l.it)));
+    const cab = ['Conta', 'Conciliação', 'Extrato contábil (SCPI)', 'Extratos do banco', 'Saldo contábil (R$)', 'Saldo no banco (R$)', 'Situação']
+      .map((t) => celula(t, { bold: true, fillColor: '#E8ECF3' }));
+    const corpo = contas.map((c) => {
+      const sit = situacaoConta(c);
+      return [
+        celula(c.conta), celula(fls(c.docs.conc)), celula(fls(c.docs.scpi)), celula(fls(c.docs.cc.concat(c.docs.inv))),
+        celula(moeda(c.contabil != null ? c.contabil : c.conc && c.conc.contabil), { alignment: 'right' }),
+        celula(moeda(c.banco != null ? c.banco : c.conc && c.conc.banco), { alignment: 'right' }),
+        celula(sit.texto, { bold: sit.ok === false, color: sit.ok === false ? '#B00020' : sit.ok ? '#1B5E20' : '#5d6677' }),
+      ];
+    });
+    const partes = [
+      { text: 'Correspondência das contas bancárias', bold: true, fontSize: 11, margin: [0, 12, 0, 2] },
+      { text: 'Folhas de cada conta no balancete e saldos lidos nos documentos: o contábil, na folha de conciliação e no extrato bancário do período (SCPI); o do banco, na folha de conciliação e nos extratos do banco.', fontSize: 8, color: '#5d6677', margin: [0, 0, 0, 4] },
+      { table: { headerRows: 1, dontBreakRows: true, widths: [46, 52, 52, 52, 62, 62, '*'], body: [cab].concat(corpo) }, layout: { hLineColor: () => '#B0BEC5', vLineColor: () => '#B0BEC5', hLineWidth: () => 0.6, vLineWidth: () => 0.6 } },
+    ];
+    // título, nota e quadro ficam juntos (o título não fica sozinho no pé da folha); com muitas contas o quadro pode
+    // passar de uma folha, e um bloco inquebrável maior que a folha some do PDF: aí só o cabeçalho se repete
+    return contas.length <= 12 ? [{ stack: partes, unbreakable: true }] : partes;
   }
 
   const pdfmakeBytes = (dd) => new Promise((resolve, reject) => {
@@ -488,6 +707,9 @@
       return { w: Math.max(t1.w, t2.w), h: Math.max(t1.h, t2.h) };
     });
 
+    // correspondência das contas bancárias (conciliação × extrato contábil × extratos do banco)
+    const contas = correspondencia(lista, modelo);
+
     // capa: refeita até o número de folhas dela ficar estável (o índice depende de onde cada documento começa)
     const p = ctx.timbrado ? await RG.comunicacao.prepararTimbrado(ctx.timbrado) : null;
     let nCapa = 1, capaBytes = null, capaDoc = null, linhas = [];
@@ -501,7 +723,7 @@
         return l;
       });
       prog('Fazendo a capa…');
-      capaBytes = await pdfmakeBytes(definicaoCapa(Object.assign({}, ctx, { assinantes, nArquivos: lista.length }), linhas, p));
+      capaBytes = await pdfmakeBytes(definicaoCapa(Object.assign({}, ctx, { assinantes, nArquivos: lista.length, contas }), linhas, p));
       capaDoc = await PDFLib.PDFDocument.load(capaBytes);
       if (capaDoc.getPageCount() === nCapa) break;
       nCapa = capaDoc.getPageCount();
@@ -565,8 +787,19 @@
     const montagem = {
       versao: 1, competencia: ctx.competencia || '', capa: nCapa, folhas: out.getPageCount(),
       docs: linhas.slice(0, 200).map((l) => ({ n: l.n, tipo: l.d.id, rotulo: l.rotulo.slice(0, 160), conta: l.conta || '', arquivo: l.it.nome.slice(0, 160), sha256: l.it.sha256, ini: l.ini, fim: l.fim, carimbo: l.carimbo })),
+      // correspondência de cada conta: folhas (em texto) e saldos lidos; sem listas dentro de listas (Firestore)
+      contas: contas.slice(0, 50).map((c) => {
+        const fls = (lista) => folhasDe(linhas.filter((l) => lista.includes(l.it)));
+        const v = (x) => (x == null ? null : x);
+        return {
+          conta: c.conta, conciliacao: fls(c.docs.conc), extratoContabil: fls(c.docs.scpi), extratosBanco: fls(c.docs.cc.concat(c.docs.inv)),
+          saldoContabil: v(c.contabil != null ? c.contabil : c.conc && c.conc.contabil), saldoBanco: v(c.banco != null ? c.banco : c.conc && c.conc.banco),
+          confere: c.confereContabil === false || c.confereBanco === false ? false : c.confereContabil && c.confereBanco ? true : null,
+          situacao: situacaoConta(c).texto,
+        };
+      }),
     };
-    return { bytes, folhas: out.getPageCount(), capa: nCapa, linhas, reservas, avisos, montagem, titulo };
+    return { bytes, folhas: out.getPageCount(), capa: nCapa, linhas, contas, reservas, avisos, montagem, titulo };
   }
 
   /**
@@ -639,8 +872,9 @@
 
   RG.balancete = {
     MODELO_PADRAO, OUTROS, CARIMBOS, MAX_ARQUIVOS, MAX_BYTES_MONTADO, MAX_POSICOES,
-    normalizarModelo, chave, plano, termos, reconhecer, contaDoTexto, normalizarConta,
+    normalizarModelo, chave, plano, termos, reconhecer, contaDoTexto, normalizarConta, contasPorReferencia, linhasDaFolha,
     lerArquivo, reconhecerTodos, marcarRepetidos, organizar, conferir, docDoModelo, mesesCitados, deOutroMes,
+    PAPEIS, saldosDo, ultimoValor, correspondencia, situacaoConta, avisosCorrespondencia, folhasDe, moeda, tabelaContas,
     mapaDeTinta, posicionar, definicaoCapa, montar, previa, reservasDoAnexo, reservasDe, camposIcpDe, encaixar, compExtenso,
   };
 })(window.RG = window.RG || {});

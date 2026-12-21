@@ -890,6 +890,11 @@ table.bal td.num { text-align: center; white-space: nowrap; }
 table.bal select { max-width: 270px; font-size: 13px; }
 table.bal .bal-arq { word-break: break-all; font-weight: 600; }
 table.bal tr.bal-fora td { opacity: .62; }
+h3.bal-sub { font-size: 15px; margin: 14px 0 2px; }
+table.bal-contas td { vertical-align: top; }
+table.bal-contas td.bal-sit.ok { color: #1b5e20; font-weight: 600; }
+table.bal-contas td.bal-sit.nao { color: #b00020; font-weight: 600; }
+table.bal-contas .n-erro { color: #b00020; }
 .bal-conta { width: 92px; border: 1px solid #b0bec5; border-radius: 4px; padding: 2px 4px; }
 .bal-prog { min-height: 1.2em; font-weight: 600; }
 .bal-carimbos { display: flex; flex-wrap: wrap; gap: 18px; align-items: flex-end; margin: 4px 0 10px; }

@@ -53,11 +53,13 @@
     const itens = [];
     let assinantes = [];
     let versao = 0, gerado = null, ocupado = false;
+    let folhasCapa = 1; // a última capa gerada (com muitos documentos e contas, o índice e o quadro podem ocupar 2 folhas)
     const mudou = () => { versao++; gerado = null; };
 
     const $prog = h('p', { class: 'help bal-prog', 'aria-live': 'polite' });
     const $tabela = h('div', { class: 'bal-tabela' });
     const $avisos = h('div', { class: 'bal-avisos' });
+    const $contas = h('div', { class: 'bal-contas-caixa' });
     const $assin = h('div', { class: 'bal-assin' }, h('p', { class: 'help' }, 'Lendo quem assina…'));
     const ent = h('input', { type: 'file', accept: '.pdf,application/pdf', multiple: true, hidden: true, 'aria-label': 'PDFs do balancete' });
     const $zona = h('div', { class: 'bal-zona', tabindex: '0' },
@@ -97,7 +99,7 @@
       const fora = itens.filter((it) => !ordem.includes(it));
       $tabela.innerHTML = '';
       if (!itens.length) { por($tabela, h('p', { class: 'help' }, 'Nenhum PDF escolhido ainda.')); desenharAvisos(); return; }
-      let fl = 2; // a capa é a folha 1 (com muitos documentos o índice pode ocupar mais de uma folha)
+      let fl = folhasCapa + 1;
       const linha = (it, n) => {
         const d = B.docDoModelo(modelo, it.tipo);
         const nFl = it.folhas.length;
@@ -123,7 +125,32 @@
         h('thead', {}, h('tr', {}, ['Nº', 'Arquivo', 'Documento', 'Conta', 'Folhas', 'Carimbo', 'Incluir', ''].map((t) => h('th', {}, t)))),
         h('tbody', {}, ordem.map((it, i) => linha(it, i + 1)), fora.map((it) => linha(it, 0)))),
       h('p', { class: 'help' }, `${ordem.length} documento(s) no balancete, ${ordem.reduce((n, it) => n + it.folhas.length, 0)} folha(s) além da capa. A ordem segue o modelo do assunto; para mudar um documento de lugar, escolha outro tipo para ele.`));
+      desenharContas();
       desenharAvisos();
+    }
+
+    /** Correspondência de cada conta: folha de conciliação × extrato contábil (SCPI) × extratos do banco, com os saldos. */
+    function desenharContas() {
+      $contas.innerHTML = '';
+      const contas = B.correspondencia(itens, modelo);
+      if (!contas.length) return;
+      const R = (v) => (v == null ? 'não lido' : `R$ ${B.moeda(v)}`);
+      const arqs = (rot, l) => h('div', { class: l.length ? '' : 'n-erro' }, h('span', { class: 'help' }, `${rot}: `), l.length ? l.map((it) => it.nome).join(', ') : 'falta');
+      const comp = (a, b, ok) => h('span', {}, R(a), ok == null ? ' · ' : ok ? ' = ' : ' ≠ ', R(b));
+      por($contas, h('h3', { class: 'bal-sub' }, 'Correspondência das contas bancárias'),
+        h('p', { class: 'help' }, 'Para cada conta, a folha de conciliação, o extrato contábil (extrato bancário do período, do SCPI) e os extratos do banco, com os saldos lidos nos documentos. A capa do balancete traz este quadro com as folhas de cada conta.'),
+        h('table', { class: 'tabela bal bal-contas' },
+          h('thead', {}, h('tr', {}, ['Conta', 'Documentos', 'Saldo contábil (conciliação · SCPI)', 'Saldo no banco (conciliação · extratos do banco)', 'Situação'].map((t) => h('th', {}, t)))),
+          h('tbody', {}, contas.map((c) => {
+            const sit = B.situacaoConta(c);
+            const partes = [c.docs.cc.length ? `conta corrente ${R(c.cc)}` : '', c.docs.inv.length ? `investimentos ${R(c.inv)}` : ''].filter(Boolean);
+            return h('tr', { 'data-conta': c.conta },
+              h('td', { class: 'num' }, h('strong', {}, c.conta)),
+              h('td', {}, arqs('Conciliação', c.docs.conc), arqs('Extrato contábil', c.docs.scpi), arqs('Banco', c.docs.cc.concat(c.docs.inv))),
+              h('td', {}, comp(c.conc && c.conc.contabil, c.contabil, c.confereContabil)),
+              h('td', {}, comp(c.conc && c.conc.banco, c.banco, c.confereBanco), partes.length > 1 ? h('div', { class: 'help' }, partes.join(' + ')) : null),
+              h('td', { class: 'bal-sit ' + (sit.ok === false ? 'nao' : sit.ok ? 'ok' : '') }, sit.ok === false ? '⚠ ' : sit.ok ? '✔ ' : '', sit.texto));
+          }))));
     }
 
     function desenharAvisos(extras) {
@@ -160,6 +187,7 @@
       });
       $prog.textContent = `Balancete montado: ${res.folhas} folhas, ${(res.bytes.length / 1048576).toFixed(1).replace('.', ',')} MB.`;
       gerado = { versao: v, res };
+      if (res.capa !== folhasCapa) { folhasCapa = res.capa; desenhar(); }
       desenharAvisos(res.avisos);
       return res;
     }
@@ -170,7 +198,7 @@
       titulo: 'Montar o balancete', largo: true, classe: 'dlg-balancete',
       corpo: [
         h('p', { class: 'help' }, 'Escolha todos os PDFs do mês, com qualquer nome. A plataforma reconhece cada documento pelo conteúdo, põe na ordem do modelo (as conciliações, os extratos do SCPI e os do banco agrupados, conta a conta), faz a capa com o índice das folhas e reserva o lugar dos carimbos do ordenador de despesa e do contador na última folha de cada relatório. A capa, os extratos bancários e os outros documentos não recebem carimbo. Nada é enviado enquanto você monta.'),
-        $zona, $prog, $tabela, $avisos,
+        $zona, $prog, $tabela, $contas, $avisos,
         h('div', { class: 'grid' }, h('label', { class: 'field wide' }, h('span', { class: 'lbl' }, 'Papel timbrado da capa'), selTimb)),
         $assin,
         anteriores.length ? h('div', { class: 'notice warn' }, `Já há um balancete montado e ainda não selado neste processo (“${anteriores.map((a) => a.arquivo).join('”, “')}”). Ao juntar o novo, ele será substituído.`) : null,
@@ -213,12 +241,14 @@
   }
 
   /** Resumo da montagem para o cartão Anexos (ou null). */
+  const minuscula = (t) => { const x = String(t || ''); return x.charAt(0).toLowerCase() + x.slice(1); };
   function resumoMontagem(a) {
     const m = a && a.montagem;
     if (!m || !Array.isArray(m.docs)) return null;
     const rs = B.reservasDoAnexo(a);
     return h('div', { class: 'help' }, `Balancete montado na plataforma${m.por ? ` por ${m.por}` : ''}: ${m.docs.length} documento(s) em ${m.folhas} folha(s), com a capa e o índice${m.capa > 1 ? ` (folhas 1 a ${m.capa})` : ' na folha 1'}`,
-      rs.length ? `; carimbos reservados para ${rs.map((r) => `${r.nome} (${r.papel.toLowerCase()})`).join(' e ')} em ${rs[0].pos.length} folha(s).` : '.');
+      rs.length ? `; carimbos reservados para ${rs.map((r) => `${r.nome} (${r.papel.toLowerCase()})`).join(' e ')} em ${rs[0].pos.length} folha(s).` : '.',
+      Array.isArray(m.contas) && m.contas.length ? h('span', { class: 'bal-resumo-contas' }, ` Contas: ${m.contas.map((c) => `${c.conta} (${c.confere === false ? '⚠ ' : ''}${minuscula(c.situacao)})`).join('; ')}.`) : null);
   }
 
   // ---------- Modelo da montagem (página Assuntos) ----------
