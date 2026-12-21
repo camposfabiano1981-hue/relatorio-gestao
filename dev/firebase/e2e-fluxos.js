@@ -120,9 +120,9 @@ const ok = (msg) => console.log(`  ✔ ${String(++passo).padStart(2, '0')} ${msg
 function afirmar(cond, msg) { if (!cond) throw new Error('Falhou: ' + msg); ok(msg); }
 
 const erros = [], paginas = [], toastsErro = [];
-async function novaPagina(browser, nome) {
+async function novaPagina(browser, nome, extra) {
   // ignoreHTTPSErrors: o Assinador SERPRO simulado (seção 15) usa um certificado TLS de teste em 127.0.0.1
-  const ctx = await browser.newContext({ viewport: { width: 1360, height: 900 }, acceptDownloads: true, ignoreHTTPSErrors: true });
+  const ctx = await browser.newContext(Object.assign({ viewport: { width: 1360, height: 900 }, acceptDownloads: true, ignoreHTTPSErrors: true }, extra || {}));
   const page = await ctx.newPage();
   page.on('pageerror', (e) => erros.push(`[${nome}] pageerror: ${e.stack || e.message}`));
   page.on('console', (m) => {
@@ -1782,7 +1782,8 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   afirmar(arqsEnv.find((x) => !x.versaoDe).tramite === 1 && arqsEnv.find((x) => x.versaoDe).tramite === 2, 'o balancete foi selado pela própria assinatura (trâmite 1), e a versão assinada no gov.br, pelo envio');
 
   // a ordenadora: só os Fluxos; assina em lote pela aba “Para assinar” e devolve ao contador
-  const elisa = await novaPagina(browser, 'elisa');
+  // a ordenadora usa uma tela com escala de 125% (comum no Windows): o visualizador precisa desenhar as folhas do tamanho certo
+  const elisa = await novaPagina(browser, 'elisa', { deviceScaleFactor: 1.25 });
   await entrar(elisa, ELISA);
   await elisa.waitForURL((url) => url.hash === '#/fluxos');
   afirmar((await elisa.locator('.topnav a', { hasText: /^(Relatórios|Acompanhamento|Timbrados)$/ }).count()) === 0 && (await elisa.locator('.topnav a', { hasText: /^Carimbos$/ }).count()) === 1, 'a ordenadora vê só os Fluxos e a página Carimbos (sem Relatórios, Acompanhamento e Timbrados)');
@@ -2274,6 +2275,18 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
     const visE = elisa.locator('.vis');
     await liI(elisa).locator('button', { hasText: 'Visualizar' }).click();
     await visE.locator('.vis-folha').nth(aI.montagem.folhas - 1).waitFor();
+    // com a escala de 125%, o desenho de cada folha ocupa exatamente a folha (antes saía 25% maior, cortado à direita)
+    const medidas = await esperar(async () => {
+      // a primeira folha já desenhada (o canvas vazio, antes do desenho, tem 300 px)
+      return visE.evaluate((v) => {
+        const f = [...v.querySelectorAll('.vis-folha')].find((x) => x.querySelector('canvas') && x.querySelector('canvas').width > 300);
+        if (!f) return null;
+        const c = f.querySelector('canvas'), rf = f.getBoundingClientRect(), rc = c.getBoundingClientRect();
+        return { fw: rf.width, cw: rc.width, fh: rf.height, ch: rc.height, px: c.width, dpr: window.devicePixelRatio };
+      });
+    });
+    afirmar(medidas.dpr === 1.25 && Math.abs(medidas.cw - medidas.fw) <= 1 && Math.abs(medidas.ch - medidas.fh) <= 1 && medidas.px >= Math.floor(medidas.fw * 1.25) - 1,
+      `numa tela com escala de 125%, a folha é desenhada do tamanho da moldura (${Math.round(medidas.cw)} × ${Math.round(medidas.ch)} px), na resolução da tela`);
     const ex2 = JSON.parse(t2.extraJSON).assina;
     const arqsI = await arquivosDe(IDI);
     const v2 = arqsI.find((x) => x.delta && x.base === v1.id);

@@ -248,6 +248,9 @@
           const vp = p.page.getViewport({ scale: s * dpr });
           const c = document.createElement('canvas');
           c.width = Math.floor(vp.width); c.height = Math.floor(vp.height);
+          // o desenho tem a resolução da tela (dpr), mas ocupa exatamente a folha: sem isso, em telas com escala
+          // de 125% ou no celular a folha aparecia ampliada, cortada à direita e fora do lugar das marcas
+          c.style.width = `${p.w * s}px`; c.style.height = `${p.h * s}px`;
           c.className = 'vis-canvas';
           c.setAttribute('aria-hidden', 'true');
           try {
