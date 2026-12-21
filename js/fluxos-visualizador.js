@@ -20,6 +20,7 @@
 
   const PT_PX = 96 / 72; // 100% = tamanho real (1 pt = 4/3 px)
   const PAPEIS = A.PAPEIS;
+  const I_DOWNLOAD = () => (RG.icp ? RG.icp.DOWNLOAD : 'https://artefatos-assinador.serpro.gov.br/');
 
   // ---------- pdf.js (vendor/pdfjs), carregado na primeira abertura ----------
 
@@ -64,7 +65,7 @@
     // assinatura com o carimbo da pessoa (nome, cargo, registro…), desenhado em SVG com as medidas do PDF
     if (m.tipo === 'assinatura' && m.carimbo) {
       box.classList.add('pessoal');
-      por(box, A.carimboSVG(m.carimbo, { instante: m.instante, codigo: m.codigo }, num(p.w, 100) * s, num(p.h, 50) * s));
+      por(box, A.carimboSVG(m.carimbo, { instante: m.instante, codigo: m.codigo, icp: !!m.icp }, num(p.w, 100) * s, num(p.h, 50) * s));
       return box;
     }
     const dentro = h('div', { class: 'vis-marca-in', style: `width:${num(p.w, 100)}px;height:${num(p.h, 50)}px;transform:scale(${s})` });
@@ -120,6 +121,7 @@
           X.menuSuspenso('Baixar', [
             { rotulo: 'Arquivo original', acao: baixarOriginal },
             { rotulo: 'PDF com as marcações (assinaturas, carimbos e folhas numeradas)', acao: baixarMarcado },
+            { rotulo: 'Versão assinada com certificado digital (ICP-Brasil)', acao: () => { const a = arq(); baixarVersaoIcp(a && a.delta ? a.versaoDe : a && a.id); } },
           ]),
           botao('Abrir em nova aba', abrirAba), $fechar)),
       h('div', { class: 'vis-corpo' },
@@ -156,6 +158,15 @@
         if (vez !== st.carregamento || st.fechado) return;
         st.blob = r.blob; st.confere = r.confere;
         if (!r.confere) por($aviso, h('div', { class: 'notice warn' }, 'ATENÇÃO: o arquivo guardado não confere com o SHA-256 registrado (alterado ou corrompido). Avise o contador.'));
+        else if (a.delta) {
+          const raiz = (D().arquivos || []).find((x) => x.id === a.versaoDe);
+          const cadeia = F.cadeiaIcp(D().arquivos, a.versaoDe);
+          const n = cadeia.findIndex((x) => x.id === a.id) + 1;
+          por($aviso, h('div', { class: 'notice info' },
+            `Versão assinada com certificado digital (ICP-Brasil)${n ? ` nº ${n} de ${cadeia.length}` : ''}${(a.icp && a.icp.assinantes) ? `: ${a.icp.assinantes}` : ''}. `,
+            'Os carimbos desta versão estão dentro do PDF. Para conferir as assinaturas, baixe o arquivo e valide-o no ', h('a', { href: 'https://validar.iti.gov.br/', target: '_blank', rel: 'noopener' }, 'validar.iti.gov.br'), '.',
+            raiz ? h('div', { class: 'vis-li-acoes' }, botao('Voltar ao balancete (original)', () => { st.aid = raiz.id; carregar(); })) : null));
+        }
         $paginas.innerHTML = '';
         if (ehPdf(a)) await abrirPdf(new Uint8Array(await r.blob.arrayBuffer()), vez);
         else if (ehImagem(a)) abrirImagem(r.blob);
@@ -385,11 +396,35 @@
       else painelArquivos(a);
     }
 
+    /** Painel Assinaturas de uma versão assinada com certificado (as marcas e os pedidos ficam no original). */
+    function painelAssinaturasVersao(a) {
+      const d = D();
+      const raiz = (d.arquivos || []).find((x) => x.id === a.versaoDe);
+      const cadeia = raiz ? F.cadeiaIcp(d.arquivos, raiz.id) : [];
+      const ate = cadeia.slice(0, cadeia.findIndex((v) => v.id === a.id) + 1);
+      const ids = new Set(ate.map((v) => v.id));
+      const ms = raiz ? A.marcasDoArquivo(d.tramites, raiz.id).filter((m) => !m.repeticao && m.icp && ids.has(m.icp.versao)) : [];
+      por($painel,
+        h('p', { class: 'help' }, 'SHA-256 do arquivo: ', mono(a.sha256)),
+        h('h3', {}, 'Assinaturas com certificado digital neste arquivo'),
+        ms.length ? h('ul', { class: 'vis-lista' }, ms.map((m) => h('li', {},
+          h('strong', {}, '✍ ', m.nome), m.papel ? ` – ${m.papel}` : '',
+          h('div', { class: 'help' }, `Certificado de ${m.icp.titular || '—'}${m.icp.emissor ? `, emitido por ${m.icp.emissor}` : ''}`),
+          h('div', { class: 'help' }, `${A.dh(m.instante)} · ${(m.folhas || []).length > 1 ? `carimbo em ${m.folhas.length} folhas` : `folha ${m.pos.p + 1}`} · trâmite ${m.seq}`, m.codigo ? ` · código ${A.formatarCodigo(m.codigo)}` : ''),
+          h('div', { class: 'vis-li-acoes' }, botao('Ver na folha', () => { irPara(m.pos.p); })))))
+          : h('p', { class: 'help' }, `${ate.length} assinatura(s) com certificado: ${ate.map((v) => (v.icp && v.icp.assinantes) || v.nome).join('; ')}.`),
+        h('p', { class: 'help' }, 'Os carimbos desta versão estão dentro do PDF, e cada assinatura foi acrescentada ao fim do arquivo sem alterar as anteriores. Os pedidos de assinatura, a assinatura com a senha e os carimbos do processo ficam no balancete original.'),
+        raiz ? h('div', { class: 'vis-li-acoes' }, botao('Abrir o balancete (original)', () => { st.aid = raiz.id; carregar(); })) : null,
+        h('p', { class: 'help vis-juridico' }, 'A assinatura com certificado digital ICP-Brasil é assinatura eletrônica qualificada (Lei 14.063/2020, art. 4º, III). A plataforma confere a integridade de cada assinatura, mas não a cadeia nem a revogação do certificado: a validação oficial é a do validar.iti.gov.br.'));
+    }
+
     function painelAssinaturas(a) {
+      if (a.delta) { painelAssinaturasVersao(a); return; }
       const d = D();
       const ms = marcas().filter((m) => !m.repeticao);
       const pedidos = A.pedidos(d.tramites).filter((p) => p.arquivo === a.id);
-      const versoes = (d.arquivos || []).filter((x) => x.versaoDe === a.id);
+      const versoes = (d.arquivos || []).filter((x) => x.versaoDe === a.id && !x.delta);
+      const cadeia = F.cadeiaIcp(d.arquivos, a.id);
       por($painel,
         h('p', { class: 'help' }, 'SHA-256 do arquivo: ', mono(a.sha256)),
         pedidos.length ? h('div', {}, h('h3', {}, 'Pedidos de assinatura'), pedidos.map((p) => h('div', { class: 'vis-pedido' },
@@ -399,16 +434,33 @@
             h('span', { class: 'help' }, i.feita ? ` · assinou em ${A.dh(i.feita.instante)}` : p.agora.includes(i.uid) ? ' · pode assinar agora' : ' · aguardando a vez'))))))) : null,
         h('h3', {}, 'Assinaturas e carimbos neste documento'),
         ms.length ? h('ul', { class: 'vis-lista' }, ms.map((m) => h('li', {},
-          h('strong', {}, m.tipo === 'assinatura' ? '✍ Assinatura' : `▣ Carimbo ${m.titulo}`), ` – ${m.nome}`,
+          h('strong', {}, m.tipo === 'assinatura' ? (m.icp ? '✍ Assinatura com certificado digital (ICP-Brasil)' : '✍ Assinatura') : `▣ Carimbo ${m.titulo}`), ` – ${m.nome}`,
           h('div', { class: 'help' }, [m.tipo === 'assinatura' ? m.papel : '', m.cargo].filter(Boolean).join(' · ')),
+          m.icp ? h('div', { class: 'help' }, `Certificado de ${m.icp.titular || '—'}${m.icp.emissor ? `, emitido por ${m.icp.emissor}` : ''}`) : null,
           h('div', { class: 'help' }, `${A.dh(m.instante)} · ${(m.folhas || []).length > 1 ? `folhas ${m.folhas.map((p) => p + 1).join(', ')}` : `folha ${m.pos.p + 1}`} · trâmite ${m.seq}`, m.codigo ? ` · código ${A.formatarCodigo(m.codigo)}` : ''),
           h('div', { class: 'vis-li-acoes' },
             botao('Ver na folha', () => { irPara(m.pos.p); }),
             m.tipo === 'carimbo' && m.uid === u.uid && !o.motivo('carimbo') ? botao('Retirar', () => retirar(m), { class: 'btn small danger' }) : null))))
           : h('p', { class: 'help' }, 'Ninguém assinou nem carimbou este documento ainda.'),
+        cadeia.length ? h('div', { class: 'vis-cadeia-icp' }, h('h3', {}, 'Versão assinada com certificado digital (ICP-Brasil)'),
+          h('p', { class: 'help' }, `${cadeia.length} assinatura(s) com certificado: ${cadeia.map((v) => (v.icp && v.icp.assinantes) || v.nome).join('; ')}. Cada assinatura foi acrescentada ao fim do arquivo, sem alterar as anteriores. É este arquivo que vale como documento assinado digitalmente; as marcas desenhadas sobre o original são só a representação.`),
+          h('div', { class: 'vis-li-acoes' },
+            botao('Abrir a versão assinada', () => { st.aid = cadeia[cadeia.length - 1].id; carregar(); }),
+            botao('Baixar a versão assinada', () => baixarVersaoIcp(a.id)))) : null,
         versoes.length ? h('div', {}, h('h3', {}, 'Versões assinadas fora da plataforma (gov.br ou ICP-Brasil)'),
           h('ul', { class: 'vis-lista' }, versoes.map((v) => h('li', {}, h('strong', {}, v.arquivo), h('div', { class: 'help' }, cat2(v)), botao('Abrir', () => { st.aid = v.id; carregar(); }))))) : null,
         h('p', { class: 'help vis-juridico' }, 'A assinatura com a senha do sistema e o carimbo ficam registrados no selo SHA-256 do trâmite e podem ser conferidos pelo código ou pelo QR code. Não são assinatura digital ICP-Brasil: para ter validade além do âmbito interno, o Município precisa admiti-los por decreto ou portaria (Lei 14.063/2020, art. 5º). Para assinatura qualificada, use o gov.br ou um certificado ICP-Brasil (aba Assinar).'));
+    }
+
+    /** Baixa a última versão assinada com certificado digital do documento. */
+    async function baixarVersaoIcp(raizId) {
+      const v = RG.fluxosIcp.versaoAtual(D().arquivos, raizId);
+      if (!v) { RG.toast('Ainda não há assinatura com certificado digital neste documento.', 'erro'); return; }
+      try {
+        const r = await F.lerAnexo(D().f.id, v);
+        if (!r.confere) { RG.toast('ATENÇÃO: o arquivo não confere com o hash registrado; avise o contador.', 'erro'); return; }
+        RG.download(r.blob, v.arquivo);
+      } catch (e) { RG.toast(e.message, 'erro'); }
     }
 
     const cat2 = (v) => {
@@ -442,6 +494,12 @@
     function painelAssinar(a) {
       const d = D();
       if (!ehPdf(a)) { por($painel, h('p', { class: 'help' }, 'Só documentos em PDF podem ser assinados aqui. Abra um PDF na aba Arquivos.')); return; }
+      if (a.delta) {
+        const raiz = (d.arquivos || []).find((x) => x.id === a.versaoDe);
+        por($painel, h('div', { class: 'notice info' }, 'Esta é uma versão já assinada com certificado digital. Para assinar, abra o balancete (o original): a plataforma continua a partir desta versão.'),
+          raiz ? botao('Abrir o balancete para assinar', () => { st.aid = raiz.id; carregar(); }) : null);
+        return;
+      }
       const ja = A.assinou(d.tramites, a.id, u.uid);
       const motivo = o.motivo('assinatura');
       const pend = A.pendentesDe(d.tramites, u.uid).find((x) => x.arquivo === a.id);
@@ -456,6 +514,10 @@
         const cargo = h('input', { maxlength: 120, value: st.cargo != null ? st.cargo : cargoPadrao(d), placeholder: 'Ex.: Secretário(a) Municipal de …' });
         const sb = blocoSenha();
         const btn = h('button', { type: 'button', class: 'btn primary' }, 'Assinar com a senha');
+        // balancete montado com os campos do certificado digital reservados para a pessoa
+        const icp = RG.fluxosIcp ? RG.fluxosIcp.disponivel(a, u.uid) : { motivo: '' };
+        const btnIcp = icp.campos ? h('button', { type: 'button', class: 'btn primary vis-btn-icp' }, 'Assinar com certificado digital (ICP-Brasil)') : null;
+        const $icpMsg = h('div', { class: 'vis-icp-msg', 'aria-live': 'polite' });
         $local = h('p', { class: 'help vis-local' });
         // balancete montado na plataforma: o carimbo vai em todas as folhas reservadas para a pessoa
         const reservas = RG.balancete ? RG.balancete.reservasDe(a, u.uid) : [];
@@ -482,8 +544,13 @@
           blocoReservas,
           h('div', { class: 'field full' }, h('span', { class: 'lbl' }, 'Local do carimbo'), $local,
             h('div', { class: 'vis-li-acoes' }, botao(reservas.length ? 'Voltar aos lugares iniciais' : 'Posição padrão (última folha)', () => { novoFantasma(fantasmaAss(), A.tamCarimboPessoal(carimbo())); atualizarLocal(); }))),
-          sb.el, btn,
-          h('p', { class: 'help' }, 'O seu carimbo, com a data e a hora e o código de conferência da assinatura, é desenhado sobre o PDF; o arquivo original não muda. A assinatura entra no selo SHA-256 do trâmite.'));
+          sb.el, h('div', { class: 'vis-li-acoes vis-botoes-assinar' }, btn, btnIcp), $icpMsg,
+          h('p', { class: 'help' }, 'Com a senha: o seu carimbo, com a data e a hora e o código de conferência da assinatura, é desenhado sobre o PDF; o arquivo original não muda. A assinatura entra no selo SHA-256 do trâmite.'),
+          icp.campos ? h('p', { class: 'help' }, 'Com o certificado digital (token A3, cartão, A1 ou certificado em nuvem, pelo ',
+            h('a', { href: I_DOWNLOAD(), target: '_blank', rel: 'noopener' }, 'Assinador SERPRO'),
+            `): a plataforma assina o PDF com o seu certificado e põe o seu carimbo, com “Assinado digitalmente (ICP-Brasil)”, nos ${icp.reservas.length} lugar(es) reservados na montagem, com um só PIN. Cada assinatura é acrescentada ao fim do arquivo e as anteriores continuam válidas. A senha do sistema também é pedida: ela registra a assinatura no processo. `,
+            h('a', { href: '#/certificado', target: '_blank', rel: 'noopener' }, 'Testar meu certificado'), '.') : null,
+          icp.motivo ? h('div', { class: 'notice warn vis-icp-indisp' }, icp.motivo) : null);
         desenharPrevia();
         const fantasmaAss = () => ({ tipo: 'assinatura', nome: u.nome, papel: papel.value.trim(), cargo: cargo.value.trim(), carimbo: carimbo(), cor: carimbo().cor });
         if (!st.fantasma || st.fantasma.tipo !== 'assinatura') novoFantasma(fantasmaAss(), A.tamCarimboPessoal(carimbo()));
@@ -510,6 +577,47 @@
             if (o.aoAgir) o.aoAgir('assinatura');
           } catch (e) { sb.erro.textContent = e.message; btn.disabled = false; btn.textContent = 'Assinar com a senha'; return; }
           desenharPainel();
+        });
+        if (btnIcp) btnIcp.addEventListener('click', async () => {
+          sb.erro.textContent = '';
+          $icpMsg.innerHTML = '';
+          if (!sb.senha.value) { sb.erro.textContent = 'Informe a sua senha do sistema (ela registra a assinatura no processo).'; sb.senha.focus(); return; }
+          if (!papel.value.trim()) { sb.erro.textContent = 'Informe o papel em que você assina (ex.: Ordenador de despesa).'; papel.focus(); return; }
+          if (!st.paginas.length) { sb.erro.textContent = 'Aguarde o documento abrir.'; return; }
+          btn.disabled = true; btnIcp.disabled = true; st.ocupado = true;
+          const prog = (t) => { $icpMsg.innerHTML = ''; por($icpMsg, UI.carregando(t)); };
+          try {
+            const r = await RG.fluxosIcp.assinar({
+              fluxo: () => D().f, raiz: arq(), arquivos: () => D().arquivos || [], usuario: u, papel: papel.value.trim(), cargo: cargo.value.trim(),
+              carimbo: carimbo(), senha: sb.senha.value, setores: D().setores, competencia: D().f.competencia || '', progresso: prog,
+              confirmar: (corpo, op) => UI.confirmar(corpo, op),
+            });
+            if (!r) { $icpMsg.innerHTML = ''; por($icpMsg, h('div', { class: 'notice info' }, 'A assinatura foi descartada. O balancete continua como antes.')); btn.disabled = false; btnIcp.disabled = false; st.ocupado = false; return; }
+            st.fantasma = null; st.extras = []; st.papel = null; st.cargo = null; st.ocupado = false;
+            RG.toast(`Balancete assinado com certificado digital (${r.assinatura.nome || u.nome}). Código de conferência ${A.formatarCodigo(r.codigo)}; selo ${Sel.codigo(r.hash)}.`);
+            st.aba = 'assinaturas';
+            if (o.aoAgir) o.aoAgir('assinatura');
+            desenharPainel();
+          } catch (e) {
+            st.ocupado = false; btn.disabled = false; btnIcp.disabled = false;
+            $icpMsg.innerHTML = '';
+            if (e && e.cancelado) { por($icpMsg, h('div', { class: 'notice warn' }, 'Você cancelou na janela do Assinador. Clique em “Assinar com certificado digital” para tentar de novo.')); return; }
+            if (e && e.tipo === 'fechado') {
+              por($icpMsg, h('div', { class: 'notice warn' }, h('strong', {}, 'O Assinador SERPRO não respondeu neste computador. '),
+                'Abra o Assinador (o ícone fica perto do relógio do Windows) e tente de novo. Se ainda não o tem, baixe-o em ', h('a', { href: I_DOWNLOAD(), target: '_blank', rel: 'noopener' }, 'artefatos-assinador.serpro.gov.br'),
+                ' (gratuito; a instalação pede permissão de administrador). Se o navegador perguntar sobre o acesso à rede local, clique em Permitir. ', h('a', { href: '#/certificado', target: '_blank', rel: 'noopener' }, 'Testar meu certificado')));
+              return;
+            }
+            if (e && e.tipo === 'autorizar') {
+              por($icpMsg, h('div', { class: 'notice warn' }, h('strong', {}, 'O Assinador está aberto, mas o navegador ainda não autorizou a conexão segura com ele. '),
+                'Abra ', h('a', { href: RG.icp.URL_VERIFICA, target: '_blank', rel: 'noopener' }, 'Autorizar o Assinador'), ' (nova aba); se não resolver, abra ', h('a', { href: RG.icp.URL_AUTORIZA, target: '_blank', rel: 'noopener' }, RG.icp.URL_AUTORIZA),
+                ' e, no aviso de conexão não particular, clique em “Avançado” e “Continuar para 127.0.0.1”. Depois tente de novo.'));
+              return;
+            }
+            por($icpMsg, h('div', { class: 'notice warn' }, h('strong', {}, 'Não foi possível assinar com o certificado. '),
+              e && e.resposta ? `O Assinador SERPRO informou: ${e.message}` : (e && e.message) || String(e),
+              e && e.resposta ? h('div', { class: 'help' }, 'Confira se o token ou o cartão está conectado e se o PIN está correto.') : null));
+          }
         });
       }
       // assinatura ICP-Brasil / gov.br (opcional)
@@ -622,7 +730,7 @@
         return h('li', { class: x.id === a.id ? 'atual' : '' },
           h('button', { type: 'button', class: 'link', onclick: () => { if (x.id !== st.aid) { st.aid = x.id; carregar(); } } }, x.arquivo),
           h('div', { class: 'help' }, [kb(x.tamanho), x.tramite != null ? `selado no trâmite ${x.tramite}` : 'aguardando selo',
-            ass ? `${ass} assinatura(s)` : '', car ? `${car} carimbo(s)` : '', x.versaoDe ? 'versão assinada fora da plataforma' : ''].filter(Boolean).join(' · ')));
+            ass ? `${ass} assinatura(s)` : '', car ? `${car} carimbo(s)` : '', x.delta ? 'versão assinada com certificado digital' : x.versaoDe ? 'versão assinada fora da plataforma' : ''].filter(Boolean).join(' · ')));
       })));
     }
 

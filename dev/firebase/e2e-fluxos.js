@@ -24,6 +24,7 @@ const os = require('os');
 const { chromium } = require('playwright');
 const { execFileSync } = require('child_process');
 const PDFLIB = require('../../vendor/pdf-lib.min.js');
+const Simulado = require('./assinador-simulado');
 
 const RAIZ = path.resolve(__dirname, '../..');
 const SAIDA = path.resolve(process.argv[2] || path.join(__dirname, 'saida'));
@@ -120,11 +121,13 @@ function afirmar(cond, msg) { if (!cond) throw new Error('Falhou: ' + msg); ok(m
 
 const erros = [], paginas = [], toastsErro = [];
 async function novaPagina(browser, nome) {
-  const ctx = await browser.newContext({ viewport: { width: 1360, height: 900 }, acceptDownloads: true });
+  // ignoreHTTPSErrors: o Assinador SERPRO simulado (seção 15) usa um certificado TLS de teste em 127.0.0.1
+  const ctx = await browser.newContext({ viewport: { width: 1360, height: 900 }, acceptDownloads: true, ignoreHTTPSErrors: true });
   const page = await ctx.newPage();
   page.on('pageerror', (e) => erros.push(`[${nome}] pageerror: ${e.stack || e.message}`));
   page.on('console', (m) => {
-    if (m.type() === 'error' && !/PERMISSION_DENIED|permission-denied|Missing or insufficient permissions|status of 4\d\d/.test(m.text())) erros.push(`[${nome}] ${m.text()}`);
+    // ERR_CONNECTION_REFUSED: a procura pelo Assinador SERPRO (127.0.0.1:65056) quando ele não está aberto (seção 15)
+    if (m.type() === 'error' && !/PERMISSION_DENIED|permission-denied|Missing or insufficient permissions|status of 4\d\d|ERR_CONNECTION_REFUSED/.test(m.text())) erros.push(`[${nome}] ${m.text()}`);
   });
   page.setDefaultTimeout(20000);
   await page.exposeFunction('__toastErro', (t) => toastsErro.push(`[${nome}] ${t}`) && console.log(`    [toast de erro após o passo ${passo}] [${nome}] ${t}`));
@@ -311,6 +314,40 @@ function docxPartes(bytes, nome) {
   const lerParte = (parte) => { try { return execFileSync('unzip', ['-p', arq, parte], { encoding: 'utf8' }); } catch (e) { return ''; } };
   return { documento: lerParte('word/document.xml'), cabecalho: lerParte('word/header1.xml'), rodape: lerParte('word/footer1.xml') };
 }
+
+const temComando = (c) => { try { execFileSync('sh', ['-c', `command -v ${c}`], { stdio: 'ignore' }); return true; } catch (e) { return false; } };
+/** Confere cada assinatura de um PDF fora do navegador (openssl cms com a AC de teste do Assinador simulado). */
+function conferirAssinaturasPdf(bytes, caCrt) {
+  const s = Buffer.from(bytes).toString('latin1');
+  const brs = [...s.matchAll(/\/ByteRange\s*\[\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s*\]/g)].map((m) => m.slice(1).map(Number));
+  if (!temComando('openssl')) return { brs, openssl: null };
+  const okk = brs.map(([a, b, c, d]) => {
+    const hex = s.slice(b + 1, c - 1).replace(/0+$/, '');
+    const der = Buffer.from(hex.length % 2 ? hex + '0' : hex, 'hex');
+    const dados = Buffer.concat([Buffer.from(bytes.subarray(a, a + b)), Buffer.from(bytes.subarray(c, c + d))]);
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'icp-e2e-'));
+    try {
+      fs.writeFileSync(path.join(tmp, 'sig.der'), der);
+      fs.writeFileSync(path.join(tmp, 'dados.bin'), dados);
+      execFileSync('openssl', ['cms', '-verify', '-inform', 'DER', '-in', path.join(tmp, 'sig.der'), '-content', path.join(tmp, 'dados.bin'), '-binary', '-CAfile', caCrt, '-purpose', 'any', '-out', '/dev/null'], { stdio: 'ignore' });
+      return true;
+    } catch (e) { return false; } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+  });
+  return { brs, openssl: okk };
+}
+const PYHANKO_SCRIPT = `
+import sys
+from pyhanko.pdf_utils.reader import PdfFileReader
+from pyhanko.sign.validation import validate_pdf_signature
+from pyhanko_certvalidator import ValidationContext
+from pyhanko.keys import load_cert_from_pemder
+ca = load_cert_from_pemder(sys.argv[1])
+with open(sys.argv[2], 'rb') as f:
+    r = PdfFileReader(f)
+    for s in r.embedded_signatures:
+        st = validate_pdf_signature(s, ValidationContext(trust_roots=[ca], allow_fetching=False))
+        print(s.field_name, st.intact, st.valid, st.trusted, st.coverage.name, st.modification_level.name, st.docmdp_ok)
+`;
 
 // ---------- Auxiliares do roteiro ----------
 
@@ -2056,7 +2093,9 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   await aguardarSeq(IDM, 1);
   const exM = JSON.parse((await tramitesDe(IDM)).find((t) => t.seq === 1).extraJSON).assina;
   const lugaresAna = [exM.pos].concat(exM.mais.map(([p, x, y, w, h]) => ({ p, x, y, w, h })));
-  afirmar(exM.mais.length === 11 && lugaresAna.every((q, i) => q.p === rsv[1].pos[i].p && Math.abs(q.x - rsv[1].pos[i].x) <= 1 && Math.abs(q.y - rsv[1].pos[i].y) <= 1),
+  // o lugar reservado cabe também o carimbo da assinatura com certificado (um pouco mais largo): o carimbo vai centrado nele
+  const dentro = (q, r) => q.p === r.p && q.x >= r.x - 1 && q.y >= r.y - 1 && q.x + q.w <= r.x + r.w + 1 && q.y + q.h <= r.y + r.h + 1;
+  afirmar(exM.mais.length === 11 && lugaresAna.every((q, i) => dentro(q, rsv[1].pos[i])),
     'uma só assinatura (um trâmite, uma senha) leva o carimbo da contadora aos 12 lugares reservados para ela');
   await esperar(async () => (await vis.locator('.vis-marca.assinatura:not(.nova)').count()) === 12);
   await vis.locator('.vis-aba', { hasText: /^Assinaturas$/ }).click();
@@ -2085,7 +2124,7 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   const tEM = await esperar(async () => (await tramitesDe(IDM)).find((t) => t.tipo === 'assinatura' && t.uid === ELISA.uid));
   const exEM = JSON.parse(tEM.extraJSON).assina;
   const lugaresEl = [exEM.pos].concat((exEM.mais || []).map(([p, x, y, w, h]) => ({ p, x, y, w, h })));
-  afirmar(lugaresEl.length === 12 && lugaresEl.every((q, i) => q.p === rsv[0].pos[i].p && Math.abs(q.x - rsv[0].pos[i].x) <= 1) && lugaresEl.every((q, i) => !sobrepoe(q, lugaresAna[i])),
+  afirmar(lugaresEl.length === 12 && lugaresEl.every((q, i) => dentro(q, rsv[0].pos[i])) && lugaresEl.every((q, i) => !sobrepoe(q, lugaresAna[i])),
     'a ordenadora assina em lote e o carimbo dela vai aos 12 lugares reservados para ela, sem cobrir o da contadora');
   // o PDF com as marcações tem as 24 marcas (12 de cada uma), e o PDF completo do processo lista cada assinatura uma vez
   await ana.goto(BASE + '#/fluxos/' + IDM);
@@ -2098,6 +2137,177 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   if (txtMarc) afirmar((txtMarc.match(/Assinado eletronicamente em/g) || []).length >= 24, 'o PDF com as marcações traz os 24 carimbos de assinatura (12 da ordenadora e 12 da contadora)');
   else ok('(pdftotext indisponível: conferência do PDF com as marcações dispensada)');
   await vis.locator('button', { hasText: '✕ Fechar' }).click();
+
+  // ===== 15. Balancete assinado com certificado digital ICP-Brasil (Assinador SERPRO simulado, certificados FICTÍCIOS) =====
+  console.log('Balancete assinado com certificado digital: campos reservados na montagem, Assinador SERPRO, versões assinadas e conferência');
+  await ana.goto(BASE + '#/fluxos');
+  await ana.click('button:has-text("+ Novo processo")');
+  d = dialogo(ana);
+  await d.locator('select[name=assunto]').selectOption({ label: 'Balancete mensal – assinatura do ordenador' });
+  await d.locator('select[name=ug]').selectOption('ugFMS');
+  await d.locator('input[name=competencia]').fill('2026-11');
+  await d.locator('button[type=submit]').click();
+  await ana.locator('h1', { hasText: 'Balancete 11/2026 – FMS' }).waitFor();
+  const IDI = decodeURIComponent(ana.url().split('#/fluxos/')[1]);
+  await cardAnexos.locator('button', { hasText: 'Montar o balancete…' }).click();
+  d = dialogo(ana);
+  await d.locator('.bal-carimbos figure', { hasText: `Ordenador de despesa: ${ELISA.nome}` }).waitFor();
+  const escolhidos = ['scan-0007.pdf', 'scan-0003.pdf', 'scan-0012.pdf', 'scan-0016.pdf'];
+  await d.locator('input[type=file]').setInputFiles(escolhidos.map((name) => ({ name, mimeType: 'application/pdf', buffer: pdfsBal[name].buffer })));
+  await d.locator('table.bal tbody tr').nth(3).waitFor();
+  await d.locator('button[type=submit]', { hasText: 'Montar e juntar ao processo' }).click();
+  const confI = ana.locator('dialog[open]', { hasText: 'aviso(s) na conferência' });
+  await Promise.race([confI.waitFor({ timeout: 60000 }).then(() => confI.locator('button[type=submit]').click()).catch(() => {}), ana.locator('dialog.dlg-balancete').waitFor({ state: 'detached', timeout: 60000 })]);
+  await ana.locator('dialog.dlg-balancete').waitFor({ state: 'detached', timeout: 60000 });
+  const aI = await esperar(async () => (await arquivosDe(IDI)).find((x) => x.montagem));
+  const rI = aI.reservas;
+  afirmar(rI.length === 2 && rI.every((r, k) => r.pos.length === 4 && r.icp && r.icp.assinatura === `Assinatura${k + 1}` && r.icp.carimbos.length === 3 && r.icp.carimbos.every((c, j) => c === `Carimbo${k + 1}_${j + 1}`)),
+    'a montagem reserva, para cada pessoa, o campo de assinatura do certificado digital na última folha e campos de carimbo nas demais folhas reservadas');
+  const bytesI = Buffer.concat((await listar(`/fluxos/${IDI}/arquivos/${aI.id}/partes`)).sort((a, b) => +a.name.split('/p').pop() - +b.name.split('/p').pop()).map((x) => Buffer.from(x.fields.dados.bytesValue, 'base64')));
+  const docI = await PDFLIB.PDFDocument.load(bytesI);
+  const camposI = docI.getForm().getFields().map((x) => [x.getName(), x instanceof PDFLIB.PDFSignature ? 'PDFSignature' : x instanceof PDFLIB.PDFTextField ? 'PDFTextField' : '?']);
+  afirmar(sha(bytesI) === aI.sha256 && camposI.length === 8 && camposI.filter(([, t]) => t === 'PDFSignature').map(([n]) => n).sort().join() === 'Assinatura1,Assinatura2'
+    && camposI.filter(([, t]) => t === 'PDFTextField').length === 6 && !/\/ByteRange/.test(bytesI.toString('latin1')),
+    'o PDF montado já traz os 8 campos (2 de assinatura e 6 de carimbo), vazios e sem assinatura: ' + camposI.map((x) => x.join(':')).join(', '));
+
+  // sem o Assinador SERPRO aberto, a tela explica o que fazer
+  const liI = (page) => page.locator('.lista-anexos > li').filter({ has: page.locator('.anexo-nome > strong', { hasText: /^balancete-11-2026-fms\.pdf$/ }) });
+  await liI(ana).locator('button', { hasText: 'Visualizar' }).click();
+  await vis.locator('.vis-folha').nth(aI.montagem.folhas - 1).waitFor();
+  await vis.locator('.vis-aba', { hasText: /^Assinar$/ }).click();
+  const btnIcp = vis.locator('.vis-painel button', { hasText: 'Assinar com certificado digital (ICP-Brasil)' });
+  await btnIcp.waitFor();
+  await vis.locator('.vis-painel input[type=password]').fill(ANA.senha);
+  await btnIcp.click();
+  await vis.locator('.vis-icp-msg', { hasText: 'O Assinador SERPRO não respondeu neste computador' }).waitFor({ timeout: 30000 });
+  ok('sem o Assinador SERPRO aberto, a assinatura com certificado explica como abri-lo ou instalá-lo');
+
+  const SIM = await Simulado.iniciar({ titulares: [`${ANA.nome.toUpperCase()}:00000000000`, `${ELISA.nome.toUpperCase()}:00000000000`] });
+  try {
+    // cancelamento na janela do Assinador
+    SIM.modo = 'cancelar';
+    await btnIcp.click();
+    await vis.locator('.vis-icp-msg', { hasText: 'Você cancelou na janela do Assinador' }).waitFor({ timeout: 30000 });
+    ok('o cancelamento na janela do Assinador é informado, sem gravar nada');
+    // certificado de outra pessoa: a contadora pode descartar
+    SIM.modo = ''; SIM.titular = 2;
+    await btnIcp.click();
+    d = ana.locator('dialog[open]', { hasText: 'Conferir o certificado' });
+    await d.waitFor({ timeout: 30000 });
+    afirmar((await d.textContent()).includes(ELISA.nome.toUpperCase()), 'o certificado de outra pessoa é apontado antes de juntar a assinatura');
+    await d.locator('button', { hasText: 'Descartar' }).click();
+    await vis.locator('.vis-icp-msg', { hasText: 'A assinatura foi descartada' }).waitFor();
+    afirmar(!(await arquivosDe(IDI)).some((x) => x.delta) && (await fluxo(IDI)).seq === 0, 'a assinatura descartada não é guardada nem registrada');
+    // a contadora assina com o certificado dela: um PIN, quatro folhas
+    SIM.titular = 1;
+    const pedidosAntes = SIM.pedidos.length;
+    await btnIcp.click();
+    await toast(ana, 'Balancete assinado com certificado digital');
+    afirmar(SIM.pedidos.length === pedidosAntes + 1 && SIM.pedidos[SIM.pedidos.length - 1].type === 'hash', 'o Assinador recebe um só pedido de assinatura (um PIN) para as quatro folhas');
+    await aguardarSeq(IDI, 1);
+    const t1 = (await tramitesDe(IDI)).find((t) => t.seq === 1);
+    const ex1 = JSON.parse(t1.extraJSON).assina;
+    const v1 = (await arquivosDe(IDI)).find((x) => x.delta);
+    afirmar(t1.tipo === 'assinatura' && t1.confirmacao === 'senha' && ex1.icp && ex1.icp.titular === ANA.nome.toUpperCase() && ex1.icp.campo === 'Assinatura2' && ex1.icp.versao === v1.id
+      && ex1.arquivo === aI.id && ex1.mais.length === 3 && v1.tramite === 1 && v1.base === aI.id && v1.versaoDe === aI.id && v1.baseTamanho === aI.tamanho && v1.partes === 1 && (t1.anexos || []).length === 2,
+      'o trâmite de assinatura registra o certificado (titular sem o CPF) e sela o balancete e a versão assinada, que guarda só o que a assinatura acrescentou');
+    const delta1 = Buffer.concat((await listar(`/fluxos/${IDI}/arquivos/${v1.id}/partes`)).map((x) => Buffer.from(x.fields.dados.bytesValue, 'base64')));
+    const pdf1 = Buffer.concat([bytesI, delta1]);
+    afirmar(sha(pdf1) === v1.sha256 && pdf1.length === v1.tamanho && delta1.length < 120000, `a versão assinada é o PDF montado mais ${Math.round(delta1.length / 1024)} KB acrescentados ao fim, e confere com o hash registrado`);
+    const conf1 = await ler('/conferencias/' + ex1.codigo);
+    afirmar(conf1 && conf1.icp && conf1.icp.sha256 === v1.sha256 && conf1.icp.tamanho === v1.tamanho, 'a conferência pública da assinatura guarda o hash do PDF assinado com o certificado');
+    await esperar(async () => (await vis.locator('.vis-marca.assinatura:not(.nova)').count()) === 4);
+    await vis.locator('.vis-aba', { hasText: /^Assinaturas$/ }).click();
+    await vis.locator('.vis-lista li', { hasText: 'Assinatura com certificado digital (ICP-Brasil)' }).waitFor();
+    await vis.locator('.vis-cadeia-icp', { hasText: '1 assinatura(s) com certificado' }).waitFor();
+    ok('o visualizador mostra a assinatura com certificado nas quatro folhas e a versão assinada');
+    await vis.locator('button', { hasText: '✕ Fechar' }).click();
+
+    // envio à ordenadora; ela abre (o recebimento muda o processo) e assina com o certificado dela
+    await barra(ana, 'Enviar').click();
+    d = dialogo(ana);
+    await d.locator('.bloco-pedido input[name=pedirAssinatura]:checked').waitFor();
+    await assinar(ana, ANA.senha, 'Assinar e enviar');
+    await toast(ana, 'Processo enviado');
+    await aguardarSeq(IDI, 2);
+    await elisa.goto(BASE + '#/fluxos/' + IDI);
+    await aguardarSeq(IDI, 3);
+    const visE = elisa.locator('.vis');
+    await liI(elisa).locator('button', { hasText: 'Visualizar' }).click();
+    await visE.locator('.vis-folha').nth(aI.montagem.folhas - 1).waitFor();
+    await visE.locator('.vis-aba', { hasText: /^Assinar$/ }).click();
+    await visE.locator('.vis-painel input[type=password]').fill(ELISA.senha);
+    SIM.titular = 2;
+    await visE.locator('.vis-painel button', { hasText: 'Assinar com certificado digital (ICP-Brasil)' }).click();
+    await toast(elisa, 'Balancete assinado com certificado digital');
+    const t2 = await esperar(async () => (await tramitesDe(IDI)).find((t) => t.tipo === 'assinatura' && t.uid === ELISA.uid));
+    const ex2 = JSON.parse(t2.extraJSON).assina;
+    const arqsI = await arquivosDe(IDI);
+    const v2 = arqsI.find((x) => x.delta && x.base === v1.id);
+    afirmar(v2 && ex2.icp.versao === v2.id && ex2.icp.campo === 'Assinatura1' && v2.tramite === t2.seq && (await fluxo(IDI)).assinar.length === 0,
+      'a ordenadora assina sobre a versão da contadora (a nova versão continua a anterior) e o pedido de assinatura fica cumprido');
+    const delta2 = Buffer.concat((await listar(`/fluxos/${IDI}/arquivos/${v2.id}/partes`)).map((x) => Buffer.from(x.fields.dados.bytesValue, 'base64')));
+    const pdf2 = Buffer.concat([pdf1, delta2]);
+    afirmar(sha(pdf2) === v2.sha256, 'a versão final (com as duas assinaturas) é a anterior mais o acréscimo, e confere com o hash registrado');
+    // o PDF baixado no visualizador é o final
+    await visE.locator('.vis-aba', { hasText: /^Assinaturas$/ }).click();
+    await visE.locator('.vis-cadeia-icp', { hasText: '2 assinatura(s) com certificado' }).waitFor();
+    const baixadoI = await baixar(elisa, () => visE.locator('.vis-cadeia-icp button', { hasText: 'Baixar a versão assinada' }).click());
+    afirmar(sha(baixadoI.bytes) === v2.sha256 && /-assinado-icp-2\.pdf$/.test(baixadoI.nome), 'o visualizador baixa a versão com as duas assinaturas: ' + baixadoI.nome);
+    fs.writeFileSync(path.join(SAIDA, 'fluxos-balancete-icp.pdf'), pdf2);
+    // a versão assinada aberta no visualizador mostra os carimbos dentro do PDF
+    await visE.locator('.vis-cadeia-icp button', { hasText: 'Abrir a versão assinada' }).click();
+    await visE.locator('.vis-aviso', { hasText: 'Versão assinada com certificado digital (ICP-Brasil) nº 2 de 2' }).waitFor();
+    const painelV = visE.locator('.vis-painel');
+    await painelV.locator('h3', { hasText: 'Assinaturas com certificado digital neste arquivo' }).waitFor();
+    afirmar(await painelV.locator('.vis-lista li', { hasText: 'Ana Contadora' }).count() === 1 && await painelV.locator('.vis-lista li', { hasText: 'Elisa Ordenadora' }).count() === 1
+      && await painelV.getByText('Ninguém assinou').count() === 0 && await painelV.locator('button', { hasText: 'Abrir o balancete (original)' }).count() === 1,
+      'a aba Assinaturas da versão assinada lista as duas assinaturas com certificado (as marcas ficam no original)');
+    await visE.locator('.vis-folha').nth(aI.montagem.folhas - 1).waitFor();
+    await visE.locator('.vis-folha').nth(aI.montagem.folhas - 1).scrollIntoViewIfNeeded();
+    await elisa.waitForTimeout(1200);
+    await foto(elisa, '44-balancete-icp');
+    await visE.locator('button', { hasText: '✕ Fechar' }).click();
+
+    // conferência fora do navegador: as duas assinaturas, as aparências e as alterações permitidas
+    const docF = await PDFLIB.PDFDocument.load(pdf2);
+    const txtF = docF.getForm().getFields().filter((x) => x instanceof PDFLIB.PDFTextField);
+    afirmar(txtF.length === 6 && txtF.every((x) => /Assinado digitalmente \(ICP-Brasil\) por/.test(x.getText() || '')), 'os 6 lugares de carimbo foram preenchidos (3 de cada pessoa), na mesma revisão de cada assinatura');
+    const confI2 = conferirAssinaturasPdf(pdf2, path.join(SIM.pasta, 'ca.crt'));
+    afirmar(confI2.brs.length === 2 && confI2.brs[0][2] + confI2.brs[0][3] === pdf1.length && confI2.brs[1][2] + confI2.brs[1][3] === pdf2.length,
+      'o PDF final tem as duas assinaturas: a 1ª cobre a versão da contadora (intacta dentro do arquivo) e a 2ª, o arquivo inteiro');
+    if (confI2.openssl) afirmar(confI2.openssl.every(Boolean), 'openssl cms -verify confirma as duas assinaturas com a AC de teste');
+    else ok('(openssl indisponível: conferência das assinaturas dispensada)');
+    if (temComando('pdfsig')) {
+      let sig = '';
+      try { sig = execFileSync('pdfsig', [path.join(SAIDA, 'fluxos-balancete-icp.pdf')], { encoding: 'utf8' }); } catch (e) { sig = (e.stdout || '') + ''; }
+      afirmar((sig.match(/Signature is Valid/g) || []).length === 2, 'pdfsig (poppler) dá as duas assinaturas como válidas');
+    } else ok('(pdfsig indisponível)');
+    if (process.env.PYHANKO) {
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pyhanko-'));
+      fs.writeFileSync(path.join(tmp, 'v.py'), PYHANKO_SCRIPT);
+      const out = execFileSync(process.env.PYHANKO, ['-I', path.join(tmp, 'v.py'), path.join(SIM.pasta, 'ca.crt'), path.join(SAIDA, 'fluxos-balancete-icp.pdf')], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+      fs.rmSync(tmp, { recursive: true, force: true });
+      const linhas = out.trim().split('\n');
+      afirmar(linhas.length === 2 && /^Assinatura2 True True True ENTIRE_REVISION FORM_FILLING True$/.test(linhas[0]) && /^Assinatura1 True True True ENTIRE_FILE NONE True$/.test(linhas[1]),
+        'pyHanko: as duas assinaturas são válidas; depois da 1ª só houve preenchimento de formulário (os carimbos) e a 2ª assinatura: ' + linhas.join(' | '));
+    } else ok('(PYHANKO não definido: conferência do pyHanko dispensada)');
+    if (temComando('pdftoppm')) {
+      execFileSync('pdftoppm', ['-r', '50', '-png', '-f', String(aI.montagem.folhas), '-l', String(aI.montagem.folhas), path.join(SAIDA, 'fluxos-balancete-icp.pdf'), path.join(SAIDA, 'fluxos-45-balancete-icp-poppler')]);
+      ok('a última folha do PDF assinado foi desenhada pelo poppler (fluxos-45-balancete-icp-poppler-*.png)');
+    }
+
+    // conferência pública: o PDF final contém, sem alteração, o PDF assinado pela contadora
+    const pub = await novaPagina(browser, 'publico-icp');
+    await pub.goto(BASE + '#/c/' + ex1.codigo);
+    await pub.locator('.conf-ok', { hasText: 'Assinatura com certificado digital ICP-Brasil registrada' }).waitFor();
+    await pub.locator('input[type=file]').setInputFiles({ name: 'balancete-assinado.pdf', mimeType: 'application/pdf', buffer: pdf2 });
+    await pub.locator('.notice', { hasText: 'contém, sem alteração, o PDF assinado por esta pessoa' }).waitFor();
+    ok('a página pública de conferência reconhece o PDF final como continuação do PDF assinado pela contadora');
+    await pub.close();
+  } finally {
+    await SIM.parar();
+  }
 
   const inesperados = toastsErro.filter((t) => !/Senha incorreta/.test(t));
   afirmar(!inesperados.length, 'nenhum aviso de erro inesperado durante o roteiro' + (inesperados.length ? ': ' + inesperados.join(' | ') : ''));

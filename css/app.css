@@ -893,3 +893,11 @@ table.bal tr.bal-fora td { opacity: .62; }
 .bal-carimbos figure { margin: 0; }
 .bal-modelo-ed[hidden] { display: none; }
 .vis-reservas p { margin: 0 0 6px; }
+
+/* Assinatura do balancete com certificado digital (ICP-Brasil) no visualizador */
+.vis-botoes-assinar { gap: 8px; flex-wrap: wrap; margin-top: 4px; }
+.vis-icp-msg { margin-top: 8px; }
+.vis-icp-msg .notice { margin: 0; }
+.vis-icp-indisp { margin-top: 8px; }
+.vis-cadeia-icp { border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; margin: 10px 0; background: #f6f9ff; }
+.vis-cadeia-icp h3 { margin-top: 0; }

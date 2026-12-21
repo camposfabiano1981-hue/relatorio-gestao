@@ -147,20 +147,51 @@
 
   // ---------- PDF com espaço para a assinatura ----------
 
-  /** PDF de uma página do tamanho do carimbo, com o carimbo desenhado (vira a aparência da assinatura). */
-  async function carimboPdf(carimbo, info) {
+  /**
+   * PDF de uma página com o carimbo desenhado (vira a aparência da assinatura). Sem caixa, a página tem o tamanho do
+   * carimbo; com caixa { w, h }, a página tem o tamanho da caixa e o carimbo fica no meio (reduzido, se não couber).
+   */
+  async function carimboPdf(carimbo, info, caixa) {
     const A = RG.assinaturas;
     const { PDFDocument, StandardFonts } = window.PDFLib;
     const tam = A.tamCarimboPessoal(carimbo, { icp: true });
+    const W = caixa ? caixa.w : tam.w;
+    const H = caixa ? caixa.h : tam.h;
+    const k = Math.min(1, W / tam.w, H / tam.h);
     const doc = await PDFDocument.create();
-    const page = doc.addPage([tam.w, tam.h]);
+    const page = doc.addPage([W, H]);
     const fonte = await doc.embedFont(StandardFonts.Helvetica);
     const negrito = await doc.embedFont(StandardFonts.HelveticaBold);
-    const m = { tipo: 'assinatura', icp: true, pos: { p: 0, x: 0, y: 0, w: tam.w, h: tam.h }, carimbo: A.normalizarCarimbo(carimbo),
+    const pos = { p: 0, x: (W - tam.w * k) / 2, y: (H - tam.h * k) / 2, w: tam.w * k, h: tam.h * k };
+    const m = { tipo: 'assinatura', icp: true, pos, carimbo: A.normalizarCarimbo(carimbo),
       instante: (info && info.instante) || new Date(), codigo: (info && info.codigo) || '', cor: carimbo.cor };
-    A.desenharMarcas(page, [m], { fonte, negrito, base: 0, altura: tam.h });
-    return { bytes: await doc.save(), w: tam.w, h: tam.h };
+    A.desenharMarcas(page, [m], { fonte, negrito, base: 0, altura: H });
+    return { bytes: await doc.save(), w: W, h: H };
   }
+
+  /** Ângulo da página (0, 90, 180 ou 270). */
+  const anguloDe = (page) => (((page.getRotation().angle % 360) + 360) % 360);
+
+  /**
+   * Retângulo do PDF ([x1, y1, x2, y2], origem embaixo, sem a rotação da página) de uma posição como é exibida
+   * ({ x, y, w, h } em pt, origem no canto superior esquerdo da folha em pé, como as marcas e as reservas). Usa a área
+   * visível da folha (CropBox, ou a MediaBox), como o pdf.js e os leitores de PDF.
+   */
+  function retanguloPdf(page, pos) {
+    const mb = page.getCropBox();
+    const W = mb.width, H = mb.height;
+    const { x, y, w, h } = pos;
+    const ang = anguloDe(page);
+    let r;
+    if (ang === 90) r = [y, x, y + h, x + w];
+    else if (ang === 180) r = [W - x - w, y, W - x, y + h];
+    else if (ang === 270) r = [W - y - h, H - x - w, W - y, H - x];
+    else r = [x, H - y - h, x + w, H - y];
+    return [r[0] + mb.x, r[1] + mb.y, r[2] + mb.x, r[3] + mb.y].map((n) => Math.round(n * 100) / 100);
+  }
+
+  /** Matriz da aparência para o carimbo ficar em pé numa folha girada (a aparência gira junto com a página). */
+  const MATRIZ_ROTACAO = { 90: [0, 1, -1, 0, 0, 0], 180: [-1, 0, 0, -1, 0, 0], 270: [0, -1, 1, 0, 0, 0] };
 
   /**
    * Acrescenta a um PDFDocument (ainda sem assinatura) o campo de assinatura e o espaço reservado, e salva.
@@ -238,23 +269,31 @@
 
   /**
    * Reserva, num PDFDocument ainda não assinado, um campo de assinatura (vazio) para cada signatário:
-   * campos = [{ nome, cargo, pagina (índice), rect [x1, y1, x2, y2] }]. O nome do campo é "AssinaturaN" e o rótulo
-   * (/TU), "NOME – cargo". Os campos existem antes da 1ª assinatura, então cada assinante só preenche o seu, sem
-   * acrescentar nada ao documento (as assinaturas anteriores continuam válidas). Não salva.
+   * campos = [{ nome, cargo, pagina (índice), rect [x1, y1, x2, y2], campo, tipo }]. O nome do campo é c.campo ou
+   * "AssinaturaN" e o rótulo (/TU), "NOME – cargo". Os campos existem antes da 1ª assinatura, então cada assinante só
+   * preenche o seu, sem acrescentar nada ao documento (as assinaturas anteriores continuam válidas). Não salva.
+   * tipo 'carimbo': campo de texto somente leitura, vazio, que recebe o carimbo de quem assina numa folha a mais (o
+   * balancete leva o carimbo em várias folhas e uma só assinatura); é preenchido na mesma revisão da assinatura, o que
+   * os validadores tratam como preenchimento de formulário (permitido depois das assinaturas anteriores).
    */
   function reservarCampos(doc, campos) {
-    const { PDFName, PDFNumber, PDFHexString, PDFString } = window.PDFLib;
+    const { PDFName, PDFNumber, PDFHexString, PDFString, PDFDict } = window.PDFLib;
     const ctx = doc.context;
     if (!campos.length) return;
     const form = doc.catalog.getOrCreateAcroForm();
     campos.forEach((c, i) => {
       const page = doc.getPage(c.pagina);
+      const texto = c.tipo === 'carimbo';
       const w = c.rect[2] - c.rect[0];
       const hh = c.rect[3] - c.rect[1];
       const vazio = ctx.register(ctx.stream('', { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, w, hh], Resources: {} }));
-      const widget = ctx.obj({ Type: 'Annot', Subtype: 'Widget', FT: 'Sig', F: 4, Rect: c.rect });
-      widget.set(PDFName.of('T'), PDFString.of(`Assinatura${i + 1}`));
+      const widget = ctx.obj({ Type: 'Annot', Subtype: 'Widget', FT: texto ? 'Tx' : 'Sig', F: 4, Rect: c.rect });
+      widget.set(PDFName.of('T'), PDFString.of(c.campo || `Assinatura${i + 1}`));
       widget.set(PDFName.of('TU'), PDFHexString.fromText(c.cargo ? `${c.nome} – ${c.cargo}` : c.nome));
+      if (texto) {
+        widget.set(PDFName.of('Ff'), PDFNumber.of(1)); // somente leitura
+        widget.set(PDFName.of('DA'), PDFString.of('/Helv 0 Tf 0 g'));
+      }
       widget.set(PDFName.of('P'), page.ref);
       widget.set(PDFName.of('AP'), ctx.obj({ N: vazio }));
       const ref = ctx.register(widget);
@@ -263,10 +302,19 @@
     });
     form.dict.delete(PDFName.of('NeedAppearances'));
     if (!form.dict.get(PDFName.of('SigFlags'))) form.dict.set(PDFName.of('SigFlags'), PDFNumber.of(0));
+    if (campos.some((c) => c.tipo === 'carimbo') && !(form.dict.lookup(PDFName.of('DR')) instanceof PDFDict)) {
+      const helv = ctx.register(ctx.obj({ Type: 'Font', Subtype: 'Type1', BaseFont: 'Helvetica', Encoding: 'WinAnsiEncoding' }));
+      form.dict.set(PDFName.of('DR'), ctx.obj({ Font: { Helv: helv } }));
+      form.dict.set(PDFName.of('DA'), PDFString.of('/Helv 0 Tf 0 g'));
+    }
   }
 
-  /** Campos de assinatura de um PDFDocument: [{ nome, rotulo, pessoa, cargo, ref, dict, widgets, pagina, rect, assinado, byteRange }]. */
-  function acharCampos(doc) {
+  /**
+   * Campos de assinatura de um PDFDocument: [{ nome, rotulo, pessoa, cargo, ref, dict, widgets, pagina, rect, assinado,
+   * byteRange }]. Com tipo '/Tx', os campos de texto (os carimbos reservados), com assinado = já preenchido.
+   */
+  function acharCampos(doc, tipo) {
+    const ftAlvo = tipo || '/Sig';
     const { PDFName, PDFDict, PDFArray, PDFRef } = window.PDFLib;
     const ctx = doc.context;
     const acro = doc.catalog.lookup(PDFName.of('AcroForm'));
@@ -293,19 +341,20 @@
       const filhos = kids instanceof PDFArray ? kids.asArray().filter((k) => k instanceof PDFRef) : [];
       const sub = filhos.filter((k) => { const kd = ctx.lookup(k); return kd instanceof PDFDict && kd.get(PDFName.of('T')); });
       if (sub.length) { sub.forEach((k) => visitar(k, nome, ft)); return; }
-      if (ft !== '/Sig') return;
+      if (ft !== ftAlvo) return;
       const widgets = (filhos.length ? filhos : [ref]).map((wr) => ({ ref: wr, dict: ctx.lookup(wr) })).filter((w) => w.dict instanceof PDFDict);
       const w0 = widgets[0];
       const rect = w0 && w0.dict.lookup(PDFName.of('Rect'));
       const v = d.lookup(PDFName.of('V'));
       const br = v instanceof PDFDict ? v.lookup(PDFName.of('ByteRange')) : null;
+      const preenchido = ftAlvo === '/Sig' ? v instanceof PDFDict : !!(v && v.decodeText && v.decodeText());
       const rotulo = texto(d, 'TU');
       const [pessoa, ...resto] = rotulo.split(' – ');
       out.push({
         nome, rotulo, pessoa: rotulo ? pessoa : '', cargo: resto.join(' – '), ref, dict: d, widgets,
         pagina: w0 ? paginaDe(w0.ref, w0.dict) : -1,
         rect: rect instanceof PDFArray ? rect.asArray().map((n) => (n.asNumber ? n.asNumber() : 0)) : null,
-        assinado: v instanceof PDFDict,
+        assinado: preenchido,
         byteRange: br instanceof PDFArray ? br.asArray().map((n) => (n.asNumber ? n.asNumber() : -1)) : null,
       });
     };
@@ -325,11 +374,14 @@
    * no fim dele são acrescentados o dicionário da assinatura, a aparência (o carimbo), o campo e o formulário
    * alterados, uma nova tabela de referências (xref) e o trailer com /Prev. Assim as assinaturas anteriores continuam
    * cobrindo exatamente o que assinaram.
-   * o = { campo (nome), aparencia (bytes de um PDF de uma página), motivo, local, espaco, instante }.
+   * o = { campo (nome), aparencia, motivo, local, espaco, instante, preencher }. aparencia: bytes de um PDF de uma
+   * página (o carimbo) ou função async (w, h) => bytes, chamada com o tamanho do campo como é exibido.
+   * preencher = { campos: [nomes dos campos de texto reservados], valor (texto), aparencia (como a de cima) }: os
+   * carimbos da mesma pessoa nas outras folhas, gravados na mesma revisão da assinatura.
    * Devolve { bytes, intervalo, espaco } (como prepararPdf).
    */
   async function prepararCampo(original, o) {
-    const { PDFDocument, PDFName, PDFNumber, PDFDict, PDFRef } = window.PDFLib;
+    const { PDFDocument, PDFName, PDFNumber, PDFDict, PDFRef, PDFHexString } = window.PDFLib;
     const cauda = latin1(original.subarray(Math.max(0, original.length - 2048)));
     const mx = /startxref\s+(\d+)\s+%%EOF\s*$/.exec(cauda);
     if (!mx) throw new Error('O PDF não termina como esperado (falta o "startxref" no fim do arquivo).');
@@ -353,10 +405,49 @@
     const sigRef = ctx.register(dicionarioAssinatura(ctx, o, espaco));
     alvo.dict.set(PDFName.of('V'), sigRef);
     marcar(alvo.ref);
-    if (o.aparencia) {
-      const [emb] = await doc.embedPdf(o.aparencia);
-      await doc.flush();
-      alvo.widgets.forEach((w) => { w.dict.set(PDFName.of('AP'), ctx.obj({ N: emb.ref })); marcar(w.ref); });
+
+    // Aparências: uma por tamanho e rotação (os carimbos do mesmo tamanho dividem o mesmo desenho).
+    const paginas = doc.getPages();
+    const aparencias = new Map();
+    const aparenciaDe = async (fonte, w) => {
+      if (!fonte) return null;
+      const rect = (w.dict.lookup(PDFName.of('Rect')) || { asArray: () => [] }).asArray().map((n) => (n.asNumber ? n.asNumber() : 0));
+      if (rect.length !== 4) return null;
+      const pRef = w.dict.get(PDFName.of('P'));
+      const pg = paginas.find((x) => pRef instanceof PDFRef && x.ref.objectNumber === pRef.objectNumber)
+        || paginas.find((x) => { const a = x.node.Annots(); return !!a && a.asArray().some((r) => r instanceof PDFRef && r.objectNumber === w.ref.objectNumber); });
+      const ang = pg ? anguloDe(pg) : 0;
+      const rw = Math.abs(rect[2] - rect[0]), rh = Math.abs(rect[3] - rect[1]);
+      const ew = Math.round((ang % 180 ? rh : rw) * 100) / 100, eh = Math.round((ang % 180 ? rw : rh) * 100) / 100;
+      const chave = `${typeof fonte === 'function' ? 'f' : 'b'}:${ew}x${eh}@${ang}`;
+      if (!aparencias.has(chave)) {
+        const bytesAp = typeof fonte === 'function' ? await fonte(ew, eh) : fonte;
+        const [emb] = await doc.embedPdf(bytesAp);
+        await doc.flush();
+        const xo = ctx.lookup(emb.ref);
+        if (MATRIZ_ROTACAO[ang] && xo && xo.dict) xo.dict.set(PDFName.of('Matrix'), ctx.obj(MATRIZ_ROTACAO[ang]));
+        aparencias.set(chave, emb.ref);
+      }
+      return aparencias.get(chave);
+    };
+    for (const w of alvo.widgets) {
+      const ap = await aparenciaDe(o.aparencia, w);
+      if (ap) { w.dict.set(PDFName.of('AP'), ctx.obj({ N: ap })); marcar(w.ref); }
+    }
+    const pre = o.preencher && o.preencher.campos && o.preencher.campos.length ? o.preencher : null;
+    if (pre) {
+      const textos = acharCampos(doc, '/Tx');
+      for (const nome of pre.campos) {
+        const c = textos.find((x) => x.nome === nome);
+        if (!c) throw new Error(`O lugar reservado do carimbo "${nome}" não existe neste PDF.`);
+        if (c.assinado) throw new Error(`O lugar reservado do carimbo "${nome}" já foi preenchido.`);
+        c.dict.set(PDFName.of('V'), PDFHexString.fromText(pre.valor || 'Assinado digitalmente'));
+        marcar(c.ref);
+        for (const w of c.widgets) {
+          const ap = await aparenciaDe(pre.aparencia, w);
+          if (ap) { w.dict.set(PDFName.of('AP'), ctx.obj({ N: ap })); marcar(w.ref); }
+        }
+      }
     }
     const acroRef = doc.catalog.get(PDFName.of('AcroForm'));
     const acro = doc.catalog.lookup(PDFName.of('AcroForm'), PDFDict);
@@ -467,6 +558,33 @@
     return embutir(prep, cms);
   }
 
+  /**
+   * Assina com o certificado (Assinador SERPRO) um campo reservado e preenche, na mesma revisão, os lugares dos carimbos
+   * da mesma pessoa nas outras folhas, todos com o carimbo pessoal (com "Assinado digitalmente (ICP-Brasil)").
+   * o = { campo, carimbos [nomes], carimbo (carimbo pessoal), codigo, valor, alg, motivo, local, espaco, antesDeAssinar }.
+   * Devolve { bytes, instante }.
+   */
+  async function assinarComCarimbos(bytes, o) {
+    const alg = o.alg || algoritmoResumo();
+    const instante = new Date();
+    const info = { instante, codigo: o.codigo || '' };
+    const ap = async (w, h) => (await carimboPdf(o.carimbo, info, { w, h })).bytes;
+    const prep = await prepararCampo(bytes, {
+      campo: o.campo, aparencia: ap, motivo: o.motivo, local: o.local, espaco: o.espaco, instante,
+      preencher: { campos: o.carimbos || [], valor: o.valor, aparencia: ap },
+    });
+    const resumo = await resumoDoPdf(prep, alg);
+    if (o.antesDeAssinar) o.antesDeAssinar();
+    const { cms } = await assinarResumo(resumo);
+    return { bytes: embutir(prep, cms), instante };
+  }
+
+  /** Lugares de carimbo (campos de texto) de um PDF: [{ nome, pessoa, cargo, pagina, rect, preenchido }]. */
+  async function camposDeCarimbo(bytes) {
+    const doc = await window.PDFLib.PDFDocument.load(bytes, { updateMetadata: false, ignoreEncryption: true });
+    return acharCampos(doc, '/Tx').map(({ nome, pessoa, cargo, pagina, rect, assinado }) => ({ nome, pessoa, cargo, pagina, rect, preenchido: assinado }));
+  }
+
   /** Bytes cobertos pela assinatura (o arquivo todo, menos o espaço reservado). */
   function dadosAssinados(prep) {
     const [, a, b, c] = prep.intervalo;
@@ -541,7 +659,8 @@
 
   RG.icp = {
     URL_VERIFICA, URL_AUTORIZA, DOWNLOAD, ESPACO, ESPACO_RELATORIO, CARIMBO_TESTE, CARIMBO_RELATORIO, Cancelado,
-    chaveNome, reservarCampos, camposDeAssinatura, prepararCampo, carimboRelatorio, assinarCampo, dataCarimbo,
+    chaveNome, reservarCampos, camposDeAssinatura, camposDeCarimbo, prepararCampo, carimboRelatorio, assinarCampo, assinarComCarimbos,
+    retanguloPdf, dataCarimbo,
     assinadorAberto, conectar, desconectar, conectado, comando, listar, assinarResumo, assinarPdfInteiro, algoritmoResumo,
     carimboPdf, prepararPdf, dadosAssinados, resumoDoPdf, embutir, pdfDeTeste, pdfDeTesteSimples, b64, deB64,
   };

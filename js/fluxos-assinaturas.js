@@ -126,6 +126,8 @@
         pos: m.pos, titulo: m.titulo || '', linhas: m.linhas || [], cor: carimbo ? carimbo.cor : (m.cor || '#1F3864'), borda: m.borda !== false,
         qr: t.tipo === 'assinatura' ? (carimbo ? carimbo.qr : true) : !!m.qr, carimbo,
         modelo: m.modelo || '', sha256: m.sha256 || '',
+        // assinatura com certificado digital ICP-Brasil (a versão assinada é o anexo m.icp.versao)
+        icp: t.tipo === 'assinatura' && m.icp && typeof m.icp === 'object' ? m.icp : null,
       };
       // a mesma assinatura em várias folhas (as reservadas na montagem do balancete): uma marca por folha; as listas
       // mostram só a primeira (repeticao = false), com todas as folhas em marca.folhas

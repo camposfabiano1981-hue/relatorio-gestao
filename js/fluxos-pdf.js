@@ -351,6 +351,14 @@
       const a = item.a;
       const i = item.n - 1;
       const info = { a, n: item.n, total: lista.length, marcas: RG.assinaturas.marcasDoArquivo(tramites, a.id) };
+      // versão assinada com certificado digital: as folhas são as do documento original (já incorporado, com as
+      // assinaturas desenhadas); entra uma folha de referência, e o arquivo assinado é baixado no processo
+      if (a.delta) {
+        const raiz = lista.find((x) => x.id === a.versaoDe);
+        folhaAviso(doc, c, info, 'Versão assinada com certificado digital (ICP-Brasil)',
+          `Este anexo é o documento ${raiz ? `"${raiz.arquivo}"` : 'original'} com a(s) assinatura(s) digital(is) ICP-Brasil acrescentada(s) ao fim do arquivo${a.icp && a.icp.assinantes ? `: ${a.icp.assinantes}` : ''}. As folhas são as do documento original, incorporado neste PDF com as assinaturas desenhadas. Para conferir as assinaturas, baixe o arquivo em Anexos (ou no visualizador) e valide-o em https://validar.iti.gov.br.`);
+        continue;
+      }
       if (aoProgresso) aoProgresso(`Incorporando o anexo ${i + 1} de ${lista.length}: ${a.arquivo}…`);
       const antes = doc.getPageCount();
       try {

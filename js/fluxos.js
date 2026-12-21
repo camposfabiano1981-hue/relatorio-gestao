@@ -543,8 +543,16 @@
     // (não lido) quando o pedido fica completo.
     assinatura: (c) => {
       const x = c.o.assina, a = x.arquivo;
-      const codigo = A.novoCodigo();
+      // com certificado digital, o código já está impresso no carimbo do PDF assinado
+      const codigo = x.codigo && A.codigoValido(x.codigo) ? A.limparCodigo(x.codigo) : A.novoCodigo();
       const extra = { assina: { arquivo: a.id, nome: String(a.arquivo || '').slice(0, 120), sha256: a.sha256, papel: String(x.papel || '').trim().slice(0, 60), pos: x.pos, codigo } };
+      // assinatura com certificado digital ICP-Brasil (Assinador SERPRO): a versão assinada é um anexo selado neste trâmite
+      const icp = x.icp ? {
+        versao: String(x.icp.versao || '').slice(0, 40), campo: String(x.icp.campo || '').slice(0, 40),
+        titular: String(x.icp.titular || '').slice(0, 120), emissor: String(x.icp.emissor || '').slice(0, 120),
+        alg: String(x.icp.alg || '').slice(0, 12), sha256: String(x.icp.sha256 || ''), tamanho: Number(x.icp.tamanho) || 0,
+      } : null;
+      if (icp) extra.assina.icp = icp;
       // o carimbo de assinatura da pessoa (nome, cargo, registro…) vai junto e entra no selo
       if (x.carimbo) extra.assina.carimbo = A.carimboParaGravar(x.carimbo);
       // as demais folhas em que a mesma assinatura vai (as reservadas na montagem do balancete)
@@ -555,8 +563,9 @@
       return {
         campos: { assinar: A.listaAssinar(depois, c.f.acesso), naoLidoPor: semEu(uniq((c.f.naoLidoPor || []).concat(avisar)).filter((u) => (c.f.acesso || []).includes(u)), c.u.uid) },
         para: [], copia: [], extra,
-        conferencia: { codigo, tipo: 'assinatura', sha256: a.sha256, documento: extra.assina.nome, papel: extra.assina.papel },
-        resumo: `Assinou o documento ${extra.assina.nome} do processo ${c.titulo}`,
+        conferencia: { codigo, tipo: 'assinatura', sha256: a.sha256, documento: extra.assina.nome, papel: extra.assina.papel,
+          icp: icp ? { sha256: icp.sha256, tamanho: icp.tamanho, titular: icp.titular, emissor: icp.emissor } : null },
+        resumo: `Assinou ${icp ? 'com certificado digital ' : ''}o documento ${extra.assina.nome} do processo ${c.titulo}`,
       };
     },
     // Carimbo (modelo já resolvido) ou retirada de um carimbo (extra.remove = trâmite do carimbo)
@@ -701,6 +710,7 @@
           codigo: k.codigo, tipo: k.tipo, uid: usuario.uid, nome: usuario.nome, fluxoId: f.id, seq, selo: t.hash, sha256: k.sha256,
           documento: String(k.documento || '').slice(0, 200), processo: identificacao(f).slice(0, 120), cargo: String(cargo || '').slice(0, 120),
           papel: String(k.papel || '').slice(0, 80), entidade: String(f.ugNome || '').slice(0, 200), em: ST(),
+          ...(k.icp ? { icp: k.icp } : {}),
         });
       }
       return t;
@@ -796,10 +806,13 @@
    */
   function assinarDocumento(fluxo, o) {
     const a = o.arquivo;
+    const anexos = (a.tramite == null ? [a] : []).concat(o.versao ? [o.versao] : []);
     return tramitar(fluxo, 'assinatura', {
       senha: o.senha, senhaConfirmada: o.senhaConfirmada, setores: o.setores || [], cargo: o.cargo,
-      assina: { arquivo: a, papel: o.papel, pos: o.pos, mais: o.mais || [], carimbo: o.carimbo || null }, anexos: a.tramite == null ? [a] : [],
-      texto: `Assinou o documento “${a.arquivo}”${o.papel ? ` como ${String(o.papel).trim()}` : ''}.`,
+      assina: { arquivo: a, papel: o.papel, pos: o.pos, mais: o.mais || [], carimbo: o.carimbo || null, codigo: o.codigo || '', icp: o.icp || null }, anexos,
+      texto: o.icp
+        ? `Assinou o documento “${a.arquivo}”${o.papel ? ` como ${String(o.papel).trim()}` : ''} com certificado digital ICP-Brasil${o.icp.titular ? ` (${o.icp.titular})` : ''}.`
+        : `Assinou o documento “${a.arquivo}”${o.papel ? ` como ${String(o.papel).trim()}` : ''}.`,
     });
   }
 
@@ -1337,9 +1350,12 @@
     try { await b.commit(); } catch (e) { throw erro(e); }
   }
 
-  /** Lê as partes do servidor, remonta o arquivo e confere o hash registrado. */
-  async function lerAnexo(fluxoId, a) {
-    const { db, erro } = I();
+  /**
+   * Partes de um anexo lidas do servidor. Numa versão assinada com certificado na plataforma (delta), só o que a
+   * assinatura acrescentou ao fim do arquivo é guardado: as partes da versão anterior (base) vêm antes.
+   */
+  async function partesDoAnexo(fluxoId, a, profundidade) {
+    const { db, erro, docDados } = I();
     let s;
     try { s = await db.collection(`fluxos/${fluxoId}/arquivos/${a.id}/partes`).get(); } catch (e) { throw erro(e); }
     const porId = Object.fromEntries(s.docs.map((d) => [d.id, d.data().dados.toUint8Array()]));
@@ -1348,7 +1364,70 @@
       if (!porId['p' + i]) throw new Error(`Faltam partes do arquivo “${a.arquivo}” no servidor.`);
       partes.push(porId['p' + i]);
     }
-    return Sel.montarArquivo(partes, a.sha256, a.tipo);
+    if (!a.delta || !a.base) return partes;
+    if ((profundidade || 0) > 60) throw new Error('A cadeia de versões assinadas é longa demais.');
+    let b;
+    try { b = await db.doc(`fluxos/${fluxoId}/arquivos/${a.base}`).get(); } catch (e) { throw erro(e); }
+    if (!b.exists) throw new Error(`A versão anterior de “${a.arquivo}” não está mais no servidor.`);
+    const anteriores = await partesDoAnexo(fluxoId, docDados(b), (profundidade || 0) + 1);
+    const tam = anteriores.reduce((t, p) => t + p.length, 0);
+    if (a.baseTamanho != null && tam !== a.baseTamanho) throw new Error(`A versão anterior de “${a.arquivo}” não tem o tamanho esperado.`);
+    return anteriores.concat(partes);
+  }
+
+  /** Lê as partes do servidor, remonta o arquivo e confere o hash registrado. */
+  async function lerAnexo(fluxoId, a) {
+    return Sel.montarArquivo(await partesDoAnexo(fluxoId, a), a.sha256, a.tipo);
+  }
+
+  /**
+   * Versões assinadas com certificado digital na plataforma (ICP-Brasil, js/icp.js) de um documento, em ordem: cada uma
+   * acrescenta uma assinatura à anterior. Segue a cadeia a partir do original; havendo duas versões sobre a mesma base
+   * (assinaturas ao mesmo tempo), vale a selada primeiro.
+   */
+  function cadeiaIcp(arquivos, raizId) {
+    const versoes = (arquivos || []).filter((x) => x.delta && x.versaoDe === raizId && x.base);
+    const ordem = (x) => (x.tramite == null ? 1e9 : x.tramite);
+    const l = [];
+    let atual = raizId;
+    const vistos = new Set();
+    for (;;) {
+      const prox = versoes.filter((v) => v.base === atual && !vistos.has(v.id)).sort((x, y) => ordem(x) - ordem(y))[0];
+      if (!prox) break;
+      vistos.add(prox.id);
+      l.push(prox);
+      atual = prox.id;
+    }
+    return l;
+  }
+
+  /**
+   * Junta ao processo a versão assinada com certificado digital, guardando só o que a assinatura acrescentou ao fim do
+   * arquivo (atualização incremental). o = { raiz (anexo original), base (anexo sobre o qual assinou: o original ou a
+   * última versão), bytesBase, bytes (PDF assinado), arquivo (nome), icp { assinantes } }. Fica sem selo até o trâmite.
+   */
+  async function anexarVersaoIcp(fluxoId, f, o) {
+    const { db, usuario, ST, erro } = I();
+    const base = o.bytesBase, novo = o.bytes;
+    if (!(novo.length > base.length)) throw new Error('O PDF assinado não acrescenta nada ao documento.');
+    for (let i = 0; i < base.length; i++) if (novo[i] !== base[i]) throw new Error('O PDF assinado não continua o documento do processo (o início do arquivo mudou).');
+    if (novo.length > limiteAnexo(f)) throw new Error('O PDF assinado passou do tamanho máximo do anexo.');
+    const delta = novo.subarray(base.length);
+    const partes = [];
+    for (let i = 0; i < delta.length; i += Sel.PARTE_BYTES) partes.push(delta.subarray(i, Math.min(i + Sel.PARTE_BYTES, delta.length)));
+    if (partes.length > 5) throw new Error('A assinatura acrescentou mais do que o esperado ao PDF.');
+    const ref = db.collection(`fluxos/${fluxoId}/arquivos`).doc();
+    const dados = {
+      arquivo: String(o.arquivo || 'assinado.pdf').slice(0, 200), tipo: 'application/pdf', tamanho: novo.length,
+      partes: partes.length, sha256: await Sel.sha256(novo), tramite: null, uid: usuario.uid, nome: usuario.nome, em: ST(),
+      versaoDe: String(o.raiz.id).slice(0, 40), base: String(o.base.id).slice(0, 40), baseTamanho: base.length, delta: true,
+      icp: { assinantes: String((o.icp && o.icp.assinantes) || '').slice(0, 400), integra: true, plataforma: true },
+    };
+    const b = db.batch();
+    b.set(ref, dados);
+    partes.forEach((p, k) => b.set(ref.collection('partes').doc('p' + k), { dados: firebase.firestore.Blob.fromUint8Array(p) }));
+    try { await b.commit(); } catch (e) { throw erro(e); }
+    return Object.assign({ id: ref.id }, dados, { tramite: null });
   }
 
   const verificarSelos = (tramites) => Sel.verificarCadeia(tramites);
@@ -1499,7 +1578,7 @@
     assinarModelosCarimbo, salvarModeloCarimbo, instalarModelosCarimbo, lerConferencia,
     assinarCarimboPessoal, lerCarimboPessoal, assinarCarimbosPessoais, salvarCarimboPessoal,
     marcarVisto, marcarLido, marcarLidos, favoritar, arquivarParaMim, arquivarNoSetor,
-    anexar, limiteAnexo, removerAnexo, lerAnexo, verificarSelos,
+    anexar, limiteAnexo, removerAnexo, lerAnexo, cadeiaIcp, anexarVersaoIcp, verificarSelos,
     salvarSetor, sincronizarSetor, salvarAssunto, instalarAssuntoReinf, instalarAssuntoGeral, instalarAssuntoComunicacoes, garantirAssuntoGeral,
     instalarAssuntoBalancete, lerFluxo, lerTramites, lerArquivos,
   };

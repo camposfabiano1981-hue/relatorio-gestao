@@ -40,6 +40,7 @@
       $res.innerHTML = '';
       if (!c) { $res.append(h('div', { class: 'notice warn' }, `Nenhum documento foi encontrado com o código ${A.formatarCodigo(cod)}. Confira o código digitado.`)); return; }
       const ass = c.tipo === 'assinatura';
+      const icp = ass && c.icp && typeof c.icp === 'object' ? c.icp : null;
       const $conf = h('div', {});
       const arq = h('input', { type: 'file', hidden: true });
       arq.addEventListener('change', async () => {
@@ -49,14 +50,24 @@
         $conf.innerHTML = '';
         $conf.append(h('p', { class: 'help' }, 'Calculando o SHA-256 no seu navegador…'));
         const hash = await RG.selo.sha256(file);
+        // assinatura com certificado digital: o PDF assinado (ou um com assinaturas acrescentadas depois) começa
+        // exatamente pela versão que esta pessoa assinou
+        let versaoIcp = false;
+        if (hash !== c.sha256 && icp && icp.tamanho > 0 && file.size >= icp.tamanho && /^[0-9a-f]{64}$/.test(icp.sha256 || '')) {
+          versaoIcp = (await RG.selo.sha256(new Uint8Array(await file.slice(0, icp.tamanho).arrayBuffer()))) === icp.sha256;
+        }
         $conf.innerHTML = '';
         $conf.append(hash === c.sha256
-          ? h('div', { class: 'notice info' }, h('strong', {}, '✔ Arquivo idêntico. '), `“${file.name}” é exatamente o documento ${ass ? 'assinado' : 'carimbado'}.`)
-          : h('div', { class: 'notice warn' }, h('strong', {}, '✖ O arquivo não é o original. '), `“${file.name}” é diferente do documento registrado. Se ele for o PDF baixado “com as marcações” (com os selos desenhados), o resultado é esse mesmo: a conferência é feita com o arquivo original, sem as marcações, que pode ser baixado no processo.`),
+          ? h('div', { class: 'notice info' }, h('strong', {}, '✔ Arquivo idêntico. '), `“${file.name}” é exatamente o documento ${ass ? 'assinado' : 'carimbado'}${icp ? ' (o original, antes da assinatura com certificado digital)' : ''}.`)
+          : versaoIcp
+            ? h('div', { class: 'notice info' }, h('strong', {}, '✔ Documento assinado com certificado digital. '),
+              file.size === icp.tamanho ? `“${file.name}” é exatamente o PDF assinado por esta pessoa.` : `“${file.name}” contém, sem alteração, o PDF assinado por esta pessoa; as assinaturas seguintes foram acrescentadas ao fim do arquivo.`,
+              ' Confira as assinaturas no ', h('a', { href: 'https://validar.iti.gov.br/', target: '_blank', rel: 'noopener' }, 'validar.iti.gov.br'), '.')
+            : h('div', { class: 'notice warn' }, h('strong', {}, '✖ O arquivo não é o original. '), `“${file.name}” é diferente do documento registrado. Se ele for o PDF baixado “com as marcações” (com os selos desenhados), o resultado é esse mesmo: a conferência é feita com o arquivo original, sem as marcações, ou com a versão assinada com certificado digital, que podem ser baixados no processo.`),
         h('p', { class: 'help' }, 'SHA-256 calculado: ', h('code', { class: 'hash' }, hash), '. O arquivo não foi enviado a nenhum servidor.'));
       });
       $res.append(h('div', { class: 'conf-ok' },
-        h('div', { class: 'notice info' }, h('strong', {}, ass ? '✔ Assinatura eletrônica registrada' : '✔ Carimbo registrado'), ` no sistema de Fluxos, código ${A.formatarCodigo(c.codigo)}.`),
+        h('div', { class: 'notice info' }, h('strong', {}, icp ? '✔ Assinatura com certificado digital ICP-Brasil registrada' : ass ? '✔ Assinatura eletrônica registrada' : '✔ Carimbo registrado'), ` no sistema de Fluxos, código ${A.formatarCodigo(c.codigo)}.`),
         h('dl', { class: 'campos-doc' },
           h('dt', {}, ass ? 'Assinado por' : 'Carimbado por'), h('dd', {}, c.nome),
           ass && c.papel ? [h('dt', {}, 'Na qualidade de'), h('dd', {}, c.papel)] : null,
@@ -66,11 +77,15 @@
           h('dt', {}, 'Documento'), h('dd', {}, c.documento || '—'),
           h('dt', {}, 'Processo'), h('dd', {}, c.processo || '—'),
           c.entidade ? [h('dt', {}, 'Unidade gestora'), h('dd', {}, c.entidade)] : null,
+          icp ? [h('dt', {}, 'Certificado digital'), h('dd', {}, `${icp.titular || '—'}${icp.emissor ? ` (emitido por ${icp.emissor})` : ''}`)] : null,
           h('dt', {}, 'SHA-256 do arquivo original'), h('dd', {}, h('code', { class: 'hash' }, c.sha256)),
+          icp && icp.sha256 ? [h('dt', {}, 'SHA-256 do PDF assinado'), h('dd', {}, h('code', { class: 'hash' }, icp.sha256))] : null,
           h('dt', {}, 'Selo do trâmite'), h('dd', {}, h('code', { class: 'hash' }, c.selo || '—'))),
         h('div', { class: 'pag-acoes' }, h('button', { type: 'button', class: 'btn', onclick: () => arq.click() }, 'Conferir um arquivo do meu computador'), arq),
         $conf,
-        h('p', { class: 'help conf-juridico' }, `A ${ass ? 'assinatura' : 'marcação'} foi feita com o login e a senha do sistema e registrada num trâmite selado por SHA-256, encadeado aos demais trâmites do processo. Não é assinatura digital ICP-Brasil; o seu valor depende de ato do Município que a admita (Lei 14.063/2020, art. 5º).`)));
+        icp
+          ? h('p', { class: 'help conf-juridico' }, 'A assinatura foi feita com certificado digital ICP-Brasil, dentro do PDF (assinatura qualificada, Lei 14.063/2020, art. 4º, III), e registrada também num trâmite selado por SHA-256. Esta página confere o registro e o arquivo; a validação oficial do certificado (cadeia e revogação) é feita no ', h('a', { href: 'https://validar.iti.gov.br/', target: '_blank', rel: 'noopener' }, 'validar.iti.gov.br'), '.')
+          : h('p', { class: 'help conf-juridico' }, `A ${ass ? 'assinatura' : 'marcação'} foi feita com o login e a senha do sistema e registrada num trâmite selado por SHA-256, encadeado aos demais trâmites do processo. Não é assinatura digital ICP-Brasil; o seu valor depende de ato do Município que a admita (Lei 14.063/2020, art. 5º).`)));
     }
 
     const inicial = A.limparCodigo(codigoInicial || '');

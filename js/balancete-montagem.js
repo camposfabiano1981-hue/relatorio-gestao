@@ -464,7 +464,8 @@
    * Monta o balancete: capa (com o índice), documentos na ordem e as posições reservadas para os carimbos.
    * ctx: { competencia, ugNome, cnpj, processo, timbrado (normalizado ou null), assinantes: [{ uid, nome, papel, carimbo }],
    *   montadoPor, progresso(texto) }.
-   * Devolve { bytes, folhas, capa, linhas, reservas: [{ uid, nome, papel, pos: [{ p, x, y, w, h }] }], avisos, montagem }.
+   * Devolve { bytes, folhas, capa, linhas, reservas: [{ uid, nome, papel, pos: [{ p, x, y, w, h }], icp: { assinatura, carimbos } }],
+   *   avisos, montagem }.
    * (O Firestore não aceita lista dentro de lista: cada posição é um mapa.)
    */
   async function montar(itens, modeloRaw, ctx) {
@@ -476,7 +477,12 @@
     if (!lista.length) throw new Error('Nenhum documento para montar.');
     const assinantes = (ctx.assinantes || []).filter((a) => a && a.uid);
     const A = RG.assinaturas;
-    const tams = assinantes.map((a) => A.tamCarimboPessoal(a.carimbo || A.carimboPadrao(a.nome, a.cargo || '')));
+    // o espaço cabe o carimbo da assinatura com a senha e o da assinatura com o certificado digital (outra 1ª linha)
+    const tams = assinantes.map((a) => {
+      const c = a.carimbo || A.carimboPadrao(a.nome, a.cargo || '');
+      const t1 = A.tamCarimboPessoal(c), t2 = A.tamCarimboPessoal(c, { icp: true });
+      return { w: Math.max(t1.w, t2.w), h: Math.max(t1.h, t2.h) };
+    });
 
     // capa: refeita até o número de folhas dela ficar estável (o índice depende de onde cada documento começa)
     const p = ctx.timbrado ? await RG.comunicacao.prepararTimbrado(ctx.timbrado) : null;
@@ -527,6 +533,24 @@
         }
       }
       if (reservas.some((x) => x.pos.length >= MAX_POSICOES)) avisos.push({ nivel: 'alerta', texto: `Mais de ${MAX_POSICOES} folhas com carimbo: só as primeiras ${MAX_POSICOES} foram reservadas.` });
+    }
+
+    // Campos para a assinatura com certificado digital (ICP-Brasil): o de assinatura na última folha reservada da
+    // pessoa e campos de texto vazios (somente leitura) nas outras, preenchidos com o carimbo na mesma assinatura.
+    // Vazios, não aparecem; existem desde o início para as assinaturas seguintes não invalidarem as anteriores.
+    if (RG.icp && RG.icp.reservarCampos) {
+      const campos = [];
+      reservas.forEach((r, k) => {
+        if (!r.pos.length) return;
+        const n = k + 1;
+        const nomes = r.pos.map((q, j) => (j === r.pos.length - 1 ? `Assinatura${n}` : `Carimbo${n}_${j + 1}`));
+        r.icp = { assinatura: nomes[nomes.length - 1], carimbos: nomes.slice(0, -1) };
+        r.pos.forEach((q, j) => campos.push({
+          nome: r.nome, cargo: r.papel, pagina: q.p, campo: nomes[j], tipo: j === r.pos.length - 1 ? 'assinatura' : 'carimbo',
+          rect: RG.icp.retanguloPdf(out.getPage(q.p), q),
+        }));
+      });
+      if (campos.length) RG.icp.reservarCampos(out, campos);
     }
 
     prog('Gravando o PDF…');
@@ -584,11 +608,20 @@
       pos: r.pos.map((q) => (Array.isArray(q) ? { p: q[0], x: q[1], y: q[2], w: q[3], h: q[4] } : q || {}))
         .map((q) => ({ p: Number(q.p), x: Number(q.x), y: Number(q.y), w: Number(q.w), h: Number(q.h) }))
         .filter((q) => Number.isInteger(q.p) && q.p >= 0 && [q.x, q.y, q.w, q.h].every(Number.isFinite) && q.w > 0 && q.h > 0),
+      icp: r.icp && typeof r.icp.assinatura === 'string' && r.icp.assinatura
+        ? { assinatura: r.icp.assinatura, carimbos: (Array.isArray(r.icp.carimbos) ? r.icp.carimbos : []).filter((x) => typeof x === 'string' && x) }
+        : null,
     })).filter((r) => r.pos.length);
   }
 
   /** Posições reservadas para uma pessoa no anexo (ou [] se não há). */
   const reservasDe = (a, uid) => { const r = reservasDoAnexo(a).find((x) => x.uid === uid); return r ? r.pos : []; };
+
+  /**
+   * Campos do certificado digital reservados para a pessoa no balancete montado ({ assinatura, carimbos } ou null, se o
+   * anexo foi montado antes de a plataforma reservá-los ou se a pessoa não tem lugar reservado).
+   */
+  const camposIcpDe = (a, uid) => { const r = reservasDoAnexo(a).find((x) => x.uid === uid); return r && r.icp ? r.icp : null; };
 
   /**
    * Carimbo do tamanho tam (pessoal) encaixado na posição reservada: mesmo canto superior, centrado na largura,
@@ -604,6 +637,6 @@
     MODELO_PADRAO, OUTROS, CARIMBOS, MAX_ARQUIVOS, MAX_BYTES_MONTADO, MAX_POSICOES,
     normalizarModelo, chave, plano, termos, reconhecer, contaDoTexto, normalizarConta,
     lerArquivo, reconhecerTodos, marcarRepetidos, organizar, conferir, docDoModelo, mesesCitados, deOutroMes,
-    mapaDeTinta, posicionar, definicaoCapa, montar, previa, reservasDoAnexo, reservasDe, encaixar, compExtenso,
+    mapaDeTinta, posicionar, definicaoCapa, montar, previa, reservasDoAnexo, reservasDe, camposIcpDe, encaixar, compExtenso,
   };
 })(window.RG = window.RG || {});

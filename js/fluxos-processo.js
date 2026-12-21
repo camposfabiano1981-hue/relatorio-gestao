@@ -1143,7 +1143,13 @@
     /** Resumo das assinaturas e carimbos do documento (e da versão assinada fora da plataforma). */
     function situacaoAssinaturas(a) {
       const itens = [];
-      if (a.versaoDe) {
+      if (a.delta) {
+        const i = a.icp || {};
+        const cadeia = F.cadeiaIcp(est.arquivos, a.versaoDe);
+        const ultima = cadeia.length && cadeia[cadeia.length - 1].id === a.id;
+        itens.push(h('div', { class: 'help' }, `Versão assinada com certificado digital (ICP-Brasil) de “${nomeArq(a.versaoDe)}”`, i.assinantes ? `: ${i.assinantes}` : '',
+          ultima ? ' · versão atual (com todas as assinaturas)' : ' · versão anterior (a atual tem mais assinaturas)'));
+      } else if (a.versaoDe) {
         const i = a.icp || {};
         itens.push(h('div', { class: 'help' }, `Versão assinada (gov.br/ICP-Brasil) de “${nomeArq(a.versaoDe)}”`, i.assinantes ? `: ${i.assinantes}` : '', i.integra ? ' · íntegra' : ' · conferir no validar.iti.gov.br'));
       }
@@ -1151,7 +1157,7 @@
       const marcas = A.marcasDoArquivo(est.tramites, a.id).filter((m) => !m.repeticao);
       const ass = marcas.filter((m) => m.tipo === 'assinatura');
       const car = marcas.filter((m) => m.tipo === 'carimbo');
-      if (ass.length) itens.push(h('div', { class: 'help ok-inline' }, '✍ Assinado por ', ass.map((m) => `${m.nome}${m.papel ? ` (${m.papel})` : ''}${(m.folhas || []).length > 1 ? `, em ${m.folhas.length} folhas` : ''}`).join('; ')));
+      if (ass.length) itens.push(h('div', { class: 'help ok-inline' }, '✍ Assinado por ', ass.map((m) => `${m.nome}${m.papel ? ` (${m.papel})` : ''}${(m.folhas || []).length > 1 ? `, em ${m.folhas.length} folhas` : ''}${m.icp ? ', com certificado digital ICP-Brasil' : ''}`).join('; ')));
       if (car.length) itens.push(h('div', { class: 'help' }, `▣ ${car.length} carimbo(s): `, car.map((m) => m.titulo).join(', ')));
       A.pedidos(est.tramites).filter((p) => p.arquivo === a.id && !p.concluido).forEach((p) => {
         const falta = p.itens.filter((x) => !x.feita).map((x) => x.nome);
@@ -1181,7 +1187,7 @@
             extra && extra.transmissao ? h('div', { class: 'help' }, `Recibo ${extra.transmissao.recibo}${extra.transmissao.data ? ' · ' + U.dateBR(extra.transmissao.data) : ''}${(extra.transmissao.eventos || []).length ? ' · ' + extra.transmissao.eventos.join(', ') : ''}`) : null,
             extra && extra.documento ? h('div', { class: 'help' }, `Número dado: ${(M.TIPOS_COM[extra.documento.tipo] || M.TIPOS_COM.ci).rotulo} nº ${M.numeroDoc({ docNumero: extra.documento.numero, docTexto: extra.documento.texto, docAno: extra.documento.ano, docSigla: extra.documento.sigla })}`) : null,
             extra && extra.despacho ? linhaDespacho(t) : null,
-            extra && extra.assina ? h('div', { class: 'help' }, `✍ Assinou “${extra.assina.nome || nomeArq(extra.assina.arquivo)}”${extra.assina.papel ? ` como ${extra.assina.papel}` : ''} · código de conferência ${A.formatarCodigo(extra.assina.codigo || '')}`,
+            extra && extra.assina ? h('div', { class: 'help' }, `✍ Assinou “${extra.assina.nome || nomeArq(extra.assina.arquivo)}”${extra.assina.papel ? ` como ${extra.assina.papel}` : ''}${extra.assina.icp ? ` com certificado digital ICP-Brasil${extra.assina.icp.titular ? ` (${extra.assina.icp.titular})` : ''}` : ''} · código de conferência ${A.formatarCodigo(extra.assina.codigo || '')}`,
               ' ', h('button', { type: 'button', class: 'btn small', onclick: () => abrirVisualizador(extra.assina.arquivo, 'assinaturas') }, 'Ver')) : null,
             extra && extra.carimbo ? h('div', { class: 'help' }, `▣ Carimbo ${extra.carimbo.titulo} em “${extra.carimbo.nome || nomeArq(extra.carimbo.arquivo)}”${extra.carimbo.codigo ? ` · código ${A.formatarCodigo(extra.carimbo.codigo)}` : ''}`,
               ' ', h('button', { type: 'button', class: 'btn small', onclick: () => abrirVisualizador(extra.carimbo.arquivo, 'assinaturas') }, 'Ver')) : null,

@@ -9,7 +9,7 @@
  *
  * Uso no teste: const S = await require('./assinador-simulado').iniciar(); S.modo = 'cancelar' | 'erro' | 'alterar' | '';
  *   S.titular = 1 | 2 (qual certificado fictício assina), S.pedidos (comandos recebidos), S.pasta (ca.crt e
- *   assinante.crt), await S.parar().
+ *   assinante.crt), await S.parar(). iniciar({ titulares: ['NOME FICTICIO:00000000000', …] }) troca os nomes.
  * Uso manual:   node assinador-simulado.js   (depois abra #/certificado; o navegador precisa aceitar o certificado
  *   do endereço https://127.0.0.1:65156/, como no programa verdadeiro).
  */
@@ -90,15 +90,15 @@ function cms(resumo, alg, chave, certDer, acDer) {
 const pemParaDer = (pem) => Buffer.from(String(pem).replace(/-----[^-]+-----/g, '').replace(/\s+/g, ''), 'base64');
 
 /** Gera, numa pasta temporária, a AC fictícia, o certificado do assinante e o certificado TLS de 127.0.0.1. */
-function gerarCertificados(pasta) {
+function gerarCertificados(pasta, nomes) {
   const q = (n) => path.join(pasta, n);
   const ossl = (...a) => execFileSync('openssl', a, { stdio: 'ignore' });
   ossl('req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', q('ca.key'), '-out', q('ca.crt'), '-days', '30',
     '-subj', '/C=BR/O=ICP-Brasil/OU=Somente para testes/CN=AC FICTICIA DE TESTE', '-addext', 'basicConstraints=critical,CA:TRUE', '-addext', 'keyUsage=critical,keyCertSign,cRLSign');
-  ossl('req', '-newkey', 'rsa:2048', '-nodes', '-keyout', q('assinante.key'), '-out', q('assinante.csr'), '-subj', `/C=BR/O=ICP-Brasil/OU=Somente para testes/CN=${TITULAR}`);
+  ossl('req', '-newkey', 'rsa:2048', '-nodes', '-keyout', q('assinante.key'), '-out', q('assinante.csr'), '-subj', `/C=BR/O=ICP-Brasil/OU=Somente para testes/CN=${nomes[0]}`);
   fs.writeFileSync(q('ext.cnf'), 'basicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature,nonRepudiation\n');
   ossl('x509', '-req', '-in', q('assinante.csr'), '-CA', q('ca.crt'), '-CAkey', q('ca.key'), '-CAcreateserial', '-out', q('assinante.crt'), '-days', '30', '-extfile', q('ext.cnf'));
-  ossl('req', '-newkey', 'rsa:2048', '-nodes', '-keyout', q('assinante2.key'), '-out', q('assinante2.csr'), '-subj', `/C=BR/O=ICP-Brasil/OU=Somente para testes/CN=${TITULAR2}`);
+  ossl('req', '-newkey', 'rsa:2048', '-nodes', '-keyout', q('assinante2.key'), '-out', q('assinante2.csr'), '-subj', `/C=BR/O=ICP-Brasil/OU=Somente para testes/CN=${nomes[1]}`);
   ossl('x509', '-req', '-in', q('assinante2.csr'), '-CA', q('ca.crt'), '-CAkey', q('ca.key'), '-CAcreateserial', '-out', q('assinante2.crt'), '-days', '30', '-extfile', q('ext.cnf'));
   ossl('req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', q('tls.key'), '-out', q('tls.crt'), '-days', '2', '-subj', '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1');
 }
@@ -106,7 +106,9 @@ function gerarCertificados(pasta) {
 async function iniciar(o) {
   o = o || {};
   const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'assinador-simulado-'));
-  gerarCertificados(pasta);
+  // o.titulares: nomes (CN) FICTÍCIOS dos dois certificados, no formato "NOME:CPF" (padrão: TITULAR e TITULAR2)
+  const nomes = [(o.titulares && o.titulares[0]) || TITULAR, (o.titulares && o.titulares[1]) || TITULAR2];
+  gerarCertificados(pasta, nomes);
   const q = (n) => path.join(pasta, n);
   const titulares = ['assinante', 'assinante2'].map((n) => ({
     chave: crypto.createPrivateKey(fs.readFileSync(q(`${n}.key`))),
