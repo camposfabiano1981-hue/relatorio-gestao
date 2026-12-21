@@ -735,8 +735,9 @@ body.vis-aberto { overflow: hidden; }
 .vis-esq { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .vis-aviso:empty { display: none; }
 .vis-aviso .notice { margin: 8px 12px 0; }
-.vis-paginas { flex: 1; overflow: auto; padding: 20px; display: flex; flex-direction: column; align-items: center; gap: 18px; outline: none; }
-.vis-folha { position: relative; background: #fff; box-shadow: 0 2px 12px rgba(0, 0, 0, .35); flex: none; }
+.vis-paginas { flex: 1; overflow: auto; padding: 20px; display: flex; flex-direction: column; align-items: flex-start; gap: 18px; outline: none; }
+/* margem automática: centraliza a folha e, se ela for mais larga que a área (zoom), deixa rolar até a borda esquerda */
+.vis-folha { position: relative; background: #fff; box-shadow: 0 2px 12px rgba(0, 0, 0, .35); flex: none; margin-left: auto; margin-right: auto; }
 .vis-folha.img { padding: 0; }
 .vis-canvas { display: block; }
 .vis-img { display: block; max-width: 100%; height: auto; }
@@ -780,6 +781,8 @@ body.vis-aberto { overflow: hidden; }
 .vis-local { font-variant-numeric: tabular-nums; }
 @media (max-width: 900px) {
   .vis-corpo { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 45%); }
+  /* no celular, ao assinar ou carimbar, o painel ganha mais altura (os botões ficam à vista) */
+  .vis-corpo.painel-alto { grid-template-rows: minmax(0, 38%) minmax(0, 1fr); }
   .vis-painel { border-left: 0; border-top: 1px solid var(--line); }
   .vis-paginas { padding: 12px 8px; }
   .vis-titulo { flex-basis: 100%; }
@@ -901,3 +904,24 @@ table.bal tr.bal-fora td { opacity: .62; }
 .vis-icp-indisp { margin-top: 8px; }
 .vis-cadeia-icp { border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; margin: 10px 0; background: #f6f9ff; }
 .vis-cadeia-icp h3 { margin-top: 0; }
+
+/* Seção "Assinar" da página do processo (js/fluxos-assinar.js) */
+.secao-assinar { border-left: 4px solid var(--navy); }
+.secao-assinar.pendente { border-left-color: #e07b00; background: #fffaf2; }
+.secao-assinar-tit { margin: 0 0 8px; font-size: 18px; color: var(--navy); }
+.secao-assinar-doc + .secao-assinar-doc { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 12px; }
+.secao-assinar-cab { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 6px 12px; }
+.secao-assinar-nome { word-break: break-all; }
+.secao-assinar-quem { list-style: none; margin: 8px 0; padding: 0; }
+.secao-assinar-quem li { display: flex; flex-wrap: wrap; gap: 2px 12px; justify-content: space-between; padding: 6px 0; border-bottom: 1px solid var(--line-soft); }
+.secao-assinar-form { margin-top: 10px; padding: 12px; background: #fff; border: 1px solid var(--line); border-radius: var(--radius); }
+.secao-assinar-onde { margin: 0 0 10px; }
+.secao-assinar-grade { display: grid; grid-template-columns: minmax(0, auto) minmax(0, 1fr); gap: 4px 18px; align-items: start; }
+.secao-assinar-botoes { margin: 8px 0 4px; gap: 8px; }
+.secao-assinar-botoes .btn { font-size: 14px; padding: 8px 14px; }
+.secao-assinar-msg { margin-top: 8px; }
+.secao-assinar-msg .notice { margin: 0; }
+@media (max-width: 700px) {
+  .secao-assinar-grade { grid-template-columns: minmax(0, 1fr); }
+  .secao-assinar-botoes .btn { flex: 1 1 100%; }
+}

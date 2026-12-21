@@ -103,6 +103,7 @@
     const $zoom = h('span', { class: 'vis-zoom' });
     const $paginas = h('div', { class: 'vis-paginas', tabindex: '0' });
     const $abas = h('div', { class: 'vis-abas', role: 'tablist' });
+    let $corpo = null; // grade das folhas e do painel (no celular, o painel cresce ao assinar)
     const $painel = h('div', { class: 'vis-painel-corpo' });
     const $aviso = h('div', { class: 'vis-aviso' });
     const botao = (rotulo, fn, o2) => h('button', Object.assign({ type: 'button', class: 'btn small', onclick: fn }, o2 || {}), rotulo);
@@ -124,7 +125,7 @@
             { rotulo: 'Versão assinada com certificado digital (ICP-Brasil)', acao: () => { const a = arq(); baixarVersaoIcp(a && a.delta ? a.versaoDe : a && a.id); } },
           ]),
           botao('Abrir em nova aba', abrirAba), $fechar)),
-      h('div', { class: 'vis-corpo' },
+      $corpo = h('div', { class: 'vis-corpo' },
         h('div', { class: 'vis-esq' }, $aviso, $paginas),
         h('aside', { class: 'vis-painel', 'aria-label': 'Painel do documento' }, $abas, $painel)));
     document.body.appendChild($raiz);
@@ -381,6 +382,7 @@
 
     const ABAS = [['assinaturas', 'Assinaturas'], ['assinar', 'Assinar'], ['carimbos', 'Carimbos'], ['arquivos', 'Arquivos']];
     function desenharPainel() {
+      $corpo.classList.toggle('painel-alto', st.aba === 'assinar' || st.aba === 'carimbos');
       $abas.innerHTML = '';
       por($abas, ABAS.map(([id, rot]) => h('button', {
         type: 'button', role: 'tab', class: 'vis-aba' + (st.aba === id ? ' ativa' : ''), 'aria-selected': st.aba === id ? 'true' : 'false',
@@ -601,22 +603,7 @@
           } catch (e) {
             st.ocupado = false; btn.disabled = false; btnIcp.disabled = false;
             $icpMsg.innerHTML = '';
-            if (e && e.cancelado) { por($icpMsg, h('div', { class: 'notice warn' }, 'Você cancelou na janela do Assinador. Clique em “Assinar com certificado digital” para tentar de novo.')); return; }
-            if (e && e.tipo === 'fechado') {
-              por($icpMsg, h('div', { class: 'notice warn' }, h('strong', {}, 'O Assinador SERPRO não respondeu neste computador. '),
-                'Abra o Assinador (o ícone fica perto do relógio do Windows) e tente de novo. Se ainda não o tem, baixe-o em ', h('a', { href: I_DOWNLOAD(), target: '_blank', rel: 'noopener' }, 'artefatos-assinador.serpro.gov.br'),
-                ' (gratuito; a instalação pede permissão de administrador). Se o navegador perguntar sobre o acesso à rede local, clique em Permitir. ', h('a', { href: '#/certificado', target: '_blank', rel: 'noopener' }, 'Testar meu certificado')));
-              return;
-            }
-            if (e && e.tipo === 'autorizar') {
-              por($icpMsg, h('div', { class: 'notice warn' }, h('strong', {}, 'O Assinador está aberto, mas o navegador ainda não autorizou a conexão segura com ele. '),
-                'Abra ', h('a', { href: RG.icp.URL_VERIFICA, target: '_blank', rel: 'noopener' }, 'Autorizar o Assinador'), ' (nova aba); se não resolver, abra ', h('a', { href: RG.icp.URL_AUTORIZA, target: '_blank', rel: 'noopener' }, RG.icp.URL_AUTORIZA),
-                ' e, no aviso de conexão não particular, clique em “Avançado” e “Continuar para 127.0.0.1”. Depois tente de novo.'));
-              return;
-            }
-            por($icpMsg, h('div', { class: 'notice warn' }, h('strong', {}, 'Não foi possível assinar com o certificado. '),
-              e && e.resposta ? `O Assinador SERPRO informou: ${e.message}` : (e && e.message) || String(e),
-              e && e.resposta ? h('div', { class: 'help' }, 'Confira se o token ou o cartão está conectado e se o PIN está correto.') : null));
+            por($icpMsg, RG.fluxosIcp.avisoErro(e));
           }
         });
       }

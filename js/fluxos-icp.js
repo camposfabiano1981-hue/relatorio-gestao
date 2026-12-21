@@ -11,7 +11,7 @@
  * guarda só o que a assinatura acrescentou; RG.fluxos.lerAnexo junta as partes e confere o SHA-256 do arquivo inteiro.
  * O trâmite "assinatura" (com a senha do sistema) registra o código de conferência impresso no carimbo e sela a versão.
  *
- * RG.fluxosIcp = { disponivel, assinar, versaoAtual }
+ * RG.fluxosIcp = { disponivel, assinar, versaoAtual, conectarAssinador, ErroAssinador, avisoErro }
  */
 (function (RG) {
   'use strict';
@@ -145,5 +145,26 @@
     return { codigo, hash: r.hash, versao, assinatura: ass };
   }
 
-  RG.fluxosIcp = { disponivel, assinar, versaoAtual, conectarAssinador, ErroAssinador };
+  /** Aviso (elemento) para o erro de uma assinatura com certificado: cancelada, Assinador fechado, não autorizado ou outro. */
+  function avisoErro(e) {
+    const h = RG.h;
+    const link = (url, texto) => h('a', { href: url, target: '_blank', rel: 'noopener' }, texto);
+    const baixar = (RG.icp && RG.icp.DOWNLOAD) || 'https://artefatos-assinador.serpro.gov.br/';
+    if (e && e.cancelado) return h('div', { class: 'notice warn' }, 'Você cancelou na janela do Assinador. Clique em “Assinar com certificado digital” para tentar de novo.');
+    if (e && e.tipo === 'fechado') {
+      return h('div', { class: 'notice warn' }, h('strong', {}, 'O Assinador SERPRO não respondeu neste computador. '),
+        'Abra o Assinador (o ícone fica perto do relógio do Windows) e tente de novo. Se ainda não o tem, baixe-o em ', link(baixar, 'artefatos-assinador.serpro.gov.br'),
+        ' (gratuito; a instalação pede permissão de administrador). Se o navegador perguntar sobre o acesso à rede local, clique em Permitir. ', link('#/certificado', 'Testar meu certificado'));
+    }
+    if (e && e.tipo === 'autorizar') {
+      return h('div', { class: 'notice warn' }, h('strong', {}, 'O Assinador está aberto, mas o navegador ainda não autorizou a conexão segura com ele. '),
+        'Abra ', link(RG.icp.URL_VERIFICA, 'Autorizar o Assinador'), ' (nova aba); se não resolver, abra ', link(RG.icp.URL_AUTORIZA, RG.icp.URL_AUTORIZA),
+        ' e, no aviso de conexão não particular, clique em “Avançado” e “Continuar para 127.0.0.1”. Depois tente de novo.');
+    }
+    return h('div', { class: 'notice warn' }, h('strong', {}, 'Não foi possível assinar com o certificado. '),
+      e && e.resposta ? `O Assinador SERPRO informou: ${e.message}` : (e && e.message) || String(e),
+      e && e.resposta ? h('div', { class: 'help' }, 'Confira se o token ou o cartão está conectado e se o PIN está correto.') : null);
+  }
+
+  RG.fluxosIcp = { disponivel, assinar, versaoAtual, conectarAssinador, ErroAssinador, avisoErro };
 })(window.RG = window.RG || {});

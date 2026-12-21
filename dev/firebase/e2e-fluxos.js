@@ -2087,10 +2087,26 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   await esperar(async () => (await vis.locator('.vis-marca.nova.assinatura').count()) === 12);
   afirmar((await vis.locator('.vis-local', { hasText: '12 folhas' }).count()) === 1, 'no visualizador, o carimbo da contadora aparece nos 12 lugares reservados antes de assinar');
   await foto(ana, '42-balancete-reservas');
-  await vis.locator('.vis-painel input[type=password]').fill(ANA.senha);
-  await vis.locator('.vis-painel button', { hasText: 'Assinar com a senha' }).click();
+  await vis.locator('button', { hasText: '✕ Fechar' }).click();
+  // ela assina pela seção "Assinar" da página do processo, com a senha (sem precisar do visualizador)
+  const secM = ana.locator('#secao-assinar .secao-assinar-doc', { hasText: 'balancete-12-2026-fms.pdf' });
+  await secM.locator('.secao-assinar-onde', { hasText: '12 folhas reservadas' }).waitFor();
+  afirmar(await secM.locator('.secao-assinar-quem li', { hasText: 'Elisa Ordenadora' }).filter({ hasText: 'Aguardando' }).count() === 1
+    && await secM.locator('.secao-assinar-quem li', { hasText: 'Ana Contadora' }).filter({ hasText: 'Aguardando' }).count() === 1
+    && (await secM.locator('input[name=papel]').inputValue()) === 'Contador responsável',
+    'a seção Assinar da página lista quem assina o balancete (as duas aguardando) e traz o papel da contadora');
+  await secM.locator('input[name=senha]').fill('senha-errada-123');
+  await secM.locator('.sa-btn-senha').click();
+  await secM.locator('.n-erro', { hasText: /senha/i }).waitFor();
+  afirmar((await tramitesDe(IDM)).every((t) => t.tipo !== 'assinatura'), 'com a senha errada, a seção mostra o erro e nada é assinado');
+  await secM.locator('input[name=senha]').fill(ANA.senha);
+  await secM.locator('.sa-btn-senha').click();
   await toast(ana, 'Documento assinado');
   await aguardarSeq(IDM, 1);
+  await secM.locator('.secao-assinar-quem li', { hasText: 'Ana Contadora' }).filter({ hasText: 'com a senha do sistema' }).filter({ hasText: 'em 12 folhas' }).waitFor();
+  ok('depois de assinar, a seção mostra a contadora como assinada com a senha, em 12 folhas');
+  await liM(ana).locator('button', { hasText: 'Visualizar' }).click();
+  await vis.locator('.vis-folha').nth(24).waitFor();
   const exM = JSON.parse((await tramitesDe(IDM)).find((t) => t.seq === 1).extraJSON).assina;
   const lugaresAna = [exM.pos].concat(exM.mais.map(([p, x, y, w, h]) => ({ p, x, y, w, h })));
   // o lugar reservado cabe também o carimbo da assinatura com certificado (um pouco mais largo): o carimbo vai centrado nele
@@ -2232,15 +2248,32 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
     await aguardarSeq(IDI, 2);
     await elisa.goto(BASE + '#/fluxos/' + IDI);
     await aguardarSeq(IDI, 3);
+    // a seção "Assinar" da página do processo: situação de cada um e, para a ordenadora, os botões à vista (sem o visualizador)
+    const sec = elisa.locator('#secao-assinar');
+    const quem = (nome) => sec.locator('.secao-assinar-quem li', { hasText: nome });
+    await quem('Ana Contadora').filter({ hasText: 'com certificado digital' }).waitFor();
+    await sec.locator('.sa-btn-icp').waitFor();
+    afirmar(await quem('Elisa Ordenadora').filter({ hasText: 'Aguardando' }).count() === 1 && await sec.locator('.sa-btn-icp').isVisible() && await sec.locator('.sa-btn-senha').isVisible()
+      && (await sec.locator('input[name=papel]').inputValue()) === 'Ordenador de despesa' && await sec.evaluate((e) => e.classList.contains('pendente'))
+      && (await sec.locator('.secao-assinar-onde').innerText()).includes(`${rI.find((r) => r.uid === ELISA.uid).pos.length} folhas reservadas`),
+      'a seção Assinar da página mostra a contadora como já assinada com certificado e, para a ordenadora, o carimbo, o papel, a senha e os dois botões à vista');
+    // o aviso "Assinatura pendente" leva à seção (com o cursor na senha), sem abrir o visualizador
+    await elisa.locator('.aviso-assinar button', { hasText: 'Assinar agora' }).click();
+    await esperar(async () => sec.locator('input[name=senha]').evaluate((e) => document.activeElement === e));
+    afirmar(await elisa.locator('div.vis[role=dialog]').count() === 0, 'o botão "Assinar agora" do aviso leva à seção Assinar e põe o cursor na senha');
+    await foto(elisa, '44a-secao-assinar');
+    await sec.locator('input[name=senha]').fill(ELISA.senha);
+    SIM.titular = 2;
+    await sec.locator('.sa-btn-icp').click();
+    await toast(elisa, 'Assinado com certificado digital');
+    const t2 = await esperar(async () => (await tramitesDe(IDI)).find((t) => t.tipo === 'assinatura' && t.uid === ELISA.uid));
+    await quem('Elisa Ordenadora').filter({ hasText: 'com certificado digital' }).waitFor();
+    await esperar(async () => (await sec.locator('.secao-assinar-form').count()) === 0);
+    afirmar(await sec.locator('button', { hasText: 'Baixar a versão assinada (ICP-Brasil)' }).count() === 1 && !(await sec.evaluate((e) => e.classList.contains('pendente'))),
+      'depois de assinar pela seção, ela mostra as duas assinaturas com certificado, sem formulário, e oferece a versão assinada');
     const visE = elisa.locator('.vis');
     await liI(elisa).locator('button', { hasText: 'Visualizar' }).click();
     await visE.locator('.vis-folha').nth(aI.montagem.folhas - 1).waitFor();
-    await visE.locator('.vis-aba', { hasText: /^Assinar$/ }).click();
-    await visE.locator('.vis-painel input[type=password]').fill(ELISA.senha);
-    SIM.titular = 2;
-    await visE.locator('.vis-painel button', { hasText: 'Assinar com certificado digital (ICP-Brasil)' }).click();
-    await toast(elisa, 'Balancete assinado com certificado digital');
-    const t2 = await esperar(async () => (await tramitesDe(IDI)).find((t) => t.tipo === 'assinatura' && t.uid === ELISA.uid));
     const ex2 = JSON.parse(t2.extraJSON).assina;
     const arqsI = await arquivosDe(IDI);
     const v2 = arqsI.find((x) => x.delta && x.base === v1.id);

@@ -34,8 +34,14 @@
     const $anexos = h('section', { class: 'card' }), $linha = h('section', { class: 'card' });
     const $estado = h('span', { class: 'help', role: 'status' });
     $app.innerHTML = '';
+    // seção "Assinar": os documentos que pedem assinatura, com os botões à vista (js/fluxos-assinar.js)
+    const secaoAss = RG.fluxosAssinar.criar({
+      est: () => est,
+      motivo: (k) => (est.f ? av()[k] : 'O processo não está disponível.'),
+      abrirVisualizador: (aid, aba) => abrirVisualizador(aid, aba),
+    });
     por($app, RG.acesso.topo('fluxos'), h('main', { class: 'pagina larga' },
-      h('p', {}, h('a', { href: '#/fluxos' }, '← Caixas de entrada')), $cab, $aviso, $barra,
+      h('p', {}, h('a', { href: '#/fluxos' }, '← Caixas de entrada')), $cab, $aviso, $barra, secaoAss.el,
       h('div', { class: 'proc-grid' }, h('div', {}, $conteudo, $roteiro), h('div', {}, $partic, $anexos, $linha))));
     por($conteudo, UI.carregando('Abrindo o processo…'));
 
@@ -102,6 +108,7 @@
       if (!est.f) { X.erroPagina($app, 'Processo não encontrado ou sem permissão de acesso.'); return; }
       if (!marcado) { marcado = true; F.marcarVisto(est.f); }
       desenharCab(); desenharAvisos(); desenharBarra(); desenharRoteiro(); desenharPartic(); desenharAnexos(); desenharLinha();
+      secaoAss.atualizar();
       if (vis && vis.aberto) vis.atualizar();
       registrarRecebimentos();
       const ed = av().editar === null;
@@ -126,6 +133,20 @@
               `${F.avulsa(f) ? 'Criada' : 'Aberto'} por ${f.criadoPorNome}`, f.status === 'tramitando' ? `Com: ${com.join(', ') || '—'}` : ''))),
           h('div', { class: 'cab-selos' }, X.seloSituacao(f), h('div', {}, X.textoPrazo(f)),
             est.tramites.length ? h('div', { class: 'help' }, 'Selo atual: ', mono(est.tramites[est.tramites.length - 1].hash)) : null)));
+    }
+
+    // O documento com lugares reservados (balancete montado) é assinado na seção Assinar, logo abaixo:
+    // o botão do aviso leva até ela e põe o cursor na senha.
+    function irParaSecao(aid, ir) {
+      const arq = est.arquivos.find((x) => x.id === aid);
+      if (!arq || !(arq.reservas || []).some((r) => r.uid === N.usuario().uid)) return false;
+      if (!ir) return true;
+      const doc = [...secaoAss.el.querySelectorAll('.secao-assinar-doc')].find((d) => d.dataset.arquivo === aid);
+      const alvo = doc || secaoAss.el;
+      alvo.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      const senha = alvo.querySelector('input[name=senha]');
+      if (senha) setTimeout(() => senha.focus({ preventScroll: true }), 350);
+      return true;
     }
 
     function desenharAvisos() {
@@ -158,7 +179,9 @@
           `${pend[0].pedido.porNome} pediu a sua assinatura em: `,
           pend.map((p, i) => [i ? '; ' : '', h('strong', {}, nomeArq(p.arquivo)), p.papel ? ` (como ${p.papel})` : '']), '. ',
           motivo ? h('span', { class: 'help' }, motivo)
-            : h('button', { type: 'button', class: 'btn small primary', onclick: () => abrirVisualizador(pend[0].arquivo, 'assinar') }, pend.length > 1 ? 'Abrir e assinar o primeiro' : 'Abrir e assinar')));
+            : irParaSecao(pend[0].arquivo)
+              ? h('button', { type: 'button', class: 'btn small primary', onclick: () => irParaSecao(pend[0].arquivo, true) }, 'Assinar agora')
+              : h('button', { type: 'button', class: 'btn small primary', onclick: () => abrirVisualizador(pend[0].arquivo, 'assinar') }, pend.length > 1 ? 'Abrir e assinar o primeiro' : 'Abrir e assinar')));
       }
       const selado = ultimoSelado();
       if (f.status !== 'rascunho' && selado != null && selado !== f.dadosJSON) {
@@ -1230,7 +1253,7 @@
       RG.timbrado.assinar((l) => { est.timbrados = l; carregou.tb = true; atualizar(); if ($previa) atualizarPrevia(); }, () => { est.timbrados = []; est.tbErro = true; carregou.tb = true; atualizar(); }),
       F.assinarModelosCarimbo((l) => { est.modelos = l; if (vis && vis.aberto) vis.atualizar(); }, () => { est.modelos = []; }),
       // o carimbo de assinatura da pessoa (se a leitura falhar, as assinaturas usam o nome e o cargo)
-      F.assinarCarimboPessoal(N.usuario().uid, (c) => { est.meuCarimbo = c; if (vis && vis.aberto) vis.atualizar(); }, () => { est.meuCarimbo = null; }),
+      F.assinarCarimboPessoal(N.usuario().uid, (c) => { est.meuCarimbo = c; if (vis && vis.aberto) vis.atualizar(); if (est.f && !fechada && Object.values(carregou).every(Boolean)) secaoAss.atualizar(); }, () => { est.meuCarimbo = null; }),
       N.ehMaster() ? F.assinarHomologacao((v) => { homolog = v; if (!fechada && est.f && Object.values(carregou).every(Boolean)) { desenharAvisos(); desenharBarra(); } }) : () => {},
     ];
     const aoOcultar = () => { if (document.hidden) salvarAgora(); };
