@@ -1983,10 +1983,10 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   await esperar(async () => !(await existe('/fluxos/' + IDB2)) && !(await existe('/conferencias/' + cod2)));
   afirmar(await existe('/conferencias/' + exE.codigo), 'o rascunho assinado e nunca enviado é excluído fora da homologação, com a conferência dele; as dos outros processos continuam');
 
-  // ===== 14. Montagem do balancete: PDFs reconhecidos pelo conteúdo, capa, ordem por tipo e carimbos reservados =====
+  // ===== 14. Montagem do balancete: PDFs reconhecidos pelo conteúdo, capa, ordem conta a conta e carimbos reservados =====
   console.log('Montagem do balancete: leitura dos PDFs, capa, ordem, lugares dos carimbos e assinatura em todas as folhas');
   const asM = await ler('/assuntos/balancete-mensal');
-  afirmar(asM.montagem && asM.montagem.documentos.length === 12 && asM.montagem.documentos[1].id === 'conciliacao' && asM.montagem.documentos[1].porConta === true
+  afirmar(asM.montagem && asM.montagem.contas === 'conta' && asM.montagem.documentos.length === 12 && asM.montagem.documentos[1].id === 'conciliacao' && asM.montagem.documentos[1].porConta === true
     && asM.montagem.documentos[4].junto === true && asM.montagem.documentos[3].carimbo === 'nenhum', 'o assunto do balancete é instalado com o modelo da montagem (12 documentos; conciliação por conta; extratos do banco sem carimbo e juntos, conta a conta)');
   // o editor do assunto mostra o modelo e o preserva ao salvar
   await ana.goto(BASE + '#/assuntos');
@@ -1994,11 +1994,22 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   d = dialogo(ana);
   await d.locator('.bal-modelo-ed:not([hidden])').waitFor();
   afirmar((await d.locator('.bal-modelo .bal-doc-ed').count()) === 12 && (await d.locator('.bal-modelo textarea').nth(6).inputValue()) === 'BALANCETE FINANCEIRO + DESPESA PAGA', 'o editor do assunto mostra os documentos da montagem e os textos que os reconhecem');
+  afirmar((await d.locator('select[name=ordemContas]').inputValue()) === 'conta', 'com várias contas bancárias, o modelo começa em "conta a conta"');
   await d.locator('.bal-modelo input[aria-label="Nome do documento 12"]').fill('Balancete isolado (contas contábeis) – UG');
+  // a ordem "agrupado por tipo" é gravada, e o assunto volta a "conta a conta" antes da montagem
+  await d.locator('select[name=ordemContas]').selectOption('tipo');
   await d.locator('button[type=submit]', { hasText: 'Salvar alterações' }).click();
   await toast(ana, 'Assunto atualizado');
-  await esperar(async () => { const a = await ler('/assuntos/balancete-mensal'); return a.montagem && a.montagem.documentos.length === 12 && a.montagem.documentos[11].nome === 'Balancete isolado (contas contábeis) – UG'; });
-  ok('o modelo da montagem é gravado com o assunto');
+  await esperar(async () => { const a = await ler('/assuntos/balancete-mensal'); return a.montagem && a.montagem.contas === 'tipo' && a.montagem.documentos.length === 12 && a.montagem.documentos[11].nome === 'Balancete isolado (contas contábeis) – UG'; });
+  await ana.locator('tr', { hasText: 'Balancete mensal – assinatura do ordenador' }).locator('button', { hasText: 'Editar' }).click();
+  d = dialogo(ana);
+  await d.locator('.bal-modelo-ed:not([hidden])').waitFor();
+  afirmar((await d.locator('select[name=ordemContas]').inputValue()) === 'tipo', 'o editor reabre com a ordem gravada');
+  await d.locator('select[name=ordemContas]').selectOption('conta');
+  await d.locator('button[type=submit]', { hasText: 'Salvar alterações' }).click();
+  await toast(ana, 'Assunto atualizado');
+  await esperar(async () => { const a = await ler('/assuntos/balancete-mensal'); return a.montagem && a.montagem.contas === 'conta'; });
+  ok('o modelo da montagem (documentos e a ordem com várias contas) é gravado com o assunto');
 
   // PDFs fictícios de dezembro, com nomes que não dizem o que são: duas contas, um repetido, um idêntico e um desconhecido
   // (este com nome longo e sem espaço, que antes alargava a coluna Documento da capa e empurrava a tabela para fora da folha)
@@ -2059,10 +2070,18 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   const tiposNaTela = await d.locator('table.bal tbody tr:not(.bal-fora) select').evaluateAll((l) => l.map((s) => s.value));
   const contasNaTela = await d.locator('table.bal tbody tr:not(.bal-fora)').evaluateAll((l) => l.map((tr) => { const i = tr.querySelector('input.bal-conta'); return i ? i.value : ''; }));
   const arqsNaTela = await d.locator('table.bal tbody tr:not(.bal-fora) .bal-arq').allTextContents();
-  afirmar(tiposNaTela.join() === 'disponibilidade,conciliacao,conciliacao,extrato_scpi,extrato_scpi,extrato_cc,extrato_investimentos,extrato_cc,receita,fin_paga,fin_empenhada,sintetico_despesa,despesa_autorizada,ordens_pagamento,balancete_isolado,outros',
-    'cada PDF é reconhecido pelo conteúdo (qualquer nome) e posto na ordem do modelo, agrupado por tipo; o desconhecido vai ao fim: ' + tiposNaTela.join());
-  afirmar(contasNaTela.slice(1, 8).join() === [C2, C1, C2, C1, C2, C1, C1].join() && arqsNaTela.slice(1, 3).join() === 'scan-0002.pdf,scan-0011.pdf',
-    'a conta é lida de cada documento (a folha de conciliação da 7890-1, que não traz "C/C", pelo código da conta no extrato do SCPI) e as contas seguem a ordem numérica em cada tipo (conciliações, extratos do SCPI); os extratos do banco de cada conta ficam juntos (a 7890-1 só tem conta corrente; a 12345-6, investimentos e conta corrente): ' + contasNaTela.join());
+  afirmar(tiposNaTela.join() === 'disponibilidade,conciliacao,extrato_scpi,extrato_cc,conciliacao,extrato_scpi,extrato_investimentos,extrato_cc,receita,fin_paga,fin_empenhada,sintetico_despesa,despesa_autorizada,ordens_pagamento,balancete_isolado,outros',
+    'cada PDF é reconhecido pelo conteúdo (qualquer nome) e posto na ordem do modelo, conta a conta; o desconhecido vai ao fim: ' + tiposNaTela.join());
+  afirmar(contasNaTela.slice(1, 8).join() === [C2, C2, C2, C1, C1, C1, C1].join() && arqsNaTela.slice(1, 8).join() === 'scan-0002.pdf,scan-0009.pdf,scan-0013.pdf,scan-0011.pdf,scan-0004.pdf,scan-0001.pdf,scan-0005.pdf',
+    'a conta é lida de cada documento (a folha de conciliação da 7890-1, que não traz "C/C", pelo código da conta no extrato do SCPI) e, conta a conta (na ordem numérica), vêm a folha de conciliação, o extrato contábil (SCPI) e o extrato do banco completo (a 7890-1 só tem conta corrente; a 12345-6, investimentos e conta corrente): ' + contasNaTela.join() + ' / ' + arqsNaTela.join());
+  // com a ordem "agrupado por tipo" no modelo, os mesmos documentos ficam agrupados por tipo (conferido no motor da página)
+  const porTipo = await ana.evaluate(() => {
+    const B = RG.balancete;
+    const it = (tipo, conta, nome) => ({ tipo, conta, nome, incluir: true });
+    const l = [it('extrato_cc', '1-1', 'a'), it('conciliacao', '2-2', 'b'), it('extrato_scpi', '1-1', 'c'), it('conciliacao', '1-1', 'd'), it('extrato_scpi', '2-2', 'e'), it('extrato_investimentos', '1-1', 'f')];
+    return [B.organizar(l, B.normalizarModelo({ contas: 'tipo' })), B.organizar(l, B.normalizarModelo(null))].map((o) => o.map((x) => x.nome).join(''));
+  });
+  afirmar(porTipo[0] === 'dbcefa' && porTipo[1] === 'dcfabe', 'na ordem "agrupado por tipo" vêm todas as conciliações, depois os extratos do SCPI e depois os do banco; na ordem "conta a conta", os de cada conta juntos: ' + porTipo.join(' / '));
   // correspondência das contas: os documentos de cada conta e os saldos lidos neles, conferidos entre si
   const quadroContas = await d.locator('table.bal-contas tbody tr[data-conta]').evaluateAll((l) => l.map((tr) => ({ conta: tr.dataset.conta, txt: tr.textContent.replace(/\s+/g, ' '), sit: tr.querySelector('.bal-sit').className + ' ' + tr.querySelector('.bal-sit').textContent })));
   const [q2, q1] = quadroContas;
@@ -2105,8 +2124,8 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   afirmar(aM.arquivo === 'balancete-12-2026-fms.pdf' && aM.tramite === null && mm.capa === 2 && mm.folhas === 26 && mm.docs.length === 16 && mm.docs[0].ini === 3 && mm.docs[15].tipo === 'outros' && mm.docs[15].carimbo === false,
     'o balancete montado é anexado (capa de 2 folhas, com o índice e o quadro das contas, + 24 folhas), com o índice dos documentos gravado no anexo');
   const mc = mm.contas || [];
-  afirmar(mc.length === 2 && mc[0].conta === C2 && mc[0].confere === false && mc[0].conciliacao === '4' && mc[0].extratoContabil === '6 e 7' && mc[0].extratosBanco === '10'
-    && mc[1].conta === C1 && mc[1].confere === true && mc[1].saldoContabil === 10150.75 && mc[1].saldoBanco === 10250.75 && mc[1].extratosBanco === '11 a 13' && /pendência/.test(mc[1].situacao),
+  afirmar(mc.length === 2 && mc[0].conta === C2 && mc[0].confere === false && mc[0].conciliacao === '4' && mc[0].extratoContabil === '5 e 6' && mc[0].extratosBanco === '7'
+    && mc[1].conta === C1 && mc[1].confere === true && mc[1].saldoContabil === 10150.75 && mc[1].saldoBanco === 10250.75 && mc[1].conciliacao === '8' && mc[1].extratoContabil === '9 e 10' && mc[1].extratosBanco === '11 a 13' && /pendência/.test(mc[1].situacao),
     'a correspondência das contas (folhas, saldos e situação) fica gravada com a montagem: ' + JSON.stringify(mc));
   const carimbados = mm.docs.filter((x) => x.carimbo);
   afirmar(carimbados.length === 12 && !carimbados.some((x) => /^extrato_(investimentos|cc)$/.test(x.tipo)), 'levam carimbo os 12 relatórios contábeis; os extratos do banco, a capa e os outros documentos não');
@@ -2126,7 +2145,7 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   afirmar(sha(bytesM) === aM.sha256 && (await PDFLIB.PDFDocument.load(bytesM)).getPageCount() === 26, 'o PDF montado guardado no servidor confere com o hash e tem 26 folhas');
   const txtMont = await pdfTexto(bytesM, 'fluxos-balancete-montado.pdf');
   if (txtMont) afirmar(/BALANCETE MENSAL/.test(txtMont) && /dezembro de 2026/.test(txtMont) && /Folha de conciliação bancária/.test(txtMont) && /7890-1/.test(txtMont) && /Outros documentos: OFICIO_SETOR_FICTICIO_/.test(txtMont) && /NOTA DE ESCLARECIMENTO FICTICIA/.test(txtMont)
-    && /Correspondência das contas bancárias/.test(txtMont) && /7890-1\s+4\s+6\s*e\s*7\s+10\s+4\.800,00\s+5\.000,00\s+Não confere \(contábil\)/.test(txtMont) && /12345-6\s+5\s+8\s*e\s*9\s+11 a 13\s+10\.150,75\s+10\.250,75\s+Confere, com/.test(txtMont),
+    && /Correspondência das contas bancárias/.test(txtMont) && /7890-1\s+4\s+5\s*e\s*6\s+7\s+4\.800,00\s+5\.000,00\s+Não confere \(contábil\)/.test(txtMont) && /12345-6\s+8\s+9\s*e\s*10\s+11 a 13\s+10\.150,75\s+10\.250,75\s+Confere, com/.test(txtMont),
     'a capa traz a competência, o índice (documentos, contas e folhas) e o quadro da correspondência das contas (folhas de cada conta, saldos e situação), e os documentos seguem depois dela');
   else ok('(pdftotext indisponível: conferência do texto do balancete montado dispensada)');
   const capaFora = pdfForaDaMargem(path.join(SAIDA, 'fluxos-balancete-montado.pdf'), 1);

@@ -4,8 +4,8 @@
  *   1. lê o texto de cada PDF (pdf.js) e reconhece o documento pelo conteúdo, conforme o modelo do assunto
  *      (assunto.montagem; sem modelo, MODELO_PADRAO), e o número da conta bancária nos documentos "por conta";
  *   2. separa os arquivos idênticos (mesmo SHA-256) e os repetidos (mesmo texto em todas as folhas), que ficam de fora;
- *   3. ordena pelo modelo, agrupado por tipo: as conciliações de todas as contas, depois os extratos do SCPI, depois
- *      os extratos do banco (conta a conta); os documentos não reconhecidos vão ao fim, sem carimbo;
+ *   3. ordena pelo modelo, conta a conta: a folha de conciliação, o extrato do SCPI e os extratos do banco de cada conta,
+ *      depois os da conta seguinte (ou, se o modelo pedir, agrupado por tipo); os não reconhecidos vão ao fim, sem carimbo;
  *   4. faz a capa em papel timbrado da UG (pdfmake), com o índice das folhas, e junta tudo num PDF (pdf-lib);
  *   5. acha, na última folha de cada relatório que leva carimbo, um espaço livre para os carimbos do ordenador de
  *      despesa e do contador (desenha a folha num canvas e procura uma área sem tinta) e grava essas posições no anexo
@@ -18,6 +18,15 @@
   'use strict';
 
   const CARIMBOS = { ultima: 'Última folha', todas: 'Todas as folhas', nenhum: 'Sem carimbo' };
+  /**
+   * Ordem dos documentos por conta quando a UG tem várias contas bancárias. "conta" (padrão desde 2026-12-21, a pedido
+   * do usuário): a folha de conciliação, o extrato contábil (SCPI) e os extratos do banco de uma conta, depois os da
+   * conta seguinte. "tipo": todas as conciliações, depois todos os extratos do SCPI, e assim por diante.
+   */
+  const ORDENS_CONTAS = {
+    conta: 'Conta a conta: a folha de conciliação, o extrato contábil (SCPI) e o extrato do banco de cada conta, depois os da conta seguinte',
+    tipo: 'Agrupado por tipo: todas as folhas de conciliação, depois todos os extratos contábeis (SCPI), depois os extratos do banco',
+  };
   const MAX_DOCS_MODELO = 40;
   const MAX_ARQUIVOS = 80;
   const MAX_BYTES_MONTADO = 10500000; // limite do anexo do balancete (regras do Firestore)
@@ -27,9 +36,12 @@
    * Modelo do balancete de Corumbá (UG com uma conta; com várias contas, os documentos "por conta" se repetem).
    * reconhecer: alternativas; numa alternativa, os termos separados por "+" precisam aparecer todos na 1ª folha.
    * junto: fica junto do documento anterior, conta a conta (extrato de investimentos e de conta corrente do banco).
+   * contas: ordem dos documentos por conta (ORDENS_CONTAS); na ordem "conta", os documentos por conta seguidos no modelo
+   * formam um bloco, repetido conta a conta.
    */
   const MODELO_PADRAO = {
     versao: 1,
+    contas: 'conta',
     documentos: [
       { id: 'disponibilidade', nome: 'Disponibilidade financeira', reconhecer: ['DISPONIBILIDADE FINANCEIRA'], porConta: false, junto: false, carimbo: 'ultima', obrigatorio: true },
       { id: 'conciliacao', nome: 'Folha de conciliação bancária', reconhecer: ['FOLHA DE CONCILIAÇÃO BANCÁRIA', 'CONCILIAÇÃO BANCÁRIA'], porConta: true, junto: false, carimbo: 'ultima', obrigatorio: true },
@@ -73,7 +85,7 @@
         obrigatorio: !!d.obrigatorio,
       });
     });
-    return { versao: 1, documentos };
+    return { versao: 1, contas: m && m.contas === 'tipo' ? 'tipo' : 'conta', documentos };
   }
 
   // ---------- Texto ----------
@@ -286,12 +298,19 @@
   const docDoModelo = (modelo, id) => modelo.documentos.find((d) => d.id === id) || OUTROS;
 
   /**
-   * Itens incluídos na ordem do balancete: pelo modelo, agrupado por tipo; os documentos "junto" ficam com o anterior,
-   * conta a conta; os não reconhecidos vão ao fim, na ordem em que foram escolhidos.
+   * Itens incluídos na ordem do balancete: pelo modelo; os documentos por conta, conta a conta (modelo.contas 'conta') ou
+   * agrupados por tipo ('tipo', com os "junto" ao lado do anterior, conta a conta); os não reconhecidos vão ao fim, na
+   * ordem em que foram escolhidos.
    */
   function organizar(itens, modelo) {
+    // grupo de cada tipo do modelo: o "junto" fica no grupo do anterior; na ordem conta a conta, os documentos por conta
+    // seguidos no modelo (conciliação, extrato do SCPI, extratos do banco) formam um grupo só, ordenado pela conta
+    const contaAConta = modelo.contas !== 'tipo';
     const grupoDe = [];
-    modelo.documentos.forEach((d, i) => { grupoDe[i] = d.junto && i > 0 ? grupoDe[i - 1] : i; });
+    modelo.documentos.forEach((d, i) => {
+      const ant = i > 0 ? modelo.documentos[i - 1] : null;
+      grupoDe[i] = ant && (d.junto || (contaAConta && d.porConta && ant.porConta)) ? grupoDe[i - 1] : i;
+    });
     const idx = (id) => { const i = modelo.documentos.findIndex((d) => d.id === id); return i < 0 ? Infinity : i; };
     const natural = (a, b) => a.nome.localeCompare(b.nome, 'pt-BR', { numeric: true, sensitivity: 'base' });
     const ordem = itens.map((it, k) => ({ it, k })).filter((x) => x.it.incluir && !x.it.erro);
@@ -871,7 +890,7 @@
   }
 
   RG.balancete = {
-    MODELO_PADRAO, OUTROS, CARIMBOS, MAX_ARQUIVOS, MAX_BYTES_MONTADO, MAX_POSICOES,
+    MODELO_PADRAO, OUTROS, CARIMBOS, ORDENS_CONTAS, MAX_ARQUIVOS, MAX_BYTES_MONTADO, MAX_POSICOES,
     normalizarModelo, chave, plano, termos, reconhecer, contaDoTexto, normalizarConta, contasPorReferencia, linhasDaFolha,
     lerArquivo, reconhecerTodos, marcarRepetidos, organizar, conferir, docDoModelo, mesesCitados, deOutroMes,
     PAPEIS, saldosDo, ultimoValor, correspondencia, situacaoConta, avisosCorrespondencia, folhasDe, moeda, tabelaContas,

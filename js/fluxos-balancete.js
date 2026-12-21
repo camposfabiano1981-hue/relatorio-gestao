@@ -197,7 +197,7 @@
     const r = await UI.dialogo({
       titulo: 'Montar o balancete', largo: true, classe: 'dlg-balancete',
       corpo: [
-        h('p', { class: 'help' }, 'Escolha todos os PDFs do mês, com qualquer nome. A plataforma reconhece cada documento pelo conteúdo, põe na ordem do modelo (as conciliações, os extratos do SCPI e os do banco agrupados, conta a conta), faz a capa com o índice das folhas e reserva o lugar dos carimbos do ordenador de despesa e do contador na última folha de cada relatório. A capa, os extratos bancários e os outros documentos não recebem carimbo. Nada é enviado enquanto você monta.'),
+        h('p', { class: 'help' }, `Escolha todos os PDFs do mês, com qualquer nome. A plataforma reconhece cada documento pelo conteúdo, põe na ordem do modelo (${modelo.contas === 'tipo' ? 'com várias contas bancárias, agrupado por tipo: as folhas de conciliação, depois os extratos do SCPI e os do banco' : 'com várias contas bancárias, conta a conta: a folha de conciliação, o extrato contábil (SCPI) e o extrato do banco de cada conta'}), faz a capa com o índice das folhas e reserva o lugar dos carimbos do ordenador de despesa e do contador na última folha de cada relatório. A capa, os extratos bancários e os outros documentos não recebem carimbo. Nada é enviado enquanto você monta.`),
         $zona, $prog, $tabela, $contas, $avisos,
         h('div', { class: 'grid' }, h('label', { class: 'field wide' }, h('span', { class: 'lbl' }, 'Papel timbrado da capa'), selTimb)),
         $assin,
@@ -258,6 +258,9 @@
     a.montagem = B.normalizarModelo(a.montagem);
     const docs = a.montagem.documentos;
     const $lista = h('div', { class: 'bal-modelo' });
+    // com várias contas bancárias: conta a conta (padrão) ou agrupado por tipo
+    const selContas = h('select', { name: 'ordemContas', 'aria-label': 'Ordem dos documentos com várias contas bancárias', onchange: (e) => { a.montagem.contas = e.target.value; } },
+      Object.entries(B.ORDENS_CONTAS).map(([k, v]) => h('option', { value: k, selected: k === a.montagem.contas || null }, v)));
     function desenhar() {
       $lista.innerHTML = '';
       docs.forEach((d, i) => {
@@ -285,12 +288,15 @@
     return h('div', { class: 'field full bal-modelo-ed' },
       h('span', { class: 'lbl' }, 'Montagem do balancete (documentos, na ordem)'),
       h('p', { class: 'help' }, 'Na página do processo, “Montar o balancete” lê os PDFs escolhidos e reconhece cada um pelo texto da primeira folha, conforme esta lista. Os que não combinam com nenhum vão ao fim, como “Outros documentos”, sem carimbo. A capa vem sempre primeiro e não recebe carimbo.'),
+      h('label', { class: 'field full' }, h('span', { class: 'lbl' }, 'Com várias contas bancárias, os documentos “um por conta bancária” seguidos na lista vão'), selContas),
       $lista,
       h('div', { class: 'pag-acoes' },
         h('button', { type: 'button', class: 'btn', onclick: () => { if (docs.length >= 40) return; docs.push({ id: '', nome: '', reconhecer: [], porConta: false, junto: false, carimbo: 'ultima', obrigatorio: false }); desenhar(); } }, '+ Acrescentar documento'),
         h('button', { type: 'button', class: 'btn', onclick: async () => {
           if (!(await UI.confirmar('Voltar ao modelo padrão (o balancete de Corumbá, com os 12 documentos)? As alterações desta lista serão perdidas.', { ok: 'Voltar ao padrão' }))) return;
-          docs.splice(0, docs.length, ...B.normalizarModelo(null).documentos); desenhar();
+          docs.splice(0, docs.length, ...B.normalizarModelo(null).documentos);
+          a.montagem.contas = 'conta'; selContas.value = 'conta';
+          desenhar();
         } }, 'Voltar ao modelo padrão')));
   }
 
