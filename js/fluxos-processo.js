@@ -947,7 +947,7 @@
 
     function formBalancete(d) {
       por($conteudo, cabBalancete(),
-        h('p', { class: 'help' }, 'Anexe o balancete extraído do SCPI em PDF (e os demais demonstrativos, se quiser). Abra o PDF em “Visualizar” para assiná-lo; ao enviar, o pedido de assinatura ao ordenador já vem marcado.'),
+        h('p', { class: 'help' }, 'Use “Montar o balancete…” (em Anexos) para juntar os PDFs do mês num só: a plataforma reconhece cada documento pelo conteúdo, ordena, faz a capa e reserva o lugar dos carimbos do ordenador e do contador. Depois abra o balancete em “Visualizar” para assiná-lo; ao enviar, o pedido de assinatura ao ordenador já vem marcado.'),
         campo('Mensagem ao ordenador', liga(h('textarea', { rows: 4, value: d.texto || '', maxlength: 4000 }), d, 'texto')),
         campo('Observações (opcional)', liga(h('textarea', { rows: 3, value: d.obs || '', maxlength: 2000 }), d, 'obs')),
         ($verif = h('div', { class: 'verificacao' })));
@@ -1087,7 +1087,7 @@
         const file = entrada.files[0];
         entrada.value = '';
         if (!file) return;
-        try { RG.toast('Lendo e calculando o hash do arquivo…'); await F.anexar(est.f.id, file); RG.toast('Arquivo anexado. Ele será selado quando você assinar o próximo trâmite.'); } catch (e) { RG.toast(e.message, 'erro'); }
+        try { RG.toast('Lendo e calculando o hash do arquivo…'); await F.anexar(est.f.id, file, { limite: F.limiteAnexo(est.f) }); RG.toast('Arquivo anexado. Ele será selado quando você assinar o próximo trâmite.'); } catch (e) { RG.toast(e.message, 'erro'); }
       });
       conferir.addEventListener('change', async () => {
         const file = conferir.files[0];
@@ -1103,9 +1103,9 @@
       });
       $anexos.innerHTML = '';
       por($anexos, h('h2', { class: 'card-title' }, 'Anexos'),
-        h('p', { class: 'card-desc' }, 'Até 3 MB por arquivo. O SHA-256 de cada arquivo entra no selo do trâmite em que ele é enviado.'),
+        h('p', { class: 'card-desc' }, `Até ${est.f.layout === 'balancete' ? '10' : '3'} MB por arquivo. O SHA-256 de cada arquivo entra no selo do trâmite em que ele é enviado.`),
         est.arquivos.length ? h('ul', { class: 'lista-anexos' }, est.arquivos.map((a) => h('li', {},
-          h('div', { class: 'anexo-nome' }, h('strong', {}, a.arquivo), h('div', { class: 'help' }, cat(kb(a.tamanho), `por ${a.nome}`, UI.relativo(a.em)), ' · SHA-256 ', mono(a.sha256))),
+          h('div', { class: 'anexo-nome' }, h('strong', {}, a.arquivo), h('div', { class: 'help' }, cat(kb(a.tamanho), `por ${a.nome}`, UI.relativo(a.em)), ' · SHA-256 ', mono(a.sha256)), RG.fluxosBalancete.resumoMontagem(a)),
           h('span', { class: 'selo ' + (a.tramite != null ? 'sit-ok' : 'sit-alerta') }, a.tramite != null ? `Selado no trâmite ${a.tramite}${seloDoTramite(a.tramite)}` : 'Aguardando selo'),
           situacaoAssinaturas(a),
           ['pdf', 'png', 'jpg'].includes(tipoArq(a)) ? h('button', { type: 'button', class: 'btn small primary', onclick: () => abrirVisualizador(a.id, 'assinaturas') }, 'Visualizar') : null,
@@ -1126,10 +1126,18 @@
           a.tramite == null && pode && (a.uid === u.uid || N.ehMaster()) ? h('button', { type: 'button', class: 'btn small danger', onclick: async () => { if (await UI.confirmar(`Remover “${a.arquivo}”?`, { ok: 'Remover', perigo: true })) { try { await F.removerAnexo(est.f.id, a); } catch (er) { RG.toast(er.message, 'erro'); } } } }, 'Remover') : null)))
           : h('p', { class: 'help' }, 'Nenhum anexo ainda.'),
         h('div', { class: 'pag-acoes' },
+          pode && est.f.layout === 'balancete' && est.f.status !== 'arquivado' ? h('button', { type: 'button', class: 'btn primary', onclick: montarBalancete }, 'Montar o balancete…') : null,
           pode ? h('button', { type: 'button', class: 'btn', onclick: () => entrada.click() }, 'Adicionar arquivo') : null,
           h('button', { type: 'button', class: 'btn', title: 'Calcula o hash de um arquivo do seu computador e compara com os anexos do processo', onclick: () => conferir.click() }, 'Conferir arquivo do meu computador'),
           entrada, conferir));
       if (modoEd) atualizarVerificacao();
+    }
+
+    /** Montagem do balancete (js/fluxos-balancete.js): lê os PDFs, monta, reserva os carimbos e junta ao processo. */
+    async function montarBalancete() {
+      if (!est.ugs || !est.setores) { RG.toast('Aguarde os dados do processo carregarem.', 'erro'); return; }
+      const a = await RG.fluxosBalancete.montar({ f: est.f, ugs: est.ugs, setores: est.setores, assunto: assunto(), timbrados: est.timbrados || [], arquivos: est.arquivos, usuario: u });
+      if (a) RG.toast('Balancete montado e juntado ao processo. Abra-o em “Visualizar” para conferir e assinar.');
     }
 
     /** Resumo das assinaturas e carimbos do documento (e da versão assinada fora da plataforma). */
@@ -1140,10 +1148,10 @@
         itens.push(h('div', { class: 'help' }, `Versão assinada (gov.br/ICP-Brasil) de “${nomeArq(a.versaoDe)}”`, i.assinantes ? `: ${i.assinantes}` : '', i.integra ? ' · íntegra' : ' · conferir no validar.iti.gov.br'));
       }
       if (!ehPdf(a)) return itens.length ? itens : null;
-      const marcas = A.marcasDoArquivo(est.tramites, a.id);
+      const marcas = A.marcasDoArquivo(est.tramites, a.id).filter((m) => !m.repeticao);
       const ass = marcas.filter((m) => m.tipo === 'assinatura');
       const car = marcas.filter((m) => m.tipo === 'carimbo');
-      if (ass.length) itens.push(h('div', { class: 'help ok-inline' }, '✍ Assinado por ', ass.map((m) => `${m.nome}${m.papel ? ` (${m.papel})` : ''}`).join('; ')));
+      if (ass.length) itens.push(h('div', { class: 'help ok-inline' }, '✍ Assinado por ', ass.map((m) => `${m.nome}${m.papel ? ` (${m.papel})` : ''}${(m.folhas || []).length > 1 ? `, em ${m.folhas.length} folhas` : ''}`).join('; ')));
       if (car.length) itens.push(h('div', { class: 'help' }, `▣ ${car.length} carimbo(s): `, car.map((m) => m.titulo).join(', ')));
       A.pedidos(est.tramites).filter((p) => p.arquivo === a.id && !p.concluido).forEach((p) => {
         const falta = p.itens.filter((x) => !x.feita).map((x) => x.nome);

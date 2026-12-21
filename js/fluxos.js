@@ -547,6 +547,8 @@
       const extra = { assina: { arquivo: a.id, nome: String(a.arquivo || '').slice(0, 120), sha256: a.sha256, papel: String(x.papel || '').trim().slice(0, 60), pos: x.pos, codigo } };
       // o carimbo de assinatura da pessoa (nome, cargo, registro…) vai junto e entra no selo
       if (x.carimbo) extra.assina.carimbo = A.carimboParaGravar(x.carimbo);
+      // as demais folhas em que a mesma assinatura vai (as reservadas na montagem do balancete)
+      if (Array.isArray(x.mais) && x.mais.length) extra.assina.mais = A.compactarMais(x.mais);
       const depois = (c.tramites || []).concat([{ seq: c.f.seq + 1, tipo: 'assinatura', uid: c.u.uid, nome: c.u.nome, extraJSON: JSON.stringify(extra) }]);
       const antes = A.pedidos(c.tramites || []), agora = A.pedidos(depois);
       const avisar = agora.filter((p, i) => p.concluido && antes[i] && !antes[i].concluido).map((p) => p.por);
@@ -789,13 +791,14 @@
 
   /**
    * Assina um documento PDF do processo com a senha. O anexo ainda não selado é selado neste mesmo trâmite.
-   * o = { arquivo (anexo), papel, cargo, carimbo (carimbo de assinatura da pessoa), pos, senha | senhaConfirmada, setores }
+   * o = { arquivo (anexo), papel, cargo, carimbo (carimbo de assinatura da pessoa), pos, mais (as demais folhas: [{ p, x, y,
+   *   w, h }], como as reservadas na montagem do balancete), senha | senhaConfirmada, setores }
    */
   function assinarDocumento(fluxo, o) {
     const a = o.arquivo;
     return tramitar(fluxo, 'assinatura', {
       senha: o.senha, senhaConfirmada: o.senhaConfirmada, setores: o.setores || [], cargo: o.cargo,
-      assina: { arquivo: a, papel: o.papel, pos: o.pos, carimbo: o.carimbo || null }, anexos: a.tramite == null ? [a] : [],
+      assina: { arquivo: a, papel: o.papel, pos: o.pos, mais: o.mais || [], carimbo: o.carimbo || null }, anexos: a.tramite == null ? [a] : [],
       texto: `Assinou o documento “${a.arquivo}”${o.papel ? ` como ${String(o.papel).trim()}` : ''}.`,
     });
   }
@@ -1120,7 +1123,7 @@
       await apagar((await db.collection('conferencias').where('fluxoId', '==', f.id).get({ source: 'server' })).docs.map((d) => d.ref));
       // as partes são conhecidas pelo número gravado no anexo (não é preciso baixar os bytes para apagá-las)
       for (const d of (await ref.collection('arquivos').get({ source: 'server' })).docs) {
-        const n = Math.min(Math.max(parseInt(d.data().partes, 10) || 0, 0), 5);
+        const n = Math.min(Math.max(parseInt(d.data().partes, 10) || 0, 0), 15);
         await apagar(Array.from({ length: n }, (_, i) => d.ref.collection('partes').doc('p' + i)).concat([d.ref]));
       }
       await apagar((await ref.collection('tramites').get({ source: 'server' })).docs.map((d) => d.ref));
@@ -1267,12 +1270,19 @@
 
   // ---------- Anexos (em partes, no próprio Firestore) ----------
 
-  /** Anexa o arquivo. extras = { versaoDe (id do documento de que é a versão assinada fora), icp { assinantes, integra } } */
+  /** Tamanho máximo do anexo no processo: 10,5 MB no balancete mensal (o PDF montado), 3 MB nos demais. */
+  const limiteAnexo = (f) => (f && f.layout === 'balancete' ? Sel.MAX_BYTES_BALANCETE : Sel.MAX_BYTES);
+
+  /**
+   * Anexa o arquivo. extras = { versaoDe (id do documento de que é a versão assinada fora), icp { assinantes, integra },
+   * limite (bytes; padrão 3 MB), reservas e montagem (balancete montado na plataforma) }.
+   * As partes vão em lotes de até 5 (o primeiro lote leva também o registro do anexo); se um lote falhar, o que já foi
+   * gravado é apagado.
+   */
   async function anexar(fluxoId, file, extras) {
     const { db, usuario, ST, erro } = I();
-    const prep = await Sel.prepararArquivo(file);
+    const prep = await Sel.prepararArquivo(file, extras && extras.limite);
     const ref = db.collection(`fluxos/${fluxoId}/arquivos`).doc();
-    const b = db.batch();
     const dados = {
       arquivo: String(file.name).slice(0, 200), tipo: file.type || '', tamanho: file.size,
       partes: prep.partes.length, sha256: prep.sha256, tramite: null,
@@ -1280,9 +1290,29 @@
     };
     if (extras && extras.versaoDe) dados.versaoDe = String(extras.versaoDe).slice(0, 40);
     if (extras && extras.icp) dados.icp = { assinantes: String(extras.icp.assinantes || '').slice(0, 400), integra: !!extras.icp.integra };
-    b.set(ref, dados);
-    prep.partes.forEach((p, i) => b.set(ref.collection('partes').doc('p' + i), { dados: firebase.firestore.Blob.fromUint8Array(p) }));
-    try { await b.commit(); } catch (e) { throw erro(e); }
+    if (extras && Array.isArray(extras.reservas) && extras.reservas.length) dados.reservas = extras.reservas;
+    if (extras && extras.montagem) dados.montagem = extras.montagem;
+    const POR_LOTE = 5;
+    let gravadas = 0;
+    try {
+      for (let ini = 0; ini < prep.partes.length; ini += POR_LOTE) {
+        const b = db.batch();
+        if (!ini) b.set(ref, dados);
+        prep.partes.slice(ini, ini + POR_LOTE).forEach((p, k) => b.set(ref.collection('partes').doc('p' + (ini + k)), { dados: firebase.firestore.Blob.fromUint8Array(p) }));
+        await b.commit();
+        gravadas = Math.min(prep.partes.length, ini + POR_LOTE);
+      }
+    } catch (e) {
+      if (gravadas) {
+        try {
+          const b = db.batch();
+          for (let i = 0; i < gravadas; i++) b.delete(ref.collection('partes').doc('p' + i));
+          b.delete(ref);
+          await b.commit();
+        } catch (e2) { /* fica o anexo incompleto: a tela mostra "Faltam partes" e o autor pode removê-lo */ }
+      }
+      throw erro(e);
+    }
     return Object.assign({ id: ref.id }, dados, { arquivo: file.name, tramite: null });
   }
 
@@ -1399,6 +1429,8 @@
       })),
       atualizadoEm: ST(), atualizadoPor: usuario.uid,
     };
+    // balancete mensal: o modelo da montagem (documentos, textos que os reconhecem e onde vai o carimbo)
+    if (dados.layout === 'balancete' && a.montagem && RG.balancete) dados.montagem = RG.balancete.normalizarModelo(a.montagem);
     const b = db.batch();
     b.set(ref, dados);
     b.set(novoLog(), logDoc('assunto_salvo', `${a.id ? 'Alterou' : 'Cadastrou'} o assunto ${nome}`, { assuntoId: ref.id }));
@@ -1467,7 +1499,7 @@
     assinarModelosCarimbo, salvarModeloCarimbo, instalarModelosCarimbo, lerConferencia,
     assinarCarimboPessoal, lerCarimboPessoal, assinarCarimbosPessoais, salvarCarimboPessoal,
     marcarVisto, marcarLido, marcarLidos, favoritar, arquivarParaMim, arquivarNoSetor,
-    anexar, removerAnexo, lerAnexo, verificarSelos,
+    anexar, limiteAnexo, removerAnexo, lerAnexo, verificarSelos,
     salvarSetor, sincronizarSetor, salvarAssunto, instalarAssuntoReinf, instalarAssuntoGeral, instalarAssuntoComunicacoes, garantirAssuntoGeral,
     instalarAssuntoBalancete, lerFluxo, lerTramites, lerArquivos,
   };

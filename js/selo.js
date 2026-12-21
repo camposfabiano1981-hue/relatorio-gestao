@@ -16,6 +16,7 @@
   const VERSAO = 2;
   const PARTE_BYTES = 700000; // cada parte de um anexo cabe com folga num documento do Firestore (1 MiB)
   const MAX_BYTES = 3000000; // até 5 partes
+  const MAX_BYTES_BALANCETE = 10500000; // o balancete montado (js/balancete-montagem.js): até 15 partes
   const enc = new TextEncoder();
 
   const hex = (buf) => Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, '0')).join('');
@@ -93,9 +94,10 @@
   }
 
   /** Lê um arquivo: devolve { bytes, sha256, partes[] } já fatiado para gravação no Firestore. */
-  async function prepararArquivo(file) {
+  async function prepararArquivo(file, limite) {
+    const max = limite || MAX_BYTES;
     if (file.size === 0) throw new Error('O arquivo está vazio.');
-    if (file.size > MAX_BYTES) throw new Error(`O arquivo tem ${(file.size / 1e6).toFixed(1).replace('.', ',')} MB; o limite é ${MAX_BYTES / 1e6} MB. Reduza ou divida o arquivo.`);
+    if (file.size > max) throw new Error(`O arquivo tem ${(file.size / 1e6).toFixed(1).replace('.', ',')} MB; o limite é ${String(Math.floor(max / 1e5) / 10).replace('.', ',')} MB. Reduza ou divida o arquivo.`);
     const bytes = new Uint8Array(await file.arrayBuffer());
     const partes = [];
     for (let i = 0; i < bytes.length; i += PARTE_BYTES) partes.push(bytes.subarray(i, Math.min(i + PARTE_BYTES, bytes.length)));
@@ -112,5 +114,5 @@
     return { blob: new Blob([bytes], { type: tipo || 'application/octet-stream' }), sha256: calculado, confere: !esperado || calculado === esperado };
   }
 
-  RG.selo = { VERSAO, PARTE_BYTES, MAX_BYTES, disponivel, sha256, selar, codigo, chaveDestino, conteudoDoSelo, instanteISO, verificarCadeia, prepararArquivo, montarArquivo };
+  RG.selo = { VERSAO, PARTE_BYTES, MAX_BYTES, MAX_BYTES_BALANCETE, disponivel, sha256, selar, codigo, chaveDestino, conteudoDoSelo, instanteISO, verificarCadeia, prepararArquivo, montarArquivo };
 })(window.RG = window.RG || {});

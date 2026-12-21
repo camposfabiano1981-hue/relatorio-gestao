@@ -91,7 +91,7 @@
     const u = N.usuario();
     const st = {
       aid: o.arquivoId, aba: o.aba || 'assinaturas', pdf: null, paginas: [], escala: 1, ajustar: true, blob: null, confere: true,
-      fantasma: null, ocupado: false, fechado: false, carregamento: 0, img: null,
+      fantasma: null, extras: [], usarReservas: true, ocupado: false, fechado: false, carregamento: 0, img: null,
       papel: null, cargo: null, carimboVisto: JSON.stringify(o.dados().meuCarimbo || null),
     };
     const D = () => o.dados();
@@ -273,13 +273,18 @@
         p.camada.innerHTML = '';
         ms.filter((m) => m.pos && m.pos.p === p.i).forEach((m) => por(p.camada, elMarca(m, st.escala)));
         if (st.fantasma && st.fantasma.pos.p === p.i) por(p.camada, elFantasma());
+        // as demais folhas em que a mesma assinatura vai (lugares reservados na montagem do balancete)
+        if (st.fantasma && st.fantasma.tipo === 'assinatura') st.extras.filter((e) => e.pos.p === p.i).forEach((e) => por(p.camada, elFantasma(e)));
       });
     }
 
-    /** A marca nova (ainda não gravada): arrasta-se com o mouse ou o dedo; um clique numa folha a leva para lá. */
-    function elFantasma() {
-      const fa = st.fantasma;
-      const el = elMarca(fa, st.escala, true);
+    /**
+     * A marca nova (ainda não gravada): arrasta-se com o mouse ou o dedo; um clique numa folha leva a principal para lá.
+     * extra: uma das demais folhas da mesma assinatura (lugar reservado na montagem do balancete).
+     */
+    function elFantasma(extra) {
+      const fa = extra || st.fantasma;
+      const el = elMarca(extra ? Object.assign({}, st.fantasma, { pos: extra.pos }) : fa, st.escala, true);
       el.setAttribute('tabindex', '0');
       el.setAttribute('aria-label', 'Posição da marca: arraste ou use as setas do teclado');
       el.addEventListener('pointerdown', (e) => {
@@ -315,10 +320,17 @@
       atualizarLocal();
     }
 
+    /** Lugares reservados para o carimbo de quem está assinando (montagem do balancete), dentro das folhas do PDF. */
+    const reservasMinhas = () => (RG.balancete ? RG.balancete.reservasDe(arq(), u.uid).filter((q) => q.p < st.paginas.length) : []);
+    const encaixarNaFolha = (q, tam) => A.limitar(RG.balancete.encaixar(q, tam), st.paginas[q.p]);
+
     function novoFantasma(m, tam) {
       // antes de o PDF abrir não se sabe quantas folhas há: a marca é posta quando as folhas chegarem (desenharPainel)
+      st.extras = [];
       if (!st.paginas.length) { st.fantasma = null; return; }
-      const pos = A.posicaoPadrao(st.paginas.map((p) => ({ w: p.w, h: p.h })), marcas(), tam);
+      const res = m.tipo === 'assinatura' && st.usarReservas ? reservasMinhas() : [];
+      const pos = res.length ? encaixarNaFolha(res[0], tam) : A.posicaoPadrao(st.paginas.map((p) => ({ w: p.w, h: p.h })), marcas(), tam);
+      st.extras = res.slice(1).map((q) => ({ pos: encaixarNaFolha(q, tam) }));
       st.fantasma = Object.assign({ pos }, m);
       desenharCamadas();
       irPara(pos.p, true);
@@ -331,6 +343,14 @@
       if (!fa || fa.tipo !== 'assinatura') return;
       const t = A.tamCarimboPessoal(c);
       fa.carimbo = c; fa.cor = c.cor;
+      const res = st.usarReservas ? reservasMinhas() : [];
+      if (res.length) {
+        // nos lugares reservados, o carimbo é encaixado de novo em cada um
+        fa.pos = encaixarNaFolha(res[0], t);
+        st.extras = res.slice(1).map((q) => ({ pos: encaixarNaFolha(q, t) }));
+        desenharCamadas();
+        return;
+      }
       const pg = st.paginas[fa.pos.p];
       fa.pos = pg ? A.limitar(Object.assign({}, fa.pos, { w: t.w, h: t.h }), pg) : Object.assign({}, fa.pos, { w: t.w, h: t.h });
       desenharCamadas();
@@ -339,7 +359,10 @@
     let $local = null;
     function atualizarLocal() {
       if (!$local) return;
-      if (st.fantasma) $local.textContent = `Folha ${st.fantasma.pos.p + 1} de ${st.paginas.length}. Arraste a marca para ajustar ou clique em outra folha para levá-la até lá.`;
+      if (st.fantasma && st.fantasma.tipo === 'assinatura' && st.extras.length) {
+        const fls = [st.fantasma.pos.p].concat(st.extras.map((e) => e.pos.p)).map((p) => p + 1);
+        $local.textContent = `${fls.length} folhas (${fls.join(', ')}), nos lugares reservados na montagem do balancete. Arraste uma marca para ajustá-la.`;
+      } else if (st.fantasma) $local.textContent = `Folha ${st.fantasma.pos.p + 1} de ${st.paginas.length}. Arraste a marca para ajustar ou clique em outra folha para levá-la até lá.`;
       else if (!st.paginas.length) $local.textContent = 'Abrindo o documento…';
     }
 
@@ -364,7 +387,7 @@
 
     function painelAssinaturas(a) {
       const d = D();
-      const ms = marcas();
+      const ms = marcas().filter((m) => !m.repeticao);
       const pedidos = A.pedidos(d.tramites).filter((p) => p.arquivo === a.id);
       const versoes = (d.arquivos || []).filter((x) => x.versaoDe === a.id);
       por($painel,
@@ -378,7 +401,7 @@
         ms.length ? h('ul', { class: 'vis-lista' }, ms.map((m) => h('li', {},
           h('strong', {}, m.tipo === 'assinatura' ? '✍ Assinatura' : `▣ Carimbo ${m.titulo}`), ` – ${m.nome}`,
           h('div', { class: 'help' }, [m.tipo === 'assinatura' ? m.papel : '', m.cargo].filter(Boolean).join(' · ')),
-          h('div', { class: 'help' }, `${A.dh(m.instante)} · folha ${m.pos.p + 1} · trâmite ${m.seq}`, m.codigo ? ` · código ${A.formatarCodigo(m.codigo)}` : ''),
+          h('div', { class: 'help' }, `${A.dh(m.instante)} · ${(m.folhas || []).length > 1 ? `folhas ${m.folhas.map((p) => p + 1).join(', ')}` : `folha ${m.pos.p + 1}`} · trâmite ${m.seq}`, m.codigo ? ` · código ${A.formatarCodigo(m.codigo)}` : ''),
           h('div', { class: 'vis-li-acoes' },
             botao('Ver na folha', () => { irPara(m.pos.p); }),
             m.tipo === 'carimbo' && m.uid === u.uid && !o.motivo('carimbo') ? botao('Retirar', () => retirar(m), { class: 'btn small danger' }) : null))))
@@ -434,6 +457,13 @@
         const sb = blocoSenha();
         const btn = h('button', { type: 'button', class: 'btn primary' }, 'Assinar com a senha');
         $local = h('p', { class: 'help vis-local' });
+        // balancete montado na plataforma: o carimbo vai em todas as folhas reservadas para a pessoa
+        const reservas = RG.balancete ? RG.balancete.reservasDe(a, u.uid) : [];
+        const usar = h('input', { type: 'checkbox', checked: st.usarReservas });
+        usar.addEventListener('change', () => { st.usarReservas = usar.checked; novoFantasma(fantasmaAss(), A.tamCarimboPessoal(carimbo())); atualizarLocal(); });
+        const blocoReservas = reservas.length ? h('div', { class: 'notice info vis-reservas' },
+          h('p', {}, `Na montagem do balancete foram reservados ${reservas.length} lugar(es) para o seu carimbo, na última folha de cada relatório (folhas ${reservas.map((q) => q.p + 1).join(', ')}). Uma só assinatura vale para todas essas folhas.`),
+          h('label', { class: 'check' }, usar, ` Assinar em todas as folhas reservadas (${reservas.length})`)) : null;
         const meu = D().meuCarimbo || null;
         const carimbo = () => meu || A.carimboPadrao(u.nome, cargo.value.trim());
         const $previa = h('div', { class: 'vis-meu-carimbo' });
@@ -449,8 +479,9 @@
             h('div', { class: 'vis-li-acoes' }, botao(meu ? 'Editar meu carimbo' : 'Montar meu carimbo', editar))),
           h('label', { class: 'field full' }, h('span', { class: 'lbl' }, 'Assina como (papel)'), papel, h('datalist', { id: 'vis-papeis' }, PAPEIS.map((p) => h('option', { value: p })))),
           h('label', { class: 'field full' }, h('span', { class: 'lbl' }, 'Cargo'), cargo, h('span', { class: 'help' }, 'Fica no registro da assinatura e na página de conferência.')),
+          blocoReservas,
           h('div', { class: 'field full' }, h('span', { class: 'lbl' }, 'Local do carimbo'), $local,
-            h('div', { class: 'vis-li-acoes' }, botao('Posição padrão (última folha)', () => { novoFantasma(fantasmaAss(), A.tamCarimboPessoal(carimbo())); atualizarLocal(); }))),
+            h('div', { class: 'vis-li-acoes' }, botao(reservas.length ? 'Voltar aos lugares iniciais' : 'Posição padrão (última folha)', () => { novoFantasma(fantasmaAss(), A.tamCarimboPessoal(carimbo())); atualizarLocal(); }))),
           sb.el, btn,
           h('p', { class: 'help' }, 'O seu carimbo, com a data e a hora e o código de conferência da assinatura, é desenhado sobre o PDF; o arquivo original não muda. A assinatura entra no selo SHA-256 do trâmite.'));
         desenharPrevia();
@@ -472,8 +503,8 @@
           if (!st.fantasma) { sb.erro.textContent = 'Aguarde o documento abrir para escolher o local da assinatura.'; return; }
           btn.disabled = true; btn.textContent = 'Assinando…';
           try {
-            const r = await F.assinarDocumento(D().f, { arquivo: arq(), papel: papel.value.trim(), cargo: cargo.value.trim(), carimbo: carimbo(), pos: st.fantasma.pos, senha: sb.senha.value, setores: D().setores });
-            st.fantasma = null; st.papel = null; st.cargo = null;
+            const r = await F.assinarDocumento(D().f, { arquivo: arq(), papel: papel.value.trim(), cargo: cargo.value.trim(), carimbo: carimbo(), pos: st.fantasma.pos, mais: st.extras.map((e) => e.pos), senha: sb.senha.value, setores: D().setores });
+            st.fantasma = null; st.extras = []; st.papel = null; st.cargo = null;
             RG.toast(`Documento assinado. Código de conferência ${A.formatarCodigo(r.codigo)}; selo ${Sel.codigo(r.hash)}.`);
             st.aba = 'assinaturas';
             if (o.aoAgir) o.aoAgir('assinatura');
@@ -586,7 +617,7 @@
       const d = D();
       const lista = RG.fluxosPDF.ordenar(d.arquivos);
       por($painel, h('ul', { class: 'vis-lista' }, lista.map((x) => {
-        const ms = A.marcasDoArquivo(d.tramites, x.id);
+        const ms = A.marcasDoArquivo(d.tramites, x.id).filter((m) => !m.repeticao);
         const ass = ms.filter((m) => m.tipo === 'assinatura').length, car = ms.length - ass;
         return h('li', { class: x.id === a.id ? 'atual' : '' },
           h('button', { type: 'button', class: 'link', onclick: () => { if (x.id !== st.aid) { st.aid = x.id; carregar(); } } }, x.arquivo),

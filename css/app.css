@@ -612,7 +612,7 @@ fieldset.somente-leitura .paste-zone, fieldset.somente-leitura .table-actions, f
 .membro-ed { display: grid; grid-template-columns: minmax(120px, 1fr) minmax(160px, 1.4fr) auto; gap: 8px; align-items: center; padding: 4px 0; border-top: 1px solid var(--line-soft); }
 .membro-add { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 .membro-add select { flex: 1 1 240px; }
-.passo-ed, .campo-ed { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; margin-bottom: 8px; border: 1px solid var(--line); border-radius: var(--radius); background: #fbfcfd; }
+.passo-ed, .campo-ed, .bal-doc-ed { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; margin-bottom: 8px; border: 1px solid var(--line); border-radius: var(--radius); background: #fbfcfd; }
 .campo-ed { flex-direction: row; flex-wrap: wrap; align-items: center; }
 .campo-ed input[aria-label^="Rótulo"] { flex: 1 1 200px; }
 .passo-n { font-weight: 700; color: var(--navy); }
@@ -873,3 +873,23 @@ body.vis-aberto { overflow: hidden; }
 .assin-pend { color: var(--muted); }
 .assin-msg .notice, .assin-saida .notice { margin-top: 10px; }
 .assin-proximo a { word-break: break-all; }
+
+/* Montagem do balancete mensal (js/fluxos-balancete.js) */
+.dialog.dlg-balancete { width: min(1060px, calc(100vw - 24px)); }
+.bal-zona { border: 2px dashed #b0bec5; border-radius: 8px; padding: 14px; text-align: center; background: #f8fafc; margin: 8px 0; }
+.bal-zona.sobre { border-color: #1f3864; background: #eef3fb; }
+.bal-zona p { margin: 0 0 8px; }
+.bal-tabela { overflow-x: auto; margin: 6px 0; }
+table.bal { width: 100%; border-collapse: collapse; font-size: 13px; }
+table.bal th, table.bal td { border-bottom: 1px solid #e3e7ee; padding: 4px 6px; text-align: left; vertical-align: middle; }
+table.bal th { background: #eef1f6; font-weight: 600; white-space: nowrap; }
+table.bal td.num { text-align: center; white-space: nowrap; }
+table.bal select { max-width: 270px; font-size: 13px; }
+table.bal .bal-arq { word-break: break-all; font-weight: 600; }
+table.bal tr.bal-fora td { opacity: .62; }
+.bal-conta { width: 92px; border: 1px solid #b0bec5; border-radius: 4px; padding: 2px 4px; }
+.bal-prog { min-height: 1.2em; font-weight: 600; }
+.bal-carimbos { display: flex; flex-wrap: wrap; gap: 18px; align-items: flex-end; margin: 4px 0 10px; }
+.bal-carimbos figure { margin: 0; }
+.bal-modelo-ed[hidden] { display: none; }
+.vis-reservas p { margin: 0 0 6px; }

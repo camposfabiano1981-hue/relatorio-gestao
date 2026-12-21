@@ -1132,6 +1132,37 @@ test('balancete: o processo tem UG ativa e competência, como as retenções', a
   await assertFails(abrir(db(MASTER), MASTER, { assunto: 'balancete', ugId: 'ugA', comp: '' }));
 });
 
+test('balancete: o PDF montado vai até 10,5 MB em até 15 partes, gravadas em lotes; os demais processos ficam em 3 MB', async () => {
+  const id = await abrir(db(MASTER), MASTER, { assunto: 'balancete', ugId: 'ugA', comp: '2026-11' });
+  const d = db(MASTER);
+  const meta = (n, tam, extra) => Object.assign({ arquivo: 'balancete-montado.pdf', tipo: 'application/pdf', tamanho: tam, partes: n, sha256: H(), tramite: null, uid: MASTER.uid, nome: MASTER.nome, em: ST() }, extra || {});
+  const parte = () => ({ dados: firebase.firestore.Blob.fromUint8Array(new Uint8Array(100)) });
+  const ref = d.doc(`fluxos/${id}/arquivos/m1`);
+  // 1º lote: o registro (com as reservas dos carimbos e a montagem) e as partes p0 a p4; depois, p5 a p9 e p10 a p14
+  let b = d.batch();
+  b.set(ref, meta(15, 10400000, { reservas: [{ uid: 'master1', nome: MASTER.nome, papel: 'Contador responsável', pos: [{ p: 1, x: 100, y: 600, w: 140, h: 50 }] }], montagem: { versao: 1, capa: 1, folhas: 22, docs: [] } }));
+  for (let i = 0; i < 5; i++) b.set(ref.collection('partes').doc('p' + i), parte());
+  await assertSucceeds(b.commit());
+  b = d.batch();
+  for (let i = 5; i < 10; i++) b.set(ref.collection('partes').doc('p' + i), parte());
+  await assertSucceeds(b.commit());
+  b = d.batch();
+  for (let i = 10; i < 15; i++) b.set(ref.collection('partes').doc('p' + i), parte());
+  await assertSucceeds(b.commit());
+  await assertFails(ref.collection('partes').doc('p15').set(parte())); // além de 15
+  await assertFails(ref.collection('partes').doc('p1x').set(parte()));
+  await assertFails(anexo(d, MASTER, id, { id: 'm2', meta: { tamanho: 10500001 } }));
+  await assertFails(anexo(d, MASTER, id, { id: 'm3', partes: 16, meta: { tamanho: 10000000 } }));
+  // a parte precisa caber no número de partes do anexo
+  await assertSucceeds(anexo(d, MASTER, id, { id: 'm4', partes: 6, meta: { tamanho: 4000000 } }));
+  await assertFails(d.doc(`fluxos/${id}/arquivos/m4/partes/p6`).set(parte()));
+  // nos demais processos, continua até 3 MB e 5 partes
+  const outro = await abrir(db(GER), GER);
+  await assertFails(anexo(db(GER), GER, outro, { id: 'x1', meta: { tamanho: 3500000 } }));
+  await assertFails(anexo(db(GER), GER, outro, { id: 'x2', partes: 6, meta: { tamanho: 2000000 } }));
+  await assertSucceeds(anexo(db(GER), GER, outro, { id: 'x3', partes: 5, meta: { tamanho: 3000000 } }));
+});
+
 test('assinatura: o autor assina no rascunho e sela o anexo; não entra em “Itens enviados”', async () => {
   const id = await abrir(db(MASTER), MASTER, { assunto: 'balancete', ugId: 'ugA', comp: '2026-11' });
   await anexo(db(MASTER), MASTER, id, { id: 'a1' });

@@ -181,6 +181,8 @@
       aberturaGerentes: false,
       aberturaContadores: true,
       campos: [],
+      // modelo da montagem do balancete (js/balancete-montagem.js): o de Corumbá, editável na página Assuntos
+      montagem: RG.balancete ? JSON.parse(JSON.stringify(RG.balancete.MODELO_PADRAO)) : null,
       roteiro: [
         {
           descricao: 'Conferir e assinar o balancete (ordenador de despesa) e devolvê-lo à Contabilidade',

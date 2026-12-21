@@ -206,14 +206,6 @@
   }
 
   function definicaoPDF(d, p, ctx) {
-    const t = p && p.t;
-    const med = medidas(p);
-    const larguraUtil = A4.w - 2 * MARGEM;
-    const regua = (cor, esp) => ({ canvas: [{ type: 'line', x1: 0, y1: 0, x2: larguraUtil, y2: 0, lineWidth: esp, lineColor: cor }] });
-    const images = {};
-    if (p && p.cab) images.cab = p.cab.url;
-    if (p && p.rod) images.rod = p.rod.url;
-
     const content = [];
     const bl = blocos(d, ctx);
     // o fecho, a data do despacho e a assinatura ficam juntos na mesma página
@@ -246,6 +238,21 @@
     const selo = bl.find((x) => x.k === 'selo');
     if (selo) content.push({ text: selo.texto, fontSize: 7.5, color: '#5d6677', margin: [0, 10, 0, 0] });
     if (!content.length) content.push({ text: '' });
+    return moldura(p, content, { title: `${(M.TIPOS_COM[d.tipo] || M.TIPOS_COM.ci).nome}${d.numero ? ' ' + d.numero : ''}` });
+  }
+
+  /**
+   * Folha A4 em papel timbrado (pdfmake): margens, cabeçalho, rodapé e a imagem do rodapé, em volta do conteúdo dado.
+   * Usada pelas comunicações e pela capa do balancete mensal (js/balancete-montagem.js).
+   */
+  function moldura(p, content, info) {
+    const t = p && p.t;
+    const med = medidas(p);
+    const larguraUtil = A4.w - 2 * MARGEM;
+    const regua = (cor, esp) => ({ canvas: [{ type: 'line', x1: 0, y1: 0, x2: larguraUtil, y2: 0, lineWidth: esp, lineColor: cor }] });
+    const images = {};
+    if (p && p.cab) images.cab = p.cab.url;
+    if (p && p.rod) images.rod = p.rod.url;
 
     const header = med.cab ? { margin: [MARGEM, 22, MARGEM, 0], stack: [].concat(
       p.cab ? [{ image: 'cab', width: p.cab.wPt, height: p.cab.hPt, alignment: 'center', margin: [0, 0, 0, 4] }] : [],
@@ -266,7 +273,7 @@
 
     const dd = {
       pageSize: 'A4', pageMargins: [MARGEM, med.topo, MARGEM, med.base],
-      info: { title: `${(M.TIPOS_COM[d.tipo] || M.TIPOS_COM.ci).nome}${d.numero ? ' ' + d.numero : ''}`.slice(0, 200) },
+      info: { title: String((info && info.title) || '').slice(0, 200) },
       defaultStyle: { font: 'Roboto', fontSize: 11.5, lineHeight: 1.3 },
       content,
     };
@@ -387,5 +394,5 @@
     return Packer.toBlob(doc);
   }
 
-  RG.comunicacao = { blocos, prever, pdf, docx, dataExtenso, nomeBase, medidas, definicaoPDF, prepararTimbrado, dadosDespacho, seloDe, isoLocal };
+  RG.comunicacao = { blocos, prever, pdf, docx, dataExtenso, nomeBase, medidas, definicaoPDF, moldura, prepararTimbrado, dadosDespacho, seloDe, isoLocal };
 })(window.RG = window.RG || {});

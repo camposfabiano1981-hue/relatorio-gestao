@@ -169,6 +169,10 @@
 
     const $roteiro = h('div', { class: 'roteiro-ed' });
     const $campos = h('div', { class: 'campos-ed' });
+    // balancete mensal: o modelo da montagem (aparece só com o formato "Balancete mensal")
+    const $montagem = RG.fluxosBalancete.editorModelo(a);
+    const mostrarMontagem = () => { $montagem.hidden = layout.value !== 'balancete'; };
+    layout.addEventListener('change', mostrarMontagem);
 
     function opcoesDestino(passo) {
       const t = passo.destino.tipo;
@@ -239,10 +243,11 @@
         h('datalist', { id: 'papeis-assinatura' }, RG.assinaturas.PAPEIS.map((x) => h('option', { value: x }))),
         h('div', { class: 'field full' }, h('span', { class: 'lbl' }, 'Roteiro (apenas sugere destinatário e prazo; quem encaminha escolhe livremente)'), $roteiro,
           h('button', { type: 'button', class: 'btn', onclick: () => { if (a.roteiro.length >= 20) return; a.roteiro.push(M.ROTEIRO_VAZIO()); desenharRoteiro(); } }, '+ Adicionar etapa')),
+        $montagem,
         h('div', { class: 'field full' }, h('span', { class: 'lbl' }, 'Campos adicionais (processo geral)'), $campos,
           h('button', { type: 'button', class: 'btn', onclick: () => { if (a.campos.length >= 30) return; a.campos.push({ id: 'c' + (Date.now().toString(36) + a.campos.length), rotulo: '', tipo: 'texto', obrigatorio: false, opcoes: [] }); desenharCampos(); } }, '+ Adicionar campo')),
       ],
-      aoAbrir: () => { desenharRoteiro(); desenharCampos(); },
+      aoAbrir: () => { desenharRoteiro(); desenharCampos(); mostrarMontagem(); },
       botoes: [{ rotulo: 'Cancelar', valor: null }, { rotulo: novo ? 'Cadastrar assunto' : 'Salvar alterações', valor: true, primario: true, enviar: true }],
       validar: async (d) => {
         for (let i = 0; i < a.roteiro.length; i++) {
@@ -252,6 +257,7 @@
           if (p.arquivar && i < a.roteiro.length - 1) return `A etapa ${i + 1} finaliza o processo, mas há etapas depois dela.`;
           if (p.assinar && !['usuario', 'ug_contador', 'ug_ordenador'].includes(p.destino.tipo)) return `Na etapa ${i + 1}, a assinatura só pode ser pedida a uma pessoa (o contador ou o ordenador da UG, ou uma pessoa escolhida), não a um setor.`;
         }
+        if (d.layout === 'balancete') { const em = RG.fluxosBalancete.validarModelo(a.montagem); if (em) return em; }
         for (let i = 0; i < a.campos.length; i++) {
           const c = a.campos[i];
           if (!String(c.rotulo).trim()) return `Dê um rótulo ao campo ${i + 1}.`;

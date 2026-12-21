@@ -113,11 +113,11 @@
     if (anexos.length && ctx.incorporar) conteudo.push({ text: 'Os documentos anexos seguem nas folhas seguintes, cada página com o carimbo do selo.', fontSize: 8.5, color: '#5d6677', margin: [0, 0, 0, 4] });
 
     // assinaturas e carimbos aplicados nos documentos (desenhados nas folhas dos anexos)
-    const marcas = [].concat(...anexos.map((a, i) => RG.assinaturas.marcasDoArquivo(tramites, a.id).map((m) => Object.assign({ n: i + 1, doc: a.arquivo }, m))));
+    const marcas = [].concat(...anexos.map((a, i) => RG.assinaturas.marcasDoArquivo(tramites, a.id).filter((m) => !m.repeticao).map((m) => Object.assign({ n: i + 1, doc: a.arquivo }, m))));
     if (marcas.length) {
       conteudo.push({ text: 'Assinaturas e carimbos nos documentos', style: 'sub' });
       conteudo.push(tabela([18, '*', 60, 110, 62, 70], [cab('Doc.', 'center'), cab('Documento'), cab('Marca'), cab('Por'), cab('Data'), cab('Código')],
-        marcas.map((m) => [celula(m.n, { alignment: 'center' }), celula(m.doc), celula(m.tipo === 'assinatura' ? 'Assinatura' : `Carimbo ${m.titulo}`),
+        marcas.map((m) => [celula(m.n, { alignment: 'center' }), celula(m.doc), celula(m.tipo === 'assinatura' ? ((m.folhas || []).length > 1 ? `Assinatura (${m.folhas.length} folhas)` : 'Assinatura') : `Carimbo ${m.titulo}`),
           celula(`${m.nome}${m.papel && m.tipo === 'assinatura' ? ' – ' + m.papel : m.cargo ? ' – ' + m.cargo : ''}`), celula(dh(m.instante), { fontSize: 7.5 }),
           celula(m.codigo ? RG.assinaturas.formatarCodigo(m.codigo) : '—', { fontSize: 7.5 })])));
       conteudo.push({ text: `A assinatura com a senha do sistema e o carimbo são registrados no selo do trâmite e podem ser conferidos pelo código em ${RG.assinaturas.baseSite()}#/conferir. Não são assinatura digital ICP-Brasil.`, fontSize: 8, color: '#5d6677', margin: [0, 0, 0, 4] });

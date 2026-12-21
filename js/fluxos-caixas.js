@@ -580,7 +580,7 @@
           h('div', { class: 'field full' }, h('span', { class: 'lbl' }, 'Seu carimbo de assinatura'), $carimbo,
             meu ? null : h('p', { class: 'help' }, 'Você ainda não montou o seu carimbo: vai o nome e o cargo. Monte-o na página ', h('a', { href: '#/carimbos' }, 'Carimbos'), '.')),
           h('label', { class: 'check' }, devolver, 'Depois de assinar, devolver cada processo a quem pediu a assinatura (quando ele estiver com você)'),
-          h('div', { class: 'notice info' }, 'O seu carimbo, com a data e a hora e o código de conferência, vai para a última folha de cada documento, sem sobrepor as marcas que já estão lá. Cada assinatura é um trâmite selado por hash. Não é assinatura digital ICP-Brasil: para isso, use o gov.br no visualizador.'),
+          h('div', { class: 'notice info' }, 'O seu carimbo, com a data e a hora e o código de conferência, vai para a última folha de cada documento, sem sobrepor as marcas que já estão lá; no balancete montado na plataforma, vai em todos os lugares reservados para você na montagem. Cada assinatura é um trâmite selado por hash. Não é assinatura digital ICP-Brasil: para isso, use o gov.br no visualizador.'),
           h('label', { class: 'field full' }, h('span', { class: 'lbl' }, 'Sua senha'), h('input', { type: 'password', name: 'senha', required: true, autocomplete: 'current-password' })),
           $prog],
         botoes: [{ rotulo: 'Cancelar', valor: null }, { rotulo: `Assinar ${total} documento(s)`, valor: 'ok', primario: true, enviar: true }],
@@ -602,8 +602,12 @@
                 if (!lido.confere) throw new Error('o arquivo no servidor não confere com o hash registrado');
                 const folhas = await folhasDoPdf(new Uint8Array(await lido.blob.arrayBuffer()));
                 const c = carimbo();
-                const pos = A.posicaoPadrao(folhas, A.marcasDoArquivo(tramites, p.a.id), A.tamCarimboPessoal(c));
-                await F.assinarDocumento(f, { arquivo: p.a, papel: p.papel || String(d.papel || '').trim(), cargo: String(d.cargo || '').trim(), carimbo: c, pos, senhaConfirmada: true, setores: est.setores });
+                const tam = A.tamCarimboPessoal(c);
+                // balancete montado na plataforma: o carimbo vai em todos os lugares reservados para a pessoa
+                const res = RG.balancete ? RG.balancete.reservasDe(p.a, u.uid).filter((q) => folhas[q.p]) : [];
+                const lugares = res.map((q) => A.limitar(RG.balancete.encaixar(q, tam), folhas[q.p]));
+                const pos = lugares.length ? lugares[0] : A.posicaoPadrao(folhas, A.marcasDoArquivo(tramites, p.a.id), tam);
+                await F.assinarDocumento(f, { arquivo: p.a, papel: p.papel || String(d.papel || '').trim(), cargo: String(d.cargo || '').trim(), carimbo: c, pos, mais: lugares.slice(1), senhaConfirmada: true, setores: est.setores });
                 feitos++;
                 nomes.push(p.a.arquivo);
               } catch (e) { falhou = `${p.a.arquivo}: ${e.message}`; break; }

@@ -963,8 +963,10 @@ service cloud.firestore {
           && podeAnexar()
           && novo().tramite == null
           && textoAte(novo().arquivo, 200)
-          && novo().tamanho is int && novo().tamanho > 0 && novo().tamanho <= 3000000
-          && novo().partes is int && novo().partes >= 1 && novo().partes <= 5
+          && novo().tamanho is int && novo().tamanho > 0
+          && novo().partes is int && novo().partes >= 1
+          && (novo().tamanho <= 3000000 && novo().partes <= 5
+            || (get(caminhoF()).data.layout == 'balancete' && novo().tamanho <= 10500000 && novo().partes <= 15))
           && novo().sha256 is string && novo().sha256.matches('[0-9a-f]{64}');
 
         // Ao ser selado por um trâmite, o anexo passa a ser definitivo (não pode mais ser removido).
@@ -980,10 +982,11 @@ service cloud.firestore {
         match /partes/{pId} {
           allow read: if participanteF();
 
-          allow create: if pId.matches('p[0-4]')
+          // até 15 partes (p0 a p14); o anexo limita quantas (5, ou 15 no balancete mensal)
+          allow create: if pId.matches('p([0-9]|1[0-4])')
             && existsAfter(caminhoA())
             && getAfter(caminhoA()).data.uid == request.auth.uid
-            && int(pId[1:2]) < getAfter(caminhoA()).data.partes
+            && int(pId[1:pId.size()]) < getAfter(caminhoA()).data.partes
             && novo().dados is bytes
             && novo().dados.size() <= 800000;
 

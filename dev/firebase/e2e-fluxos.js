@@ -12,7 +12,9 @@
  * com roteiro e campo obrigatório; e as comunicações (CI, ofício e despacho) em papel timbrado: timbrado importado de
  * um .docx, timbrado da UG, escolha do timbrado, PDF e Word, selo e PDF completo do processo; e o balancete mensal: o
  * contador assina no visualizador, junta a versão assinada no gov.br (PAdES), pede a assinatura da ordenadora, que
- * assina em lote e devolve; carimbo aplicado e retirado; pedido avulso; PDF com as marcações e conferência pública.
+ * assina em lote e devolve; carimbo aplicado e retirado; pedido avulso; PDF com as marcações e conferência pública;
+ * por fim, a montagem do balancete com PDFs fictícios (reconhecidos pelo conteúdo, capa, ordem por tipo e conta,
+ * lugares dos carimbos reservados) e a assinatura nas folhas reservadas, no visualizador e em lote.
  */
 const http = require('http');
 const fs = require('fs');
@@ -71,6 +73,7 @@ const campos = (o) => ({ fields: Object.fromEntries(Object.entries(o).map(([k, v
 const leitura = (f) => {
   if ('stringValue' in f) return f.stringValue;
   if ('integerValue' in f) return +f.integerValue;
+  if ('doubleValue' in f) return +f.doubleValue;
   if ('booleanValue' in f) return f.booleanValue;
   if ('nullValue' in f) return null;
   if ('timestampValue' in f) return f.timestampValue;
@@ -189,6 +192,38 @@ async function pdfReal(paginas, girar) {
   }
   return Buffer.from(await doc.save());
 }
+/**
+ * PDFs fictícios no formato dos relatórios do SCPI e dos extratos do banco (para a montagem do balancete): o título na
+ * 1ª folha, a UG e a conta fictícias, linhas de conteúdo até `ate` (fração da altura da última folha) e o rodapé.
+ * Devolve { buffer, fim } (fim = y, a partir do alto, do fim do conteúdo da última folha, em pontos).
+ */
+async function pdfBalancete(o) {
+  const doc = await PDFLIB.PDFDocument.create();
+  doc.setTitle(o.titulo || 'relatorio');
+  if (o.variar) doc.setSubject(o.variar); // muda os bytes sem mudar o texto (documento repetido)
+  const fonte = await doc.embedFont(PDFLIB.StandardFonts.Helvetica);
+  const negrito = await doc.embedFont(PDFLIB.StandardFonts.HelveticaBold);
+  const [W, H] = o.paisagem ? [842, 595] : [595, 842];
+  const n = o.folhas || 1;
+  let fim = 0;
+  for (let i = 1; i <= n; i++) {
+    const p = doc.addPage([W, H]);
+    let y = H - 40;
+    const linha = (t, f, s) => { p.drawText(t, { x: 40, y, size: s || 9, font: f || fonte }); y -= (s || 9) + 5; };
+    linha('FUNDO MUNICIPAL FICTICIO DE TESTE', negrito, 11);
+    linha('CNPJ 00.000.000/0001-00   Exercício: 2026');
+    if (i === 1) (o.cabecalho || []).forEach((t) => linha(t, negrito, 10));
+    linha(`Página ${i}`);
+    const ate = i === n ? (o.ate || 0.45) : 0.88;
+    let k = 0;
+    while (y > H * (1 - ate)) { linha(`${String(++k).padStart(3, '0')}  Lançamento fictício de teste ${i}.${k}   ${o.conta ? 'C/C ' + o.conta : ''}   1.234,${String(k).padStart(2, '0')}`); }
+    if (i === n) fim = H - y;
+    p.drawLine({ start: { x: 40, y: 30 }, end: { x: W - 40, y: 30 }, thickness: 0.5 });
+    p.drawText(`Emitido em 05/01/2027 - ${o.titulo || ''}`, { x: 40, y: 18, size: 7, font: fonte });
+  }
+  return { buffer: Buffer.from(await doc.save()), fim, folhas: n, paisagem: !!o.paisagem };
+}
+
 /** PDF assinado com um certificado fictício (PAdES simplificado, pelo openssl), como a versão assinada no gov.br. */
 function pdfAssinadoICP() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-pades-'));
@@ -1891,6 +1926,178 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   await toast(ana, 'Processo excluído');
   await esperar(async () => !(await existe('/fluxos/' + IDB2)) && !(await existe('/conferencias/' + cod2)));
   afirmar(await existe('/conferencias/' + exE.codigo), 'o rascunho assinado e nunca enviado é excluído fora da homologação, com a conferência dele; as dos outros processos continuam');
+
+  // ===== 14. Montagem do balancete: PDFs reconhecidos pelo conteúdo, capa, ordem por tipo e carimbos reservados =====
+  console.log('Montagem do balancete: leitura dos PDFs, capa, ordem, lugares dos carimbos e assinatura em todas as folhas');
+  const asM = await ler('/assuntos/balancete-mensal');
+  afirmar(asM.montagem && asM.montagem.documentos.length === 12 && asM.montagem.documentos[1].id === 'conciliacao' && asM.montagem.documentos[1].porConta === true
+    && asM.montagem.documentos[4].junto === true && asM.montagem.documentos[3].carimbo === 'nenhum', 'o assunto do balancete é instalado com o modelo da montagem (12 documentos; conciliação por conta; extratos do banco sem carimbo e juntos, conta a conta)');
+  // o editor do assunto mostra o modelo e o preserva ao salvar
+  await ana.goto(BASE + '#/assuntos');
+  await ana.locator('tr', { hasText: 'Balancete mensal – assinatura do ordenador' }).locator('button', { hasText: 'Editar' }).click();
+  d = dialogo(ana);
+  await d.locator('.bal-modelo-ed:not([hidden])').waitFor();
+  afirmar((await d.locator('.bal-modelo .bal-doc-ed').count()) === 12 && (await d.locator('.bal-modelo textarea').nth(6).inputValue()) === 'BALANCETE FINANCEIRO + DESPESA PAGA', 'o editor do assunto mostra os documentos da montagem e os textos que os reconhecem');
+  await d.locator('.bal-modelo input[aria-label="Nome do documento 12"]').fill('Balancete isolado (contas contábeis) – UG');
+  await d.locator('button[type=submit]', { hasText: 'Salvar alterações' }).click();
+  await toast(ana, 'Assunto atualizado');
+  await esperar(async () => { const a = await ler('/assuntos/balancete-mensal'); return a.montagem && a.montagem.documentos.length === 12 && a.montagem.documentos[11].nome === 'Balancete isolado (contas contábeis) – UG'; });
+  ok('o modelo da montagem é gravado com o assunto');
+
+  // PDFs fictícios de dezembro, com nomes que não dizem o que são: duas contas, um repetido, um idêntico e um desconhecido
+  const C1 = '12345-6', C2 = '7890-1';
+  const fontesBal = [
+    ['scan-0007.pdf', { titulo: 'disp', cabecalho: ['DISPONIBILIDADE FINANCEIRA', 'DIA 31/12/2026'], ate: 0.3 }],
+    ['scan-0002.pdf', { titulo: 'conc2', cabecalho: ['FOLHA DE CONCILIAÇÃO BANCÁRIA', `Recurso BANCO FICTICIO C/C ${C2} FUNDO`, 'Saldo em 31/12/2026 conforme extrato'], conta: C2 }],
+    ['scan-0011.pdf', { titulo: 'conc1', cabecalho: ['FOLHA DE CONCILIAÇÃO BANCÁRIA', `Recurso BANCO FICTICIO C/C ${C1} FUNDO`, 'Saldo em 31/12/2026 conforme extrato'], conta: C1 }],
+    ['scan-0004.pdf', { titulo: 'scpi1', cabecalho: ['Extrato Bancário do Período de 01/12/2026 até 31/12/2026', `Conta: 099990000 - ${C1} BANCO`], folhas: 2, conta: C1 }],
+    ['scan-0009.pdf', { titulo: 'scpi2', cabecalho: ['Extrato Bancário do Período de 01/12/2026 até 31/12/2026', `Conta: 099990001 - ${C2} BANCO`], folhas: 2, conta: C2 }],
+    ['scan-0013.pdf', { titulo: 'cc2', cabecalho: ['Extrato de Conta Corrente', `Conta corrente ${C2} FUNDO FICTICIO`, 'Período do extrato 12/2026'] }],
+    ['scan-0001.pdf', { titulo: 'inv1', cabecalho: ['Investimentos - Investimentos Fundos - Mensal', `Conta ${C1} FUNDO FICTICIO`, 'Mês/ano referência DEZEMBRO/2026'], folhas: 2 }],
+    ['scan-0005.pdf', { titulo: 'cc1', cabecalho: ['Extrato de Conta Corrente', `Conta corrente ${C1} FUNDO FICTICIO`, 'Período do extrato 12/2026'] }],
+    ['scan-0003.pdf', { titulo: 'rec', cabecalho: ['COMPARATIVO DA RECEITA ORÇADA COM A ARRECADADA', 'JAN FEV MAR ABR MAI JUN JUL AGO SET OUT NOV DEZ'], paisagem: true, ate: 0.4 }],
+    ['scan-0012.pdf', { titulo: 'paga', cabecalho: ['BALANCETE FINANCEIRO DE DEZEMBRO DE 2026', 'DESPESA PAGA'], ate: 0.7 }],
+    ['scan-0006.pdf', { titulo: 'emp', cabecalho: ['BALANCETE FINANCEIRO DE DEZEMBRO DE 2026', 'DESPESA EMPENHADA'], ate: 0.7 }],
+    ['scan-0010.pdf', { titulo: 'sint', cabecalho: ['BALANCETE SINTÉTICO DA DESPESA DE DEZEMBRO ( 01/12/2026 A 31/12/2026 )'], ate: 0.86 }],
+    ['scan-0008.pdf', { titulo: 'aut', cabecalho: ['COMPARATIVO DA DESPESA AUTORIZADA/REALIZADA', 'DE 01/12/2026 ATÉ 31/12/2026'], paisagem: true }],
+    ['scan-0014.pdf', { titulo: 'op', cabecalho: ['LISTAGEM DAS ORDENS DE PAGAMENTO', 'PAGAS ENTRE 01/12/2026 E 31/12/2026'], folhas: 3 }],
+    ['scan-0015.pdf', { titulo: 'op', cabecalho: ['LISTAGEM DAS ORDENS DE PAGAMENTO', 'PAGAS ENTRE 01/12/2026 E 31/12/2026'], folhas: 3, variar: 'copia' }],
+    ['scan-0016.pdf', { titulo: 'iso', cabecalho: ['BALANCETE-ISOLADO', 'Dezembro'], folhas: 4, ate: 0.5 }],
+    ['scan-0017.pdf', { titulo: 'nota', cabecalho: ['NOTA DE ESCLARECIMENTO FICTICIA', 'Dezembro de 2026'], ate: 0.2 }],
+  ];
+  const pdfsBal = {};
+  for (const [nome, o] of fontesBal) pdfsBal[nome] = await pdfBalancete(o);
+  pdfsBal['scan-0018.pdf'] = Object.assign({}, pdfsBal['scan-0007.pdf']); // o mesmo arquivo, escolhido duas vezes
+
+  // o contador abre o balancete de dezembro da FMS e monta pela tela
+  await ana.goto(BASE + '#/fluxos');
+  await ana.click('button:has-text("+ Novo processo")');
+  d = dialogo(ana);
+  await d.locator('select[name=assunto]').selectOption({ label: 'Balancete mensal – assinatura do ordenador' });
+  await d.locator('select[name=ug]').selectOption('ugFMS');
+  await d.locator('input[name=competencia]').fill('2026-12');
+  await d.locator('button[type=submit]').click();
+  await ana.locator('h1', { hasText: 'Balancete 12/2026 – FMS' }).waitFor();
+  const IDM = decodeURIComponent(ana.url().split('#/fluxos/')[1]);
+  const cardAnexos = ana.locator('section.card:has(h2:text-is("Anexos"))');
+  afirmar((await cardAnexos.locator('.card-desc', { hasText: 'Até 10 MB por arquivo' }).count()) === 1, 'no balancete, o anexo vai até 10 MB');
+  await cardAnexos.locator('button', { hasText: 'Montar o balancete…' }).click();
+  d = dialogo(ana);
+  await d.locator('h2', { hasText: 'Montar o balancete' }).waitFor();
+  await d.locator('.bal-carimbos figure', { hasText: `Ordenador de despesa: ${ELISA.nome}` }).waitFor();
+  afirmar((await d.locator('.bal-carimbos figure').nth(1).textContent()).includes(`Contador responsável: ${ANA.nome}`) && (await d.locator('.bal-carimbos svg text', { hasText: 'Ordenadora de Despesa' }).count()) === 1,
+    'o diálogo mostra os carimbos que serão reservados: a ordenadora à esquerda e a contadora à direita, com os carimbos montados por elas');
+  await d.locator('input[type=file]').setInputFiles(Object.entries(pdfsBal).map(([name, x]) => ({ name, mimeType: 'application/pdf', buffer: x.buffer })));
+  await d.locator('table.bal tbody tr').nth(17).waitFor();
+  const tiposNaTela = await d.locator('table.bal tbody tr:not(.bal-fora) select').evaluateAll((l) => l.map((s) => s.value));
+  const contasNaTela = await d.locator('table.bal tbody tr:not(.bal-fora)').evaluateAll((l) => l.map((tr) => { const i = tr.querySelector('input.bal-conta'); return i ? i.value : ''; }));
+  const arqsNaTela = await d.locator('table.bal tbody tr:not(.bal-fora) .bal-arq').allTextContents();
+  afirmar(tiposNaTela.join() === 'disponibilidade,conciliacao,conciliacao,extrato_scpi,extrato_scpi,extrato_cc,extrato_investimentos,extrato_cc,receita,fin_paga,fin_empenhada,sintetico_despesa,despesa_autorizada,ordens_pagamento,balancete_isolado,outros',
+    'cada PDF é reconhecido pelo conteúdo (qualquer nome) e posto na ordem do modelo, agrupado por tipo; o desconhecido vai ao fim: ' + tiposNaTela.join());
+  afirmar(contasNaTela.slice(1, 8).join() === [C2, C1, C2, C1, C2, C1, C1].join() && arqsNaTela.slice(1, 3).join() === 'scan-0002.pdf,scan-0011.pdf',
+    'a conta é lida de cada documento e as contas seguem a ordem numérica em cada tipo (conciliações, extratos do SCPI); os extratos do banco de cada conta ficam juntos (a 7890-1 só tem conta corrente; a 12345-6, investimentos e conta corrente): ' + contasNaTela.join());
+  const foraTxt = (await d.locator('table.bal tbody tr.bal-fora').allTextContents()).join(' | ');
+  afirmar((await d.locator('table.bal tbody tr.bal-fora').count()) === 2 && /scan-0015\.pdf.*repetido/.test(foraTxt) && /scan-0018\.pdf.*idêntico/.test(foraTxt),
+    'o arquivo idêntico e o documento repetido (mesmo texto, outro arquivo) ficam de fora, com o motivo');
+  await d.locator('.bal-avisos li', { hasText: 'não reconhecido(s) vão ao fim' }).waitFor();
+  afirmar((await d.locator('.bal-avisos li', { hasText: 'Falta' }).count()) === 0, 'a conferência não acusa falta: todos os documentos obrigatórios das duas contas estão lá');
+  await foto(ana, '41-montar-balancete');
+  // a prévia abre o PDF montado com os lugares dos carimbos
+  await ana.evaluate(() => { window.__abertos = []; const abrir = window.open; window.open = (u, ...r) => { window.__abertos.push(String(u)); return abrir.call(window, u, ...r); }; });
+  const [prev] = await Promise.all([ana.context().waitForEvent('page'), d.locator('button', { hasText: 'Ver prévia (PDF)' }).click()]);
+  await d.locator('.bal-prog', { hasText: 'Balancete montado: 25 folhas' }).waitFor({ timeout: 60000 });
+  const abertos = await ana.evaluate(() => window.__abertos);
+  afirmar(abertos.length === 1 && /^blob:/.test(abertos[0]), 'a prévia (com os lugares dos carimbos tracejados) abre o PDF numa nova aba');
+  await prev.close().catch(() => {});
+  await d.locator('button[type=submit]', { hasText: 'Montar e juntar ao processo' }).click();
+  const conf = ana.locator('dialog[open]', { hasText: 'aviso(s) na conferência' });
+  await Promise.race([conf.waitFor({ timeout: 60000 }).then(() => conf.locator('button[type=submit]').click()).catch(() => {}), ana.locator('dialog.dlg-balancete').waitFor({ state: 'detached', timeout: 60000 })]);
+  await ana.locator('dialog.dlg-balancete').waitFor({ state: 'detached', timeout: 60000 });
+  await toast(ana, 'Balancete montado e juntado ao processo');
+  const aM = await esperar(async () => (await arquivosDe(IDM)).find((x) => x.montagem));
+  const mm = aM.montagem;
+  afirmar(aM.arquivo === 'balancete-12-2026-fms.pdf' && aM.tramite === null && mm.capa === 1 && mm.folhas === 25 && mm.docs.length === 16 && mm.docs[0].ini === 2 && mm.docs[15].tipo === 'outros' && mm.docs[15].carimbo === false,
+    'o balancete montado é anexado (capa + 24 folhas), com o índice dos documentos gravado no anexo');
+  const carimbados = mm.docs.filter((x) => x.carimbo);
+  afirmar(carimbados.length === 12 && !carimbados.some((x) => /^extrato_(investimentos|cc)$/.test(x.tipo)), 'levam carimbo os 12 relatórios contábeis; os extratos do banco, a capa e os outros documentos não');
+  const rsv = aM.reservas;
+  afirmar(rsv.length === 2 && rsv[0].uid === ELISA.uid && rsv[1].uid === ANA.uid && rsv.every((r) => r.pos.length === 12)
+    && rsv.every((r) => r.pos.map((q) => q.p).join() === carimbados.map((x) => x.fim - 1).join()),
+    'os lugares dos carimbos da ordenadora e da contadora são reservados na última folha de cada relatório');
+  afirmar(rsv[0].pos.every((q, i) => q.x + q.w <= rsv[1].pos[i].x && Math.abs(q.y + q.h / 2 - (rsv[1].pos[i].y + rsv[1].pos[i].h / 2)) < 1),
+    'em cada folha, o carimbo da ordenadora fica à esquerda do da contadora, lado a lado: ' + JSON.stringify(rsv.map((r) => r.pos)));
+  // os lugares ficam no espaço em branco, logo abaixo do conteúdo da última folha
+  const porArq = Object.fromEntries(fontesBal.map(([nome]) => [nome, pdfsBal[nome]]));
+  const abaixo = carimbados.every((x, i) => { const g = porArq[x.arquivo]; return g && rsv.every((r) => r.pos[i].y >= g.fim && r.pos[i].y + r.pos[i].h <= (g.paisagem ? 595 : 842) - 30); });
+  afirmar(abaixo, 'cada carimbo reservado fica abaixo do fim do conteúdo e acima do rodapé da folha: ' + carimbados.map((x) => x.arquivo + ' ' + Math.round(porArq[x.arquivo].fim)).join(', '));
+  // o PDF guardado: capa com o índice, as folhas de cada documento e o texto pesquisável
+  const partesM = (await listar(`/fluxos/${IDM}/arquivos/${aM.id}/partes`)).sort((a, b) => +a.name.split('/p').pop() - +b.name.split('/p').pop()).map((x) => Buffer.from(x.fields.dados.bytesValue, 'base64'));
+  const bytesM = Buffer.concat(partesM);
+  afirmar(sha(bytesM) === aM.sha256 && (await PDFLIB.PDFDocument.load(bytesM)).getPageCount() === 25, 'o PDF montado guardado no servidor confere com o hash e tem 25 folhas');
+  const txtMont = await pdfTexto(bytesM, 'fluxos-balancete-montado.pdf');
+  if (txtMont) afirmar(/BALANCETE MENSAL/.test(txtMont) && /dezembro de 2026/.test(txtMont) && /Folha de conciliação bancária/.test(txtMont) && /7890-1/.test(txtMont) && /Outros documentos: scan-0017/.test(txtMont) && /NOTA DE ESCLARECIMENTO FICTICIA/.test(txtMont),
+    'a capa traz a competência e o índice (documentos, contas e folhas), e os documentos seguem depois dela');
+  else ok('(pdftotext indisponível: conferência do texto do balancete montado dispensada)');
+  await cardAnexos.locator('.lista-anexos > li', { hasText: 'balancete-12-2026-fms.pdf' }).locator('.help', { hasText: 'Balancete montado na plataforma' }).waitFor();
+  ok('o cartão Anexos resume a montagem (documentos, folhas e quem tem carimbo reservado)');
+
+  // a contadora assina: o carimbo vai em todas as folhas reservadas, com uma só senha
+  const liM = (page) => page.locator('.lista-anexos > li', { hasText: 'balancete-12-2026-fms.pdf' });
+  await liM(ana).locator('button', { hasText: 'Visualizar' }).click();
+  await vis.locator('.vis-folha').nth(24).waitFor();
+  await vis.locator('.vis-aba', { hasText: /^Assinar$/ }).click();
+  await vis.locator('.vis-reservas', { hasText: 'foram reservados 12 lugar(es)' }).waitFor();
+  await esperar(async () => (await vis.locator('.vis-marca.nova.assinatura').count()) === 12);
+  afirmar((await vis.locator('.vis-local', { hasText: '12 folhas' }).count()) === 1, 'no visualizador, o carimbo da contadora aparece nos 12 lugares reservados antes de assinar');
+  await foto(ana, '42-balancete-reservas');
+  await vis.locator('.vis-painel input[type=password]').fill(ANA.senha);
+  await vis.locator('.vis-painel button', { hasText: 'Assinar com a senha' }).click();
+  await toast(ana, 'Documento assinado');
+  await aguardarSeq(IDM, 1);
+  const exM = JSON.parse((await tramitesDe(IDM)).find((t) => t.seq === 1).extraJSON).assina;
+  const lugaresAna = [exM.pos].concat(exM.mais.map(([p, x, y, w, h]) => ({ p, x, y, w, h })));
+  afirmar(exM.mais.length === 11 && lugaresAna.every((q, i) => q.p === rsv[1].pos[i].p && Math.abs(q.x - rsv[1].pos[i].x) <= 1 && Math.abs(q.y - rsv[1].pos[i].y) <= 1),
+    'uma só assinatura (um trâmite, uma senha) leva o carimbo da contadora aos 12 lugares reservados para ela');
+  await esperar(async () => (await vis.locator('.vis-marca.assinatura:not(.nova)').count()) === 12);
+  await vis.locator('.vis-aba', { hasText: /^Assinaturas$/ }).click();
+  afirmar((await vis.locator('.vis-lista li', { hasText: ANA.nome }).count()) === 1 && (await vis.locator('.vis-lista li', { hasText: 'folhas ' + rsv[1].pos.map((q) => q.p + 1).join(', ') }).count()) === 1,
+    'a lista mostra a assinatura uma vez só, com as folhas em que o carimbo foi posto');
+  await vis.locator('button', { hasText: '✕ Fechar' }).click();
+  await liM(ana).locator('.anexo-assin', { hasText: 'em 12 folhas' }).waitFor();
+
+  // envio à ordenadora (pedido marcado pelo roteiro); ela assina em lote, nos lugares dela
+  await barra(ana, 'Enviar').click();
+  d = dialogo(ana);
+  await d.locator('.bloco-pedido input[name=pedirAssinatura]:checked').waitFor();
+  await assinar(ana, ANA.senha, 'Assinar e enviar');
+  await toast(ana, 'Processo enviado');
+  await aguardarSeq(IDM, 2);
+  await elisa.goto(BASE + '#/fluxos');
+  await elisa.locator('.pasta-assinar').click();
+  await linhaDe(elisa, IDM).locator('td.col-sel input').check();
+  await elisa.locator('.lote button.assinar-lote').click();
+  d = dialogo(elisa);
+  await d.locator('h2', { hasText: 'Assinar 1 documento(s)' }).waitFor();
+  await assinar(elisa, ELISA.senha, 'Assinar 1 documento(s)');
+  d = dialogo(elisa);
+  await d.locator('h2', { hasText: 'Assinatura em lote' }).waitFor();
+  await d.locator('button', { hasText: 'Fechar' }).click();
+  const tEM = await esperar(async () => (await tramitesDe(IDM)).find((t) => t.tipo === 'assinatura' && t.uid === ELISA.uid));
+  const exEM = JSON.parse(tEM.extraJSON).assina;
+  const lugaresEl = [exEM.pos].concat((exEM.mais || []).map(([p, x, y, w, h]) => ({ p, x, y, w, h })));
+  afirmar(lugaresEl.length === 12 && lugaresEl.every((q, i) => q.p === rsv[0].pos[i].p && Math.abs(q.x - rsv[0].pos[i].x) <= 1) && lugaresEl.every((q, i) => !sobrepoe(q, lugaresAna[i])),
+    'a ordenadora assina em lote e o carimbo dela vai aos 12 lugares reservados para ela, sem cobrir o da contadora');
+  // o PDF com as marcações tem as 24 marcas (12 de cada uma), e o PDF completo do processo lista cada assinatura uma vez
+  await ana.goto(BASE + '#/fluxos/' + IDM);
+  await liM(ana).locator('.anexo-assin', { hasText: `${ELISA.nome} (Ordenador de despesa), em 12 folhas` }).waitFor();
+  await liM(ana).locator('button', { hasText: 'Visualizar' }).click();
+  await esperar(async () => (await vis.locator('.vis-marca.assinatura:not(.nova)').count()) === 24);
+  await foto(ana, '43-balancete-assinado');
+  const marcado = await baixar(ana, async () => { await vis.locator('.menu-susp > button', { hasText: 'Baixar' }).click(); await ana.locator('.menu-susp-lista:not([hidden]) button', { hasText: 'PDF com as marcações' }).click(); });
+  const txtMarc = await pdfTexto(marcado.bytes, 'fluxos-balancete-marcado.pdf');
+  if (txtMarc) afirmar((txtMarc.match(/Assinado eletronicamente em/g) || []).length >= 24, 'o PDF com as marcações traz os 24 carimbos de assinatura (12 da ordenadora e 12 da contadora)');
+  else ok('(pdftotext indisponível: conferência do PDF com as marcações dispensada)');
+  await vis.locator('button', { hasText: '✕ Fechar' }).click();
 
   const inesperados = toastsErro.filter((t) => !/Senha incorreta/.test(t));
   afirmar(!inesperados.length, 'nenhum aviso de erro inesperado durante o roteiro' + (inesperados.length ? ': ' + inesperados.join(' | ') : ''));

@@ -121,15 +121,32 @@
       if (t.tipo === 'carimbo' && removidos.has(t.seq)) return;
       // assinatura com o carimbo da pessoa (desde 19/12/2026); as anteriores têm o selo “ASSINADO ELETRONICAMENTE”
       const carimbo = t.tipo === 'assinatura' && m.carimbo ? normalizarCarimbo(m.carimbo) : null;
-      l.push({
+      const marca = {
         tipo: t.tipo, seq: t.seq, t, uid: t.uid, nome: t.nome, cargo: t.cargo || '', papel: m.papel || '', instante: t.instante, codigo: m.codigo || '',
         pos: m.pos, titulo: m.titulo || '', linhas: m.linhas || [], cor: carimbo ? carimbo.cor : (m.cor || '#1F3864'), borda: m.borda !== false,
         qr: t.tipo === 'assinatura' ? (carimbo ? carimbo.qr : true) : !!m.qr, carimbo,
         modelo: m.modelo || '', sha256: m.sha256 || '',
-      });
+      };
+      // a mesma assinatura em várias folhas (as reservadas na montagem do balancete): uma marca por folha; as listas
+      // mostram só a primeira (repeticao = false), com todas as folhas em marca.folhas
+      const mais = t.tipo === 'assinatura' ? posicoesExtras(m.mais) : [];
+      marca.folhas = [m.pos.p].concat(mais.map((q) => q.p));
+      l.push(marca);
+      mais.forEach((q) => l.push(Object.assign({}, marca, { pos: q, repeticao: true })));
     });
     return l;
   }
+
+  /** Posições extras de uma assinatura (extra.assina.mais = [[p, x, y, w, h], …]). */
+  function posicoesExtras(mais) {
+    if (!Array.isArray(mais)) return [];
+    return mais.slice(0, MAX_MAIS).filter((q) => Array.isArray(q) && q.length === 5 && q.every((v) => Number.isFinite(Number(v))))
+      .map(([p, x, y, w, h]) => ({ p: Number(p), x: Number(x), y: Number(y), w: Number(w), h: Number(h) }))
+      .filter((q) => Number.isInteger(q.p) && q.p >= 0 && q.w > 0 && q.h > 0);
+  }
+  const MAX_MAIS = 100;
+  /** Posições extras compactas para o trâmite (pontos inteiros: cabem no limite de 4000 caracteres do extraJSON). */
+  const compactarMais = (l) => (l || []).slice(0, MAX_MAIS).map((q) => [q.p, Math.round(q.x), Math.round(q.y), Math.round(q.w), Math.round(q.h)]);
 
   /** Carimbos retirados (para a lista do visualizador): [{ seq retirado, t (trâmite da retirada) }]. */
   function retiradas(tramites) {
@@ -526,7 +543,7 @@
 
   RG.assinaturas = {
     novoCodigo, formatarCodigo, limparCodigo, codigoValido, urlConferencia, baseSite,
-    cancelados, pedidos, listaAssinar, pendentesDe, assinou, marcasDoArquivo, retiradas,
+    cancelados, pedidos, listaAssinar, pendentesDe, assinou, marcasDoArquivo, posicoesExtras, compactarMais, MAX_MAIS, retiradas,
     PAPEIS, VARIAVEIS, MODELOS_PADRAO, resolver, TAM_ASSINATURA, tamCarimbo, posicaoPadrao, limitar,
     qrModulos, qrSVG, desenharMarcas, dh, extraDe,
     CORES_TINTA, LETRAS, TAM_LINHA, BORDAS, MAX_LINHAS_CARIMBO, normalizarCarimbo, carimboPadrao, carimboParaGravar,
