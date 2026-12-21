@@ -9,7 +9,7 @@
  *  - PYHANKO: interpretador Python com o pyHanko instalado (ex.: PYHANKO=/caminho/venv/bin/python);
  *  - pdfsig, pdftotext e pdftoppm (poppler) e openssl, se instalados.
  *
- * Roteiro: relatório fictício no modo local; "Gerar PDF" sai em PDF/A-2b; "Assinar (ICP-Brasil)" gera a versão com um
+ * Roteiro: relatório fictício no modo local; "Gerar PDF" sai em PDF/A-2u; "Assinar (ICP-Brasil)" gera a versão com um
  * campo por signatário (o gestor só uma vez, na última linha em que aparece), assina o 1º campo, acusa o cancelamento,
  * o certificado de outra pessoa (descartado) e a assinatura que não confere, avisa ao fechar sem baixar; a página
  * pública #/assinar abre o PDF baixado, mostra a 1ª assinatura e assina o 2º campo com o outro titular; o arquivo final
@@ -55,13 +55,13 @@ function ok(cond, msg) {
 }
 const temComando = (c) => { try { execSync(`command -v ${c}`, { stdio: 'ignore' }); return true; } catch (e) { return false; } };
 
-/** Valida o PDF/A-2b no veraPDF (se VERAPDF estiver definido). */
+/** Valida o PDF/A-2u no veraPDF (se VERAPDF estiver definido). */
 function veraPDF(arq, rotulo) {
   if (!process.env.VERAPDF) { console.log(`  (VERAPDF não definido: validação PDF/A de ${rotulo} pulada)`); return; }
   let saida = '';
-  try { saida = execSync(`${process.env.VERAPDF} --flavour 2b --format mrr "${arq}"`, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 }); } catch (e) { saida = e.stdout || ''; }
+  try { saida = execSync(`${process.env.VERAPDF} --flavour 2u --format mrr "${arq}"`, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 }); } catch (e) { saida = e.stdout || ''; }
   const falhas = [...saida.matchAll(/<rule [^>]*status="failed"[^>]*clause="([^"]+)"|<rule [^>]*clause="([^"]+)"[^>]*status="failed"/g)].map((m) => m[1] || m[2]);
-  ok(/isCompliant="true"/.test(saida), `${rotulo}: veraPDF confirma PDF/A-2b${falhas.length ? ` (falhas: ${falhas.join(', ')})` : ''}`);
+  ok(/isCompliant="true"/.test(saida), `${rotulo}: veraPDF confirma PDF/A-2u${falhas.length ? ` (falhas: ${falhas.join(', ')})` : ''}`);
 }
 
 /** Confere cada assinatura fora do navegador (openssl cms com a AC de teste). */
@@ -109,6 +109,8 @@ async function relatorioFicticio(page) {
     r.config.logo = { data: c.toDataURL('image/png'), w: 120, h: 120, type: 'png' };
     r.declaracao.nome = 'Pessoa de Teste';
     r.declaracao.cargo = 'Secretária Municipal';
+    // Hífen entre letras em texto justificado (vira hífen inseparável no desenho; a busca precisa achar com o hífen comum).
+    r.s1.finalidades = 'Compete à Secretaria a auto-organização dos serviços e o envio ao e-Sfinge, com «aspas», “curvas”, § 2º e 1ª.';
     r.s8.assinaturas = [
       { nome: 'Pessoa de Teste', cargo: 'Secretária Municipal' },
       { nome: 'Outra Pessoa Fictícia', cargo: 'Contador – CRC/MS 000000/O-0' },
@@ -132,8 +134,8 @@ async function main() {
   try {
     S = await Simulado.iniciar();
 
-    // 1) "Gerar PDF" sai em PDF/A-2b
-    console.log('1. Gerar PDF em PDF/A-2b');
+    // 1) "Gerar PDF" sai em PDF/A-2u
+    console.log('1. Gerar PDF em PDF/A-2u');
     let ctx = await browser.newContext({ viewport: { width: 1200, height: 900 }, ignoreHTTPSErrors: true, acceptDownloads: true });
     let page = await ctx.newPage();
     vigiar(page);
@@ -148,10 +150,16 @@ async function main() {
     const pdfa = fs.readFileSync(arqPdf);
     const txtA = pdfa.toString('latin1');
     ok(txtA.startsWith('%PDF-1.7'), 'o PDF gerado é PDF 1.7');
-    ok(/<pdfaid:part>2<\/pdfaid:part>/.test(txtA) && /<pdfaid:conformance>B<\/pdfaid:conformance>/.test(txtA), 'metadados XMP com a identificação PDF/A-2b');
+    ok(/<pdfaid:part>2<\/pdfaid:part>/.test(txtA) && /<pdfaid:conformance>U<\/pdfaid:conformance>/.test(txtA), 'metadados XMP com a identificação PDF/A-2u');
     ok(/\/OutputIntents/.test(txtA) && /GTS_PDFA1/.test(txtA), 'intenção de saída (perfil de cor sRGB) presente');
     ok(/\/ID\s*\[/.test(txtA), 'identificador do arquivo (/ID) presente');
     veraPDF(arqPdf, '"Gerar PDF"');
+    if (temComando('pdftotext')) {
+      const texto = execFileSync('pdftotext', [arqPdf, '-'], { encoding: 'utf8' });
+      ok(/Relatório de Gestão/i.test(texto) && /exercício/.test(texto) && /Fictícia/i.test(texto), 'o texto é pesquisável, com os acentos (pdftotext)');
+      const plano = texto.replace(/\s+/g, ' ');
+      ok(plano.includes('auto-organização') && plano.includes('e-Sfinge') && !texto.includes('\u2011'), 'a palavra com hífen é achada com o hífen comum (o inseparável do desenho vale como hífen)');
+    }
 
     // 2) versão para assinatura e 1ª assinatura no editor
     console.log('2. Assinar (ICP-Brasil) no editor');
@@ -270,6 +278,10 @@ async function main() {
     const brs = conferirAssinaturas(b2, S.pasta, 'PDF final');
     ok(brs.length === 2 && brs[0][2] + brs[0][3] === b1.length && brs[1][2] + brs[1][3] === b2.length, 'cada assinatura cobre a versão do arquivo em que foi feita');
     veraPDF(arq2, 'PDF com duas assinaturas');
+    if (temComando('pdftotext')) {
+      const texto = execFileSync('pdftotext', [arq2, '-'], { encoding: 'utf8' });
+      ok((texto.match(/DOCUMENTO ASSINADO DIGITALMENTE/g) || []).length >= 2 && /validar\.iti\.gov\.br/.test(texto), 'o texto dos carimbos das assinaturas também é pesquisável');
+    }
     if (temComando('pdfsig')) {
       let out = '';
       try { out = execFileSync('pdfsig', [arq2], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }); } catch (e) { out = e.stdout || ''; }

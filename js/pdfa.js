@@ -1,10 +1,12 @@
 /*
- * PDF/A-2b (ISO 19005-2, nível B) para o relatório de gestão, exigido pelo TCE-MS para os documentos da prestação de
- * contas. O pdfmake já embute as fontes (Roboto); falta o que o PDF/A acrescenta ao PDF comum, feito aqui com o
- * pdf-lib: metadados XMP (com a identificação PDF/A) coerentes com o dicionário Info, a intenção de saída (OutputIntent)
- * com o perfil de cor sRGB, o identificador do arquivo (/ID), anotações marcadas para impressão e cabeçalho PDF 1.7.
+ * PDF/A-2u (ISO 19005-2, nível U: o nível B mais o texto pesquisável, com cada letra ligada ao seu caractere Unicode)
+ * para o relatório de gestão, exigido pelo TCE-MS para os documentos da prestação de contas. O pdfmake já embute as
+ * fontes (Roboto) com o mapa de texto (ToUnicode); falta o que o PDF/A acrescenta ao PDF comum, feito aqui com o
+ * pdf-lib: metadados XMP (com a identificação PDF/A) coerentes com o dicionário Info, a intenção de saída
+ * (OutputIntent) com o perfil de cor sRGB, o identificador do arquivo (/ID), anotações marcadas para impressão,
+ * o hífen inseparável lido como hífen comum (hifenPesquisavel) e cabeçalho PDF 1.7.
  * A parte 2 (e não a 1) porque o brasão em PNG pode ter transparência, que o PDF/A-1 não admite.
- * Conferido com o validador veraPDF (perfil PDF/A-2B). O arquivo sai sem fluxos de objetos (object streams), para as
+ * Conferido com o validador veraPDF (perfil PDF/A-2U). O arquivo sai sem fluxos de objetos (object streams), para as
  * assinaturas digitais poderem ser acrescentadas depois por atualização incremental (RG.icp).
  *
  * RG.pdfa.converter(bytes, { titulo, autor, assunto, palavras, criador }) → Promise<Uint8Array>
@@ -39,7 +41,7 @@
       ' <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">',
       '  <rdf:Description rdf:about="" xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/">',
       '   <pdfaid:part>2</pdfaid:part>',
-      '   <pdfaid:conformance>B</pdfaid:conformance>',
+      '   <pdfaid:conformance>U</pdfaid:conformance>',
       '  </rdf:Description>',
       '  <rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/">',
       '   <dc:format>application/pdf</dc:format>',
@@ -69,7 +71,41 @@
     return Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('').toUpperCase();
   }
 
-  /** Acrescenta ao PDFDocument aberto o que o PDF/A-2b exige (não salva). */
+  /**
+   * No texto justificado o render-pdf troca o hífen entre letras pelo hífen inseparável (U+2011), por causa do
+   * pdfmake ("Ressalta- se"). O desenho fica, mas no mapa de texto (ToUnicode) das fontes ele passa a valer como hífen
+   * comum (U+002D): sem isso, a busca por "auto-organização" ou "e-Sfinge" não acha a palavra, e o texto copiado
+   * leva o caractere especial.
+   */
+  function hifenPesquisavel(doc) {
+    const L = window.PDFLib;
+    const ctx = doc.context;
+    const feitos = new Set();
+    for (const [, obj] of ctx.enumerateIndirectObjects()) {
+      if (!(obj instanceof L.PDFDict) || obj.get(L.PDFName.of('Type')) !== L.PDFName.of('Font')) continue;
+      const ref = obj.get(L.PDFName.of('ToUnicode'));
+      if (!(ref instanceof L.PDFRef) || feitos.has(ref.toString())) continue;
+      feitos.add(ref.toString());
+      const st = ctx.lookup(ref);
+      if (!(st instanceof L.PDFRawStream)) continue;
+      let txt = '';
+      try {
+        const b = L.decodePDFRawStream(st).decode();
+        for (let i = 0; i < b.length; i += 0x8000) txt += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000));
+      } catch (e) { continue; }
+      // Só nos valores (entre colchetes do bfrange e no destino do bfchar), nunca nos códigos das letras.
+      const trocar = (s) => s.replace(/(<|\s)2011(?=[>\s])/gi, '$1002d');
+      const novo = txt
+        .replace(/\[([^\]]*)\]/g, (m, dentro) => '[' + trocar(dentro) + ']')
+        .replace(/(beginbfchar[\s\S]*?endbfchar)/g, (bloco) => bloco.replace(/(<[0-9a-f]+>\s+)<([0-9a-f\s]+)>/gi, (m, src, dst) => src + trocar('<' + dst + '>')));
+      if (novo === txt) continue;
+      const bytes = new Uint8Array(novo.length);
+      for (let i = 0; i < novo.length; i++) bytes[i] = novo.charCodeAt(i) & 0xff;
+      ctx.assign(ref, ctx.flateStream(bytes));
+    }
+  }
+
+  /** Acrescenta ao PDFDocument aberto o que o PDF/A-2u exige (não salva). */
   function aplicar(doc, o) {
     o = o || {};
     const { PDFName, PDFString, PDFHexString, PDFNumber, PDFDict, PDFHeader } = window.PDFLib;
@@ -131,6 +167,8 @@
     const form = cat.lookup(PDFName.of('AcroForm'));
     if (form instanceof PDFDict) form.delete(PDFName.of('NeedAppearances'));
 
+    hifenPesquisavel(doc);
+
     if (!ctx.trailerInfo.ID) {
       const id = hexAleatorio(16);
       ctx.trailerInfo.ID = ctx.obj([PDFHexString.of(id), PDFHexString.of(id)]);
@@ -141,7 +179,7 @@
 
   const salvar = (doc) => doc.save({ useObjectStreams: false, addDefaultPage: false, updateFieldAppearances: false });
 
-  /** Converte o PDF gerado pelo pdfmake em PDF/A-2b. */
+  /** Converte o PDF gerado pelo pdfmake em PDF/A-2u. */
   async function converter(bytes, o) {
     const doc = await window.PDFLib.PDFDocument.load(bytes, { updateMetadata: false });
     aplicar(doc, o);

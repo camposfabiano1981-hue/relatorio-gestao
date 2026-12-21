@@ -150,22 +150,24 @@
               stack: [linha, { text: (a.nome || '').toUpperCase(), bold: true, margin: [0, 2, 0, 0] }, { text: a.cargo || '' }],
             };
           };
-          // Local/data fica no mesmo bloco inquebrável que a primeira linha de assinaturas.
           const local = b.local ? [{ text: b.local, alignment: 'right', margin: [0, 0, 0, 72] }] : [];
-          // Na versão para assinatura, o bloco não é "inquebrável" (dentro dele o pdfmake informa a posição do bloco, e
-          // não a de cada linha): leva um id, e o pageBreakBefore o passa inteiro para a página seguinte se ele se dividir.
-          const inteiro = (no) => (campos ? Object.assign(no, { id: `rg-bloco-${++nAssin}` }) : Object.assign(no, { unbreakable: true }));
-          if (b.items.length === 1) {
-            emit(inteiro({ stack: local.concat(sign(b.items[0], '_______________________________________________', CONTENT_W)) }), false);
-            break;
-          }
+          const linhas = [];
+          // Cada linha de assinaturas também tem id: se o grupo for maior que a folha, a linha que se dividiria passa
+          // inteira para a seguinte (pageBreakBefore).
+          const fileira = (no) => Object.assign(no, { id: `rg-linha-${++nAssin}` });
+          if (b.items.length === 1) linhas.push(fileira(sign(b.items[0], '_______________________________________________', CONTENT_W)));
           // Várias assinaturas: duas por linha.
-          for (let i = 0; i < b.items.length; i += 2) {
+          for (let i = 0; b.items.length > 1 && i < b.items.length; i += 2) {
             const itens = b.items.slice(i, i + 2);
             const pair = itens.map((a) => sign(a, '___________________________________', itens.length === 2 ? (CONTENT_W - 24) / 2 : CONTENT_W));
             const row = pair.length === 2 ? { columns: pair, columnGap: 24 } : pair[0];
-            emit(inteiro({ stack: (i ? [] : local).concat(row), margin: [0, i ? (campos ? 66 : 40) : 0, 0, 0] }), false);
+            linhas.push(fileira({ stack: [row], margin: [0, i ? (campos ? 66 : 40) : 0, 0, 0] }));
           }
+          // Local/data e todas as linhas de assinatura formam um bloco só, para nenhuma assinatura ficar sozinha numa
+          // folha. O bloco não é "inquebrável": o pdfmake some com um bloco inquebrável maior que a folha e, dentro dele,
+          // informa a posição do bloco, e não a de cada linha (a versão para assinatura precisa dela). Leva um id, e o
+          // pageBreakBefore o passa inteiro para a folha seguinte se ele se dividir.
+          emit({ id: `rg-bloco-${++nAssin}`, stack: local.concat(linhas) }, false);
           break;
         }
         default: break;
@@ -194,13 +196,15 @@
           Object.assign({ text: `Página ${page} de ${pages}`, alignment: 'center' }, small),
         ],
       }),
-      // Títulos seguidos de tabelas/listas longas (não agrupados) não começam no pé da página.
+      // Títulos seguidos de tabelas/listas longas (não agrupados) não começam no pé da página, e o bloco de
+      // assinaturas (ou, se ele for maior que a folha, a linha de assinaturas) dividido entre duas folhas passa
+      // inteiro para a seguinte, se já não começa no alto da folha.
       // (Na versão para assinatura, guarda também a posição das linhas de assinatura: cada nó é avaliado uma vez,
       // e os que vêm antes de uma quebra inserida não mudam de lugar nas passadas seguintes.)
       pageBreakBefore: (node) => {
-        if (campos && node.id && node.startPosition) {
-          posicoes[node.id] = Object.assign({}, node.startPosition);
-          if (/^rg-bloco-/.test(node.id) && node.pageNumbers.length > 1) return true;
+        if (node.id && node.startPosition) {
+          if (campos) posicoes[node.id] = Object.assign({}, node.startPosition);
+          if (/^rg-(bloco|linha)-/.test(node.id) && node.pageNumbers.length > 1 && node.startPosition.verticalRatio > 0.02) return true;
         }
         return !!node.headlineLevel && node.startPosition.verticalRatio > 0.85;
       },
@@ -222,7 +226,7 @@
 
   const metadados = (doc) => ({ titulo: doc.title, assunto: 'Relatório de Gestão – Anexo II da Prestação de Contas Anual', criador: 'Relatório de Gestão – Anexo II' });
 
-  /** PDF do relatório em PDF/A-2b (exigência do TCE-MS para os documentos da prestação de contas). */
+  /** PDF do relatório em PDF/A-2u (exigência do TCE-MS para os documentos da prestação de contas). */
   async function render(doc) {
     const bytes = await bruto(doc);
     return new Blob([await RG.pdfa.converter(bytes, metadados(doc))], { type: 'application/pdf' });

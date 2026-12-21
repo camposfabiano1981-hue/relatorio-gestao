@@ -1,7 +1,7 @@
 /*
  * Assinatura do relatório de gestão com certificado digital ICP-Brasil, pelo Assinador SERPRO, dentro da plataforma.
  *
- * O PDF do relatório sai em PDF/A-2b (RG.pdfa) com um campo de assinatura reservado para cada signatário (o gestor
+ * O PDF do relatório sai em PDF/A-2u (RG.pdfa) com um campo de assinatura reservado para cada signatário (o gestor
  * da declaração e as assinaturas das considerações finais; RG.renderPDFAssinatura). Cada pessoa assina o seu campo no
  * próprio computador, com o próprio certificado (token A3, cartão, A1 ou em nuvem); a assinatura é acrescentada no fim
  * do arquivo (atualização incremental, RG.icp.prepararCampo), de modo que as anteriores continuam válidas. Quem assina
@@ -257,7 +257,7 @@
       secao(2, 'O Assinador SERPRO', $assinador),
       secao(3, 'Os signatários', $lista, $msg),
       secao(4, 'Baixar e enviar', $saida),
-      h('p', { class: 'help conf-juridico' }, 'O PDF é PDF/A-2b, o formato de arquivamento exigido para a prestação de contas. A assinatura com certificado ICP-Brasil é a assinatura eletrônica qualificada (Lei 14.063/2020, art. 4º, III) e atende ao art. 10, § 1º, da Resolução TCE-MS nº 273/2025 (redação da Res. 283/2026). A plataforma confere a integridade e a assinatura de cada certificado, mas não a cadeia nem a revogação: a validação oficial é a do validar.iti.gov.br. Nada é gravado nem enviado a servidor.'));
+      h('p', { class: 'help conf-juridico' }, 'O PDF é PDF/A-2u (o texto pode ser pesquisado e copiado), o formato de arquivamento exigido para a prestação de contas. A assinatura com certificado ICP-Brasil é a assinatura eletrônica qualificada (Lei 14.063/2020, art. 4º, III) e atende ao art. 10, § 1º, da Resolução TCE-MS nº 273/2025 (redação da Res. 283/2026). A plataforma confere a integridade e a assinatura de cada certificado, mas não a cadeia nem a revogação: a validação oficial é a do validar.iti.gov.br. Nada é gravado nem enviado a servidor.'));
 
     desenharDoc();
     desenharLista();

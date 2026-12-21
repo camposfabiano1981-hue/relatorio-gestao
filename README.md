@@ -13,7 +13,7 @@ Funciona de dois modos:
 2. Clique em **Novo relatório** e escolha o tipo de entidade e o exercício. No modo online, o contador cria o relatório de cada UG, um a um ou em lote.
 3. Preencha as seções pelo menu lateral. Os textos-padrão já vêm adaptados ao tipo de entidade e podem ser editados.
 4. Antes de gerar o documento, confira a aba **Verificações**.
-5. Clique em **Gerar DOCX** ou **Gerar PDF** (o PDF sai em PDF/A-2b).
+5. Clique em **Gerar DOCX** ou **Gerar PDF** (o PDF sai em PDF/A-2u, com o texto pesquisável).
 6. Para assinar com certificado digital, clique em **Assinar (ICP-Brasil)** (veja "Assinatura digital do relatório", abaixo).
 
 ### Recursos
@@ -23,7 +23,7 @@ Funciona de dois modos:
 - **Marcadores** nos textos, como `{denominacao}`, `{exercicio}`, `{gestor}` e `{loa}`, são substituídos automaticamente.
 - **Orientações `[[...]]`:** trechos que precisam ser preenchidos pela unidade. Ficam destacados em amarelo no documento até serem substituídos.
 - **Verificações de consistência:** CNPJ inválido, programas executados abaixo de 100% sem justificativa, saldo de Restos a Pagar que não fecha, contradição entre os Termos de Fomento, Colaboração e Parceria (Seção IV) e a Seção VII, itens exigidos pelo Anexo II que faltam nos contratos de gestão (Seção VI) e nos termos de parceria (Seção VII), período dos responsáveis fora do exercício, entre outras. Lembra também que o relatório deve ser assinado digitalmente pelo dirigente máximo (art. 10, § 1º).
-- **PDF/A:** o **Gerar PDF** produz PDF/A-2b (ISO 19005-2), o formato de arquivamento de longo prazo: fontes embutidas, perfil de cor sRGB e metadados XMP. A conformidade foi conferida no validador veraPDF.
+- **PDF/A:** o **Gerar PDF** produz PDF/A-2u (ISO 19005-2, nível U), o formato de arquivamento de longo prazo: fontes embutidas, texto pesquisável e copiável (cada letra ligada ao seu caractere Unicode), perfil de cor sRGB e metadados XMP. A conformidade foi conferida no validador veraPDF.
 - **Assinatura digital do relatório (ICP-Brasil):** o botão **Assinar (ICP-Brasil)** gera a versão do PDF/A para assinatura, com um campo reservado para cada signatário (o gestor da declaração e as assinaturas das considerações finais; quem aparece duas vezes assina uma só) e assina pelo **Assinador SERPRO**, programa gratuito do Governo Federal que funciona com certificado A1, A3 (token ou cartão) ou em nuvem de qualquer autoridade certificadora da ICP-Brasil. Cada pessoa assina o seu campo no próprio computador: quem assinou baixa o PDF e o envia ao próximo, que abre a página **`#/assinar`** do site (sem login), escolhe o arquivo e assina o dele. Cada assinatura é acrescentada no fim do arquivo (atualização incremental), sem alterar o que já foi assinado, e o carimbo "Documento assinado digitalmente" aparece acima da linha de assinatura. A plataforma avisa quando o certificado é de outra pessoa e descarta a assinatura que não confere. Nada é gravado nem enviado a servidor. Antes de enviar ao TCE-MS, confira o arquivo no [validar.iti.gov.br](https://validar.iti.gov.br/).
 - **Textos de não ocorrência:** onde não houve nada a relatar (contingenciamento, Restos a Pagar, quadro próprio de pessoal, terceirização, benefícios previdenciários, diretoria e conselhos, cada quadro vazio da Seção IV, recomendações do controle interno, contrato de gestão e termos de parceria), basta marcar "não houve": entra um texto-padrão pronto, que pode ser editado ou restaurado. As Verificações listam essas declarações para conferência antes da aprovação.
 - **Organograma (Seção I › Estrutura Organizacional):** ligue "Incluir organograma" e escreva as unidades, uma por linha: autoridade do topo, quem fica ao lado (vice, conselho), assessoramento e controle, colunas de órgãos subordinados (com ou sem título) e administração indireta (fundações, autarquias, em linha tracejada). O desenho é montado sozinho, aparece numa prévia ao vivo e sai igual na pré-visualização, no PDF (vetorial) e no Word (SVG, com imagem PNG de reserva para versões antigas). Substitui a lista de unidades no documento e passa para o exercício seguinte. Em todos os relatórios de Corumbá/MS, o organograma já vem preenchido com a estrutura do Poder Executivo (Lei Complementar nº 287/2021, alterada pela Lei Complementar nº 349/2024), e o gerente de GAF ajusta o que for preciso. Vem ligado na administração direta e nas unidades do Executivo (fundos, fundações, autarquias, RPPS e empresas, que recebem um texto situando a unidade no organograma); na Câmara e em consórcio, que não integram o Executivo, vem desligado. Em outros municípios, vem só a moldura, que cada UG preenche.
@@ -106,7 +106,7 @@ js/builder.js           montagem do documento e verificações de consistência
 js/render-html.js       pré-visualização
 js/render-docx.js       geração do DOCX
 js/render-pdf.js        geração do PDF (e da versão com os campos de assinatura)
-js/pdfa.js              conversão do PDF em PDF/A-2b (metadados XMP, perfil de cor sRGB)
+js/pdfa.js              conversão do PDF em PDF/A-2u (metadados XMP, perfil de cor sRGB)
 js/assinar-relatorio.js assinatura do relatório com certificado ICP-Brasil (diálogo do editor e página #/assinar)
 js/editor.js            formulários e tabelas editáveis de cada seção
 js/diff.js              diferenças campo a campo (histórico), mesclagem e rótulos dos campos
