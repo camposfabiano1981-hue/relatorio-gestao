@@ -2145,6 +2145,39 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   afirmar(lidas.eliminacao === 'concA:55555-5 scpiA:55555-5 concB:66666-6 scpiB:66666-6', 'a conciliação digitalizada fica com a única conta a que falta conciliação: ' + lidas.eliminacao);
   afirmar(lidas.ambigua === 'scpiA:55555-5 scpiB:66666-6 concX:?', 'com duas contas possíveis, a rotina não adivinha: a conciliação fica sem conta, para a pessoa informar: ' + lidas.ambigua);
   afirmar(lidas.formatos === '12345-6 12345-6 12345-6 12345-6 12345-6 12345-6 12345-6 12345-6 12345-6 1234-X  ', 'os jeitos de escrever a conta são lidos, sem confundir com agência, data ou CNPJ: ' + lidas.formatos);
+  // extratos de outros bancos (2026-12-22: numa UG real, os do Bradesco e da Caixa foram para "Outros documentos")
+  const bancos = await ana.evaluate(() => {
+    const B = RG.balancete;
+    // modelo gravado no assunto antes de os outros bancos serem conhecidos (versão 1): é completado sozinho
+    const v1 = JSON.parse(JSON.stringify(B.MODELO_PADRAO)); v1.versao = 1;
+    v1.documentos.find((d) => d.id === 'extrato_cc').reconhecer = ['EXTRATO DE CONTA CORRENTE', 'EXTRATO DE CONTA', 'MEU BANCO'];
+    const m = B.normalizarModelo(v1);
+    const v2 = B.normalizarModelo(Object.assign({}, v1, { versao: 2 }));
+    let k = 0;
+    const tipo = (texto) => { const it = { id: 'b' + (++k), nome: 'b' + k, sha256: 'b' + k, textos: [texto], folhas: [{}], chave1: B.chave(texto), chaveTudo: B.chave(texto), tipo: 'outros', conta: '', incluir: true }; B.analisar([it], m); return Object.assign(it, { r: `${it.tipo}:${it.tipo === 'outros' ? '-' : it.conta || '?'}${it.parece ? ':parece' : ''}` }); };
+    const brad = tipo('Extrato (Últimos Lançamentos) FUNDO FICTICIO Data da operação: 17/12/2026 Agência | Conta Total Disponível 00123 | 0055555-5 0,00 Extrato de: Ag: 00123 | CC: 0055555-5 09/12/2026 SALDO ANTERIOR');
+    return {
+      rec: m.documentos.find((d) => d.id === 'extrato_cc').reconhecer.join('|'), v2: v2.documentos.find((d) => d.id === 'extrato_cc').reconhecer.length, versao: m.versao,
+      tipos: [brad.r,
+        tipo('Extrato Mensal / Por Período FUNDO FICTICIO Agência | Conta 00123 | 0055555-5 Saldo Aplic. Invest Fácil Fundo de Investimento').r,
+        tipo('GERENCIADOR CAIXA Extrato por período Cliente: FUNDO FICTICIO Conta: 0123 | 3703 | 000077777777-7 Mês: Novembro/2026 APLIC FUNDO INVESTIMENTO').r,
+        tipo('COOPERATIVA FICTICIA Extrato para conferência Agência 0123 Conta: 44444-4 Data Histórico Valor Saldo 03/11/2026').r,
+        tipo('Comprovante de Transação Bancária Agência: 0123 Conta: 88888-8 O lançamento consta no extrato de conta corrente').r,
+        tipo('COMUNICAÇÃO INTERNA Encaminho o extrato com o saldo e os lançamentos da Agência 0123 conta 44444-4').r].join(' '),
+      // digitalizado (OCR) com um algarismo mal lido, com outra conta e com os algarismos separados
+      ocr: ['Conta: 000512345673-9', 'Conta: 000598765432-1', 'Conta: 00051 2345678-9'].map((c) => {
+        const doc = (texto, o) => Object.assign({ id: 'o' + (++k), nome: 'o' + k, sha256: 'o' + k, textos: [texto], folhas: [{}], chave1: B.chave(texto), chaveTudo: 'o' + k, tipo: 'outros', conta: '', incluir: true }, o || {});
+        const l = [doc('FOLHA DE CONCILIAÇÃO BANCÁRIA Recurso CEF 000512345678-9 Banco 104 Conta 000512345678'), doc(`GERENCIADOR CAIXA Extrato por período ${c} Novembro/2026`, { ocr: { folhas: 1, confianca: 90, folha: 0 }, semTexto: true })];
+        B.analisar(l, m);
+        return `${l[1].conta}:${l[1].contaPor}:${B.conferir(l, m, {}).filter((x) => x.texto.includes('li na imagem')).length}`;
+      }).join(' '),
+      mes: [B.deOutroMes(brad, '2026-11', true), B.deOutroMes(brad, '2026-12', true), B.deOutroMes(brad, '2026-11')].join(' / '),
+    };
+  });
+  afirmar(bancos.versao === 2 && /^EXTRATO DE CONTA CORRENTE\|EXTRATO DE CONTA\|MEU BANCO\|EXTRATO ÚLTIMOS LANÇAMENTOS\|.*GERENCIADOR CAIXA/.test(bancos.rec) && bancos.v2 === 3, 'o modelo já gravado no assunto ganha os extratos do Bradesco e da Caixa, sem perder o que foi editado; depois de salvo, vale o que a pessoa deixou');
+  afirmar(bancos.tipos === 'extrato_cc:55555-5 extrato_cc:55555-5 extrato_cc:77777777-7 extrato_cc:44444-4:parece outros:- outros:-', 'extratos do Bradesco, da Caixa e de um banco desconhecido são reconhecidos; comprovante e comunicação que citam extrato, não: ' + bancos.tipos);
+  afirmar(bancos.ocr === '512345678-9:aproximada:1 598765432-1:imagem:1 512345678-9:citada:0', 'conta lida de imagem: o algarismo trocado é corrigido pela conciliação, com aviso; a que nenhum documento traz pede conferência; a com espaços é confirmada: ' + bancos.ocr);
+  afirmar(bancos.mes === 'dezembro de 2026 /  / ', 'o extrato tirado do banco só com o mês seguinte é apontado: ' + bancos.mes);
   // os saldos não são lidos nem comparados (retirado em 2026-12-22, a pedido do usuário: a diferença por valores retidos na
   // conciliação geraria questionamento). Aqui eles não batem de propósito na 7890-1, e nada pode aparecer sobre isso
   const RE_SALDO = /correspond[êe]ncia das contas|saldo|n[ãa]o confere|\bconfere\b(?! o ordenador)|pend[êe]ncia|4\.800,00|5\.000,00|10\.150,75|10\.250,75/i;
@@ -2335,6 +2368,46 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
     await campo.press('Enter');
     await esperar(async () => (await nomes()) === 'y1.pdf,z1.pdf,x9.pdf,y2.pdf,z2.pdf');
     afirmar((await campo.count()) === 0 && (await d.locator('input[aria-label="Conta de x9.pdf"]').inputValue()) === '66666-6', 'informada a conta, a conciliação passa para o começo da sequência dela: ' + (await nomes()));
+    for (const { name } of arqs) await d.locator(`button[aria-label="Tirar ${name} da lista"]`).click();
+    await d.locator('.bal-tabela', { hasText: 'Nenhum PDF escolhido ainda' }).waitFor();
+  }
+  // extrato do Bradesco (outro título) e extrato da Caixa digitalizado: só imagem, a 1ª folha deitada; lido por OCR
+  {
+    const digitalizado = async (folhas) => {
+      const jpgs = await ana.evaluate((fs_) => fs_.map(({ linhas, deitada }) => {
+        const c = document.createElement('canvas'); c.width = 1654; c.height = 2339;
+        const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.fillStyle = '#222';
+        if (deitada) { x.translate(0, c.height); x.rotate(-Math.PI / 2); }
+        x.font = '34px Arial, "Liberation Sans", sans-serif';
+        linhas.forEach((l, i) => x.fillText(l, 120, 160 + i * 62));
+        return c.toDataURL('image/jpeg', 0.8);
+      }), folhas);
+      const doc = await PDFLIB.PDFDocument.create();
+      for (const j of jpgs) { const im = await doc.embedJpg(j); doc.addPage([595, 842]).drawImage(im, { x: 0, y: 0, width: 595, height: 842 }); }
+      return Buffer.from(await doc.save());
+    };
+    const conc = (r, banco, cod) => ({ titulo: 'conc', cabecalho: ['FOLHA DE CONCILIAÇÃO BANCÁRIA', `Recurso ${r} Banco ${banco} Conta ${cod}`, 'Saldo em 30/11/2026 conforme extrato bancario'] });
+    const arqs = [
+      { name: 'c-bradesco.pdf', buffer: (await pdfBalancete(conc('BRADESCO S.A - C/C 55.555-5', '237', '55.555'))).buffer },
+      { name: 'c-caixa.pdf', buffer: (await pdfBalancete(conc('CEF 000512345678-9', '104', '000512345678'))).buffer },
+      { name: '55555 1712 banco.pdf', buffer: (await pdfBalancete({ titulo: 'ultimos', cabecalho: ['Extrato (Últimos Lançamentos)', 'Agência | Conta   00123 | 0055555-5', 'Extrato de: Ag: 00123 | CC: 0055555-5', '09/12/2026  SALDO ANTERIOR'] })).buffer },
+      { name: 'doc0001.pdf', buffer: await digitalizado([{ linhas: ['Fundação Fictícia de Teste', 'Corumbá, 30 de novembro de 2026', 'Assunto: Classificação de receita de patrocínio', 'Prezado Senhor,', 'Solicito a devida classificação orçamentária da receita referente ao patrocínio.', 'Atenciosamente,'] }]) },
+      { name: 'doc0002.pdf', buffer: await digitalizado([
+        { deitada: true, linhas: ['GERENCIADOR CAIXA', 'FUNDO FICTICIO DE TESTE', 'Agência: 00123  Conta: 00051 2345678-9', 'Saldo anterior ao período solicitado', 'Extrato no período de 01/11/2026 a 30/11/2026', 'NÃO CONSTA LANÇAMENTO NESTE PERÍODO'] },
+        { linhas: ['GERENCIADOR CAIXA', 'Extrato por período', 'Cliente: FUNDO FICTICIO DE TESTE', 'Conta: 0123 | 3703 | 000512345678-9', 'Mês: Novembro/2026', 'Período: 1 - 30', 'Não há lançamentos de extrato.'] }]) },
+    ].map((a) => Object.assign({ mimeType: 'application/pdf' }, a));
+    await d.locator('input[type=file]').setInputFiles(arqs);
+    await d.locator('.bal-prog', { hasText: 'Lendo a imagem do documento digitalizado' }).waitFor();
+    await d.locator('table.bal tbody tr').nth(4).waitFor({ timeout: 90000 });
+    const nomes = (await d.locator('table.bal tbody .bal-arq').allTextContents()).join();
+    afirmar(nomes === 'c-bradesco.pdf,55555 1712 banco.pdf,c-caixa.pdf,doc0002.pdf,doc0001.pdf', 'os extratos do Bradesco e da Caixa (este digitalizado, com a folha deitada) entram na sequência da conta de cada um: ' + nomes);
+    const lin = d.locator('table.bal tbody tr', { hasText: 'doc0002.pdf' });
+    afirmar((await lin.locator('input.bal-conta').inputValue()) === '512345678-9' && (await lin.locator('select').inputValue()) === 'extrato_cc' && (await lin.textContent()).includes('digitalizado, lido da imagem'),
+      'a conta do digitalizado sai certa mesmo com os algarismos separados na imagem, confirmada pela folha de conciliação');
+    const avisosB = await d.locator('.bal-avisos').textContent();
+    afirmar(avisosB.includes('“55555 1712 banco.pdf” parece ser de dezembro de 2026') && !avisosB.includes('“doc0002.pdf”') && avisosB.includes('1 documento(s) não reconhecido(s)') && avisosB.includes('“doc0001.pdf”'),
+      'a conferência aponta o extrato do mês errado e deixa a comunicação digitalizada nos outros documentos');
+    await foto(ana, '44-balancete-outros-bancos');
     for (const { name } of arqs) await d.locator(`button[aria-label="Tirar ${name} da lista"]`).click();
     await d.locator('.bal-tabela', { hasText: 'Nenhum PDF escolhido ainda' }).waitFor();
   }

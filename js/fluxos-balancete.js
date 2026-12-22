@@ -90,6 +90,13 @@
           $prog.textContent = `Lendo ${i + 1} de ${pdfs.length}: ${pdfs[i].name}…`;
           try { itens.push(await B.lerArquivo(pdfs[i])); } catch (e) { itens.push({ id: 'x' + Date.now() + i, nome: pdfs[i].name, tamanho: pdfs[i].size, erro: e.message || 'não foi possível ler', incluir: false, folhas: [], textos: [] }); }
         }
+        // digitalizados (só imagem): lê as primeiras folhas por OCR, no navegador, para reconhecer o documento e a conta
+        const imagens = itens.filter(B.ehImagem);
+        for (let i = 0; i < imagens.length; i++) {
+          $prog.textContent = `Lendo a imagem do documento digitalizado ${i + 1} de ${imagens.length}: ${imagens[i].nome}…`;
+          await B.lerImagem(imagens[i], modelo);
+        }
+        if (imagens.length) RG.ocr.encerrar();
         B.analisar(itens, modelo);
       } finally { ocupado = false; $prog.textContent = ''; }
       desenhar();
@@ -126,7 +133,7 @@
         const situacao = it.erro ? `não entra: ${it.erro}` : it.identico ? 'arquivo idêntico a outro' : it.repetido ? 'repetido (mesmo texto de outro)' : !it.incluir ? 'deixado de fora' : '';
         return h('tr', { class: n ? '' : 'bal-fora' },
           h('td', { class: 'num' }, n ? String(n) : '–'),
-          h('td', {}, h('div', { class: 'bal-arq' }, it.nome), h('div', { class: 'help' }, kb(it.tamanho || 0), situacao ? ` · ${situacao}` : '', !it.erro && it.tipoAuto === B.OUTROS.id && !it.tipoManual ? ' · não reconhecido' : '', it.tipoManual ? ' · escolhido à mão' : '', n && d.porConta && it.contaPor === 'eliminacao' && !it.contaManual ? ' · conta deduzida: confira' : '')),
+          h('td', {}, h('div', { class: 'bal-arq' }, it.nome), h('div', { class: 'help' }, kb(it.tamanho || 0), situacao ? ` · ${situacao}` : '', !it.erro && it.tipoAuto === B.OUTROS.id && !it.tipoManual ? ' · não reconhecido' : '', it.tipoManual ? ' · escolhido à mão' : '', it.ocr && !it.ocr.erro && it.ocr.confianca ? ' · digitalizado, lido da imagem' : '', n && d.porConta && it.contaPor === 'eliminacao' && !it.contaManual ? ' · conta deduzida: confira' : '')),
           h('td', {}, sel), h('td', {}, conta), h('td', { class: 'num' }, folhas),
           h('td', { class: 'num' }, n && assinantes.length && d.carimbo !== 'nenhum' ? (d.carimbo === 'todas' ? 'Todas' : 'Última') : '–'),
           h('td', { class: 'num' }, incl),
@@ -209,7 +216,7 @@
     const r = await UI.dialogo({
       titulo: 'Montar o balancete', largo: true, classe: 'dlg-balancete',
       corpo: [
-        h('p', { class: 'help' }, `Escolha todos os PDFs do mês, com qualquer nome. A plataforma reconhece cada documento pelo conteúdo, põe na ordem do modelo (${modelo.contas === 'tipo' ? 'com várias contas bancárias, agrupado por tipo: as folhas de conciliação, depois os extratos do SCPI e os do banco' : 'com várias contas bancárias, conta a conta: a folha de conciliação, o extrato contábil (SCPI) e o extrato do banco de cada conta'}), faz a capa com o índice das folhas e põe os carimbos do ordenador de despesa e do contador na última folha de cada relatório. A capa, os extratos bancários e os outros documentos não recebem carimbo. Nada é enviado enquanto você monta.`),
+        h('p', { class: 'help' }, `Escolha todos os PDFs do mês, com qualquer nome. A plataforma reconhece cada documento pelo conteúdo (lê também a imagem dos digitalizados), põe na ordem do modelo (${modelo.contas === 'tipo' ? 'com várias contas bancárias, agrupado por tipo: as folhas de conciliação, depois os extratos do SCPI e os do banco' : 'com várias contas bancárias, conta a conta: a folha de conciliação, o extrato contábil (SCPI) e o extrato do banco de cada conta'}), faz a capa com o índice das folhas e põe os carimbos do ordenador de despesa e do contador na última folha de cada relatório. A capa, os extratos bancários e os outros documentos não recebem carimbo. Nada é enviado enquanto você monta.`),
         $zona, $prog, $tabela, $avisos,
         h('div', { class: 'grid' }, h('label', { class: 'field wide' }, h('span', { class: 'lbl' }, 'Papel timbrado da capa'), selTimb)),
         $assin,
@@ -278,7 +285,7 @@
       docs.forEach((d, i) => {
         const rec = h('textarea', { rows: 2, maxlength: 1200, 'aria-label': `Textos que reconhecem ${d.nome}`, placeholder: 'Ex.: FOLHA DE CONCILIAÇÃO BANCÁRIA' });
         rec.value = d.reconhecer.join('\n');
-        rec.addEventListener('input', () => { d.reconhecer = rec.value.split('\n').map((x) => x.trim()).filter(Boolean).slice(0, 8); });
+        rec.addEventListener('input', () => { d.reconhecer = rec.value.split('\n').map((x) => x.trim()).filter(Boolean).slice(0, B.MAX_RECONHECER); });
         por($lista, h('div', { class: 'bal-doc-ed' },
           h('div', { class: 'passo-n' }, `Documento ${i + 1}`),
           h('input', { 'aria-label': `Nome do documento ${i + 1}`, value: d.nome, maxlength: 120, placeholder: 'Nome do documento (aparece no índice da capa)', oninput: (e) => { d.nome = e.target.value; } }),

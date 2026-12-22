@@ -2,7 +2,8 @@
  * Montagem do balancete mensal (modo online, Fluxos). O contador escolhe os PDFs extraídos do SCPI e os extratos do
  * banco, com qualquer nome de arquivo; a plataforma:
  *   1. lê o texto de cada PDF (pdf.js) e reconhece o documento pelo conteúdo, conforme o modelo do assunto
- *      (assunto.montagem; sem modelo, MODELO_PADRAO), e o número da conta bancária nos documentos "por conta";
+ *      (assunto.montagem; sem modelo, MODELO_PADRAO), e o número da conta bancária nos documentos "por conta"; o PDF
+ *      digitalizado (só imagem) é lido por OCR no próprio navegador (js/ocr.js);
  *   2. separa os arquivos idênticos (mesmo SHA-256) e os repetidos (mesmo texto em todas as folhas), que ficam de fora;
  *   3. ordena pelo modelo, conta a conta: a folha de conciliação, o extrato do SCPI e os extratos do banco de cada conta,
  *      depois os da conta seguinte (ou, se o modelo pedir, agrupado por tipo); os não reconhecidos vão ao fim, sem carimbo;
@@ -34,6 +35,16 @@
   const MAX_BYTES_MONTADO = 10500000; // limite do anexo do balancete (regras do Firestore)
   const MAX_POSICOES = 100; // posições reservadas por pessoa (a assinatura leva até 100 folhas: RG.assinaturas.MAX_MAIS)
 
+  const MAX_RECONHECER = 14; // textos que reconhecem cada documento
+
+  /**
+   * Títulos do extrato de conta corrente noutros bancos, além do Banco do Brasil (2026-12-22: os extratos do Bradesco e da
+   * Caixa iam para "Outros documentos"): Bradesco Net Empresa ("Extrato (Últimos Lançamentos)" e "Extrato Mensal / Por
+   * Período") e Gerenciador CAIXA ("Extrato por período" e "Extrato no período de…"). Os modelos gravados nos assuntos
+   * antes disso (versão 1) recebem estes textos em normalizarModelo.
+   */
+  const EXTRATOS_BANCOS = ['EXTRATO ÚLTIMOS LANÇAMENTOS', 'EXTRATO MENSAL POR PERÍODO', 'GERENCIADOR CAIXA + EXTRATO POR PERÍODO', 'GERENCIADOR CAIXA + EXTRATO NO PERÍODO', 'EXTRATO POR PERÍODO', 'EXTRATO NO PERÍODO'];
+
   /**
    * Modelo do balancete de Corumbá (UG com uma conta; com várias contas, os documentos "por conta" se repetem).
    * reconhecer: alternativas; numa alternativa, os termos separados por "+" precisam aparecer todos na 1ª folha.
@@ -42,14 +53,14 @@
    * formam um bloco, repetido conta a conta.
    */
   const MODELO_PADRAO = {
-    versao: 1,
+    versao: 2,
     contas: 'conta',
     documentos: [
       { id: 'disponibilidade', nome: 'Disponibilidade financeira', reconhecer: ['DISPONIBILIDADE FINANCEIRA'], porConta: false, junto: false, carimbo: 'ultima', obrigatorio: true },
       { id: 'conciliacao', nome: 'Folha de conciliação bancária', reconhecer: ['FOLHA DE CONCILIAÇÃO BANCÁRIA', 'CONCILIAÇÃO BANCÁRIA'], porConta: true, junto: false, carimbo: 'ultima', obrigatorio: true },
       { id: 'extrato_scpi', nome: 'Extrato bancário do período (SCPI)', reconhecer: ['EXTRATO BANCÁRIO DO PERÍODO'], porConta: true, junto: false, carimbo: 'ultima', obrigatorio: true },
       { id: 'extrato_investimentos', nome: 'Extrato de investimentos (banco)', reconhecer: ['INVESTIMENTOS FUNDOS', 'EXTRATO + INVESTIMENTO'], porConta: true, junto: false, carimbo: 'nenhum', obrigatorio: false },
-      { id: 'extrato_cc', nome: 'Extrato de conta corrente (banco)', reconhecer: ['EXTRATO DE CONTA CORRENTE', 'EXTRATO DE CONTA'], porConta: true, junto: true, carimbo: 'nenhum', obrigatorio: true },
+      { id: 'extrato_cc', nome: 'Extrato de conta corrente (banco)', reconhecer: ['EXTRATO DE CONTA CORRENTE', 'EXTRATO DE CONTA', ...EXTRATOS_BANCOS], porConta: true, junto: true, carimbo: 'nenhum', obrigatorio: true },
       { id: 'receita', nome: 'Comparativo da receita orçada com a arrecadada', reconhecer: ['COMPARATIVO DA RECEITA ORÇADA'], porConta: false, junto: false, carimbo: 'ultima', obrigatorio: true },
       { id: 'fin_paga', nome: 'Balancete financeiro – despesa paga', reconhecer: ['BALANCETE FINANCEIRO + DESPESA PAGA'], porConta: false, junto: false, carimbo: 'ultima', obrigatorio: true },
       { id: 'fin_empenhada', nome: 'Balancete financeiro – despesa empenhada', reconhecer: ['BALANCETE FINANCEIRO + DESPESA EMPENHADA'], porConta: false, junto: false, carimbo: 'ultima', obrigatorio: true },
@@ -66,9 +77,10 @@
   const txt = (v, max) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim().slice(0, max);
   const idDe = (nome) => txt(nome, 60).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40) || 'doc';
 
-  /** Modelo com valores válidos (venha do assunto, do editor ou do padrão). */
+  /** Modelo com valores válidos (venha do assunto, do editor ou do padrão). O da versão 1 ganha os extratos dos outros bancos. */
   function normalizarModelo(m) {
     const fonte = m && Array.isArray(m.documentos) && m.documentos.length ? m.documentos : MODELO_PADRAO.documentos;
+    const antigo = !(m && Number(m.versao) >= 2);
     const usados = new Set(['outros']);
     const documentos = [];
     fonte.slice(0, MAX_DOCS_MODELO).forEach((d, i) => {
@@ -79,7 +91,8 @@
       while (usados.has(id)) id = `${id.slice(0, 36)}_${i}`;
       usados.add(id);
       const reconhecer = (Array.isArray(d.reconhecer) ? d.reconhecer : String(d.reconhecer || '').split('\n'))
-        .map((x) => txt(x, 200)).filter((x) => chave(x)).slice(0, 8);
+        .map((x) => txt(x, 200)).filter((x) => chave(x)).slice(0, MAX_RECONHECER);
+      if (antigo && id === 'extrato_cc') EXTRATOS_BANCOS.forEach((x) => { if (reconhecer.length < MAX_RECONHECER && !reconhecer.some((y) => termos(y).join('+') === termos(x).join('+'))) reconhecer.push(x); });
       documentos.push({
         id, nome, reconhecer,
         porConta: !!d.porConta, junto: !!d.junto && documentos.length > 0,
@@ -87,7 +100,7 @@
         obrigatorio: !!d.obrigatorio,
       });
     });
-    return { versao: 1, contas: m && m.contas === 'tipo' ? 'tipo' : 'conta', documentos };
+    return { versao: 2, contas: m && m.contas === 'tipo' ? 'tipo' : 'conta', documentos };
   }
 
   // ---------- Texto ----------
@@ -106,7 +119,10 @@
    */
   function reconhecer(textoChave, modelo) {
     let melhor = { id: OUTROS.id, pontos: 0, empate: [] };
+    // o comprovante de pagamento cita o extrato ("consta no extrato de conta corrente"), mas não é um extrato
+    const comprovante = textoChave.slice(0, 300).includes('COMPROVANTE');
     modelo.documentos.forEach((d) => {
+      if (comprovante && /^extrato_/.test(d.id)) return;
       let pts = 0;
       d.reconhecer.forEach((alt) => {
         const ts = termos(alt);
@@ -117,6 +133,16 @@
       else if (pts === melhor.pontos) melhor.empate.push(d.id);
     });
     return melhor;
+  }
+
+  /**
+   * Extrato de um banco cujo título o modelo não conhece: a palavra "extrato" no alto da folha, saldo, lançamentos (ou
+   * histórico), agência e um número de conta. Cartas, ofícios e comprovantes que falam de extrato não entram.
+   */
+  function pareceExtrato(texto) {
+    const c = chave(texto), alto = c.slice(0, 400), s = plano(texto);
+    return alto.includes('EXTRATO') && c.includes('SALDO') && /LANCAMENTO|HISTORICO|MOVIMENT/.test(c) && /\bAG(?:ENCIA|\b)/.test(s) && numerosDeConta(s).length > 0
+      && !/COMPROVANTE|OFICIO|MEMORANDO|COMUNICACAOINTERNA|DESPACHO|SENHORA?|ATENCIOSAMENTE/.test(alto);
   }
 
   /**
@@ -237,18 +263,73 @@
     return item;
   }
 
+  const FOLHAS_OCR = 3; // folhas lidas de cada arquivo digitalizado
+  /** O arquivo começa por uma folha que é só imagem (digitalizado): para reconhecê-lo é preciso ler a imagem. */
+  const ehImagem = (it) => !it.erro && !it.ocr && it.folhas.length > 0 && chave(it.textos[0]).length <= 20;
+
+  /**
+   * Lê as primeiras folhas do arquivo digitalizado por OCR e guarda o texto em textos (it.ocr = { folhas, confianca }).
+   * Vai até a primeira folha com conteúdo (a de rosto pode ser um verso em branco); se ela for de um documento por conta,
+   * lê também as seguintes, em que o número da conta pode sair melhor. Se a leitura falhar, it.ocr leva { erro } e a
+   * pessoa escolhe o tipo na tabela, como antes.
+   */
+  async function lerImagem(it, modelo) {
+    it.ocr = { folhas: 0, confianca: 0 };
+    try {
+      let achou = false;
+      for (let i = 0; i < Math.min(FOLHAS_OCR, it.folhas.length); i++) {
+        if (chave(it.textos[i]).length > 20) { // a folha seguinte tem texto (a 1ª era um verso em branco ou uma imagem sem conteúdo)
+          if (!achou) { it.chave1 = chave(it.textos[i]); it.ocr.folha = i; it.ocr.confianca = 100; }
+          break;
+        }
+        const r = await RG.ocr.lerFolha(await it.pdfjs.getPage(i + 1));
+        it.textos[i] = r.texto;
+        it.ocr.folhas = i + 1;
+        if (!achou && chave(r.texto).length > 40) {
+          achou = true;
+          it.chave1 = chave(r.texto);
+          it.ocr.confianca = r.confianca;
+          it.ocr.folha = i; // a folha que diz o que é o documento
+          if (!docDoModelo(modelo, tipoPeloTexto(it, modelo).id).porConta) break;
+        }
+      }
+    } catch (e) {
+      it.ocr.erro = (e && e.message) || 'não foi possível ler a imagem';
+    }
+    return it;
+  }
+
+  /** Tipo do documento pela 1ª folha; se nenhum texto do modelo combina e parece um extrato de banco, o extrato do banco. */
+  function tipoPeloTexto(it, modelo) {
+    const r = reconhecer(it.chave1 || '', modelo);
+    if (r.id === OUTROS.id && modelo.documentos.some((d) => d.id === 'extrato_cc') && pareceExtrato(it.textos[(it.ocr && it.ocr.folha) || 0])) return { id: 'extrato_cc', pontos: 0, empate: [], parece: true };
+    return r;
+  }
+
   /** Reconhece o tipo e a conta de cada item pelo modelo (o que a pessoa escolheu à mão é mantido). */
   function reconhecerTodos(itens, modelo) {
     itens.forEach((it) => {
       if (it.erro) return;
-      const r = reconhecer(it.chave1 || '', modelo);
+      const r = tipoPeloTexto(it, modelo);
       it.tipoAuto = r.id;
       it.empate = r.empate;
-      it.contaAuto = contaDoTexto(it.textos[0] || '') || contaDoTexto(it.textos.join(' '));
+      it.parece = !!r.parece;
+      // na folha digitalizada um algarismo pode sair errado: a conta só vale direto se outro documento a confirmar
+      it.contaAuto = it.ocr ? '' : contaDoTexto(it.textos[0] || '') || contaDoTexto(it.textos.join(' '));
       it.contaPor = it.contaAuto ? 'texto' : '';
       if (!it.tipoManual) it.tipo = it.tipoAuto;
     });
     contasPorReferencia(itens, modelo);
+    // digitalizado sem confirmação: um algarismo mal lido é corrigido pela conta de outro documento que só difere por ele
+    // (com o dígito verificador, duas contas de verdade diferem em mais de um algarismo); senão, vale a lida, com alerta
+    const contas = new Set(itens.filter((it) => !it.erro && !it.ocr && docDoModelo(modelo, it.tipo).porConta).map((it) => (it.contaManual ? it.conta : it.contaAuto)).filter(Boolean));
+    itens.filter((it) => !it.erro && it.ocr && !it.contaAuto).forEach((it) => {
+      const lida = contaDoTexto(it.textos.join(' '));
+      const perto = Array.from(contas).filter((k) => lida && k.length === lida.length && k.split('').filter((x, i) => x !== lida[i]).length === 1);
+      it.contaLida = lida;
+      it.contaAuto = perto.length === 1 ? perto[0] : lida;
+      it.contaPor = !lida ? '' : perto.length === 1 ? 'aproximada' : 'imagem';
+    });
     itens.forEach((it) => { if (!it.erro && !it.contaManual) it.conta = it.contaAuto; });
   }
 
@@ -259,12 +340,27 @@
    * 3) o número no nome da conta no SCPI (contaDoNome).
    * Cada conta achada entra na procura seguinte: a do extrato do SCPI, achada pelo extrato do banco, liga o código dela
    * à folha de conciliação. (Antes era uma passada só, e a conciliação ficava sem conta, no fim da sequência.)
+   * O documento digitalizado (OCR) recebe a conta que outro documento traz (a conciliação, a disponibilidade financeira…) e
+   * que aparece na imagem, mesmo com os algarismos separados por espaços ("00012 345-6").
    */
   function contasPorReferencia(itens, modelo) {
     const alvo = itens.filter((it) => !it.erro && docDoModelo(modelo, it.tipo).porConta)
       .map((it) => { const s = plano(it.textos.join(' ')); return { it, s, codigos: new Set(s.match(/(?<![\d.,/-])\d{6,12}(?![\d.,/-])/g) || []) }; });
     const contaDe = (x) => (x.it.contaManual ? x.it.conta : x.it.contaAuto);
+    const citadas = new Set(); // todos os números com jeito de conta nos documentos com texto
+    if (alvo.some((x) => x.it.ocr)) itens.filter((it) => !it.erro && !it.ocr).forEach((it) => numerosDeConta(plano(it.textos.join(' '))).forEach((n) => { if (n.k.length >= 6) citadas.add(n.k); }));
+    const naImagem = (x, conhecidas) => {
+      const s = x.s.replace(/(?<=\d)[ .]+(?=\d)/g, '').replace(/\s*-\s*/g, '-');
+      for (const lista of [conhecidas, citadas]) {
+        const l = Array.from(lista).filter((k) => new RegExp(`${k}(?!\\d)`).test(s)).sort((a, b) => b.length - a.length);
+        const maior = l.filter((k) => !l.some((o) => o !== k && o.endsWith(k))); // "45-6" dentro de "12345-6" não conta
+        if (maior.length === 1) return [maior[0], 'citada'];
+        if (maior.length) return null;
+      }
+      return null;
+    };
     const procurar = (x, codigos, conhecidas) => {
+      if (x.it.ocr) return naImagem(x, conhecidas);
       const reCod = /\bCONTA\s*:?\s*(\d{6,12})(?![\d.,/-])|(?<![\d.,/-])(\d{6,12}) CONTA:/g; // no extrato do SCPI o rótulo vem depois
       let m;
       while ((m = reCod.exec(x.s))) {
@@ -288,7 +384,7 @@
       });
       let achou = null, quem = null;
       for (const x of falta) { achou = procurar(x, codigos, conhecidas); if (achou) { quem = x; break; } }
-      if (!achou) for (const x of falta) { const c = contaDoNome(x.s); if (c) { achou = [c, 'nome']; quem = x; break; } }
+      if (!achou) for (const x of falta) { const c = x.it.ocr ? '' : contaDoNome(x.s); if (c) { achou = [c, 'nome']; quem = x; break; } }
       if (!achou) return;
       quem.it.contaAuto = achou[0];
       quem.it.contaPor = achou[1];
@@ -393,16 +489,17 @@
   /**
    * O documento parece de um mês anterior à competência: cita só meses anteriores a ela (e talvez posteriores, como a
    * data em que foi emitido). Documentos sem mês (o comparativo anual da receita) ou que citam a competência passam.
+   * No extrato (extrato = true) vale também o que só cita meses posteriores: foi tirado do banco no período errado.
    */
-  function deOutroMes(it, competencia) {
+  function deOutroMes(it, competencia, extrato) {
     const m = /^(\d{4})-(\d{2})$/.exec(competencia || '');
     if (!m) return null;
     const alvo = Number(m[1]) * 12 + Number(m[2]);
     const l = mesesCitados(it);
     if (l.has(alvo)) return null;
     const antes = Array.from(l).filter((x) => x < alvo);
-    if (!antes.length) return null;
-    const x = Math.max(...antes);
+    if (!antes.length && !(extrato && l.size)) return null;
+    const x = antes.length ? Math.max(...antes) : Math.min(...l);
     const mes = ((x - 1) % 12) + 1, ano = Math.floor((x - 1) / 12);
     return `${MESES_EXT[mes - 1]} de ${ano}`;
   }
@@ -428,10 +525,13 @@
       } else if (deste.length > 1) av.push({ nivel: 'alerta', texto: `Há ${deste.length} documentos do tipo “${d.nome}”: confira se algum está sobrando.` });
     });
     ok.filter((it) => it.empate && it.empate.length && !it.tipoManual).forEach((it) => av.push({ nivel: 'alerta', texto: `“${it.nome}” combina com mais de um tipo do modelo; confira o tipo escolhido.` }));
-    ok.filter((it) => it.semTexto).forEach((it) => av.push({ nivel: 'alerta', texto: `“${it.nome}” não tem texto (parece digitalizado): escolha o tipo na tabela.` }));
+    ok.filter((it) => !it.tipoManual && (it.ocr ? it.ocr.erro || it.ocr.confianca < 60 : it.semTexto)).forEach((it) => av.push({ nivel: 'alerta', texto: `“${it.nome}” é digitalizado e não consegui ler a imagem${it.ocr && it.ocr.erro ? ` (${it.ocr.erro})` : ''}: escolha o tipo na tabela.` }));
+    ok.filter((it) => it.contaPor === 'imagem' && !it.contaManual && docDoModelo(modelo, it.tipo).porConta).forEach((it) => av.push({ nivel: 'alerta', texto: `“${it.nome}” é digitalizado: li na imagem a conta ${it.conta}, que nenhum outro documento traz. Confira o número.` }));
+    ok.filter((it) => it.contaPor === 'aproximada' && !it.contaManual && docDoModelo(modelo, it.tipo).porConta).forEach((it) => av.push({ nivel: 'alerta', texto: `“${it.nome}” é digitalizado: li na imagem a conta ${it.contaLida} e usei a ${it.conta}, que só difere por um algarismo. Confira.` }));
+    ok.filter((it) => it.parece && !it.tipoManual).forEach((it) => av.push({ nivel: 'info', texto: `“${it.nome}” parece o extrato de um banco que o modelo não conhece; ficou como “${docDoModelo(modelo, it.tipo).nome}”. Confira.` }));
     const outros = ok.filter((it) => it.tipo === OUTROS.id);
     if (outros.length) av.push({ nivel: 'info', texto: `${outros.length} documento(s) não reconhecido(s) vão ao fim, como “Outros documentos”, sem carimbo: ${outros.map((it) => `“${it.nome}”`).join(', ')}.` });
-    if (ctx.competencia) ok.forEach((it) => { const o = deOutroMes(it, ctx.competencia); if (o) av.push({ nivel: 'alerta', texto: `“${it.nome}” parece ser de ${o}, e não da competência ${compExtenso(ctx.competencia)}: confira.` }); });
+    if (ctx.competencia) ok.forEach((it) => { const o = deOutroMes(it, ctx.competencia, /^extrato_/.test(it.tipo)); if (o) av.push({ nivel: 'alerta', texto: `“${it.nome}” parece ser de ${o}, e não da competência ${compExtenso(ctx.competencia)}: confira.` }); });
     const assinam = ctx.assinantes || [];
     if (!assinam.length) av.push({ nivel: 'alerta', texto: 'A UG não tem ordenador de despesa nem contador definidos: o balancete sairá sem carimbos.' });
     else if (assinam.length < 2) av.push({ nivel: 'alerta', texto: `Só há carimbo de uma pessoa (${assinam[0].papel.toLowerCase()}): confira o ordenador de despesa e o contador da UG (página UGs).` });
@@ -581,7 +681,7 @@
       ctx.cnpj ? { text: `CNPJ ${ctx.cnpj}`, fontSize: 10, alignment: 'center', margin: [0, 0, 0, 2] } : null,
       ctx.processo ? { text: ctx.processo, fontSize: 10, alignment: 'center', color: '#555555', margin: [0, 0, 0, 2] } : null,
       { text: 'Documentos', bold: true, fontSize: 11, margin: [0, 12, 0, 4] },
-      { table: { headerRows: 1, widths: [24, '*', 62, 52, 44], body: [cab].concat(corpo) }, layout: { hLineColor: () => '#B0BEC5', vLineColor: () => '#B0BEC5', hLineWidth: () => 0.6, vLineWidth: () => 0.6 } },
+      { table: { headerRows: 1, dontBreakRows: true, widths: [24, '*', 62, 52, 44], body: [cab].concat(corpo) }, layout: { hLineColor: () => '#B0BEC5', vLineColor: () => '#B0BEC5', hLineWidth: () => 0.6, vLineWidth: () => 0.6 } },
       (ctx.assinantes || []).length ? {
         margin: [0, 12, 0, 0], fontSize: 9.5,
         text: [{ text: 'Assinam: ', bold: true }, ctx.assinantes.map((a) => `${a.nome} (${a.papel.toLowerCase()}${a.mao ? ', à mão, sobre o carimbo impresso' : ''})`).join(' e '),
@@ -830,9 +930,9 @@
   }
 
   RG.balancete = {
-    MODELO_PADRAO, OUTROS, CARIMBOS, ORDENS_CONTAS, MAX_ARQUIVOS, MAX_BYTES_MONTADO, MAX_POSICOES,
+    MODELO_PADRAO, OUTROS, CARIMBOS, MAX_RECONHECER, ORDENS_CONTAS, MAX_ARQUIVOS, MAX_BYTES_MONTADO, MAX_POSICOES,
     normalizarModelo, chave, plano, termos, reconhecer, contaDoTexto, contaDoNome, numerosDeConta, normalizarConta, contasPorReferencia,
-    lerArquivo, analisar, reconhecerTodos, marcarRepetidos, contasPorEliminacao, semConta, organizar, conferir, docDoModelo, mesesCitados, deOutroMes,
+    lerArquivo, ehImagem, lerImagem, pareceExtrato, analisar, reconhecerTodos, marcarRepetidos, contasPorEliminacao, semConta, organizar, conferir, docDoModelo, mesesCitados, deOutroMes,
     mapaDeTinta, posicionar, definicaoCapa, montar, previa, reservasDoAnexo, reservasDe, camposIcpDe, encaixar, compExtenso,
     carimboNoDocumento, codigoReservado, assinamDe, aMaoDe, ordenadorAMao, processoAMao,
   };
