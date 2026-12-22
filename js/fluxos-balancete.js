@@ -107,7 +107,7 @@
     $zona.addEventListener('drop', (e) => acrescentar(Array.from((e.dataTransfer && e.dataTransfer.files) || []).filter((f) => /\.pdf$/i.test(f.name) || f.type === 'application/pdf')));
 
     const opcoesTipo = (it) => [h('option', { value: B.OUTROS.id, selected: it.tipo === B.OUTROS.id || null }, `${B.OUTROS.nome} (sem carimbo)`)]
-      .concat(modelo.documentos.map((d) => h('option', { value: d.id, selected: it.tipo === d.id || null }, d.nome)));
+      .concat(modelo.documentos.map((d) => h('option', { value: d.id, selected: it.tipo === d.id || null }, d.fora ? `${d.nome} (fica de fora)` : d.nome)));
 
     /** Depois de mudar um tipo, uma conta ou o que entra: refaz o reconhecimento (uma conta informada ajuda a achar as outras). */
     function refazer() { B.analisar(itens, modelo); mudou(); desenhar(); }
@@ -130,7 +130,7 @@
           onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); e.target.blur(); } }, // Enter não envia o diálogo
         }) : h('span', { class: 'help' }, '–');
         const incl = h('input', { type: 'checkbox', checked: it.incluir || null, disabled: it.erro ? true : null, 'aria-label': `Incluir ${it.nome}`, onchange: (e) => { it.incluir = e.target.checked; it.incluirManual = true; refazer(); } });
-        const situacao = it.erro ? `não entra: ${it.erro}` : it.identico ? 'arquivo idêntico a outro' : it.repetido ? 'repetido (mesmo texto de outro)' : !it.incluir ? 'deixado de fora' : '';
+        const situacao = it.erro ? `não entra: ${it.erro}` : it.identico ? 'arquivo idêntico a outro' : it.repetido ? 'repetido (mesmo texto de outro)' : it.dispensado && !it.incluir ? 'fica de fora pelo modelo' : !it.incluir ? 'deixado de fora' : '';
         return h('tr', { class: n ? '' : 'bal-fora' },
           h('td', { class: 'num' }, n ? String(n) : '–'),
           h('td', {}, h('div', { class: 'bal-arq' }, it.nome), h('div', { class: 'help' }, kb(it.tamanho || 0), situacao ? ` · ${situacao}` : '', !it.erro && it.tipoAuto === B.OUTROS.id && !it.tipoManual ? ' · não reconhecido' : '', it.tipoManual ? ' · escolhido à mão' : '', it.ocr && !it.ocr.erro && it.ocr.confianca ? ' · digitalizado, lido da imagem' : '', n && d.porConta && it.contaPor === 'eliminacao' && !it.contaManual ? ' · conta deduzida: confira' : '')),
@@ -297,6 +297,7 @@
           h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: d.porConta || null, onchange: (e) => { d.porConta = e.target.checked; } }), 'Um por conta bancária', h('small', {}, ' (o número da conta é lido do documento)')),
           i > 0 ? h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: d.junto || null, onchange: (e) => { d.junto = e.target.checked; } }), 'Junto do documento anterior, conta a conta', h('small', {}, ' (ex.: o extrato de conta corrente logo depois do de investimentos da mesma conta)')) : null,
           h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: d.obrigatorio || null, onchange: (e) => { d.obrigatorio = e.target.checked; } }), 'Obrigatório', h('small', {}, ' (avisa quando falta; nos documentos por conta, avisa a conta que ficou sem ele)')),
+          h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: d.fora || null, onchange: (e) => { d.fora = e.target.checked; } }), 'Reconhecer, mas deixar fora do balancete', h('small', {}, ' (ex.: a listagem detalhada das ordens de pagamento, quando vai a simplificada)')),
           h('div', { class: 'passo-acoes' },
             h('button', { type: 'button', class: 'btn small', disabled: i === 0 || null, onclick: () => { docs.splice(i - 1, 0, docs.splice(i, 1)[0]); desenhar(); } }, '↑'),
             h('button', { type: 'button', class: 'btn small', disabled: i === docs.length - 1 || null, onclick: () => { docs.splice(i + 1, 0, docs.splice(i, 1)[0]); desenhar(); } }, '↓'),
@@ -310,9 +311,9 @@
       h('label', { class: 'field full' }, h('span', { class: 'lbl' }, 'Com várias contas bancárias, os documentos “um por conta bancária” seguidos na lista vão'), selContas),
       $lista,
       h('div', { class: 'pag-acoes' },
-        h('button', { type: 'button', class: 'btn', onclick: () => { if (docs.length >= 40) return; docs.push({ id: '', nome: '', reconhecer: [], porConta: false, junto: false, carimbo: 'ultima', obrigatorio: false }); desenhar(); } }, '+ Acrescentar documento'),
+        h('button', { type: 'button', class: 'btn', onclick: () => { if (docs.length >= 40) return; docs.push({ id: '', nome: '', reconhecer: [], porConta: false, junto: false, carimbo: 'ultima', obrigatorio: false, fora: false }); desenhar(); } }, '+ Acrescentar documento'),
         h('button', { type: 'button', class: 'btn', onclick: async () => {
-          if (!(await UI.confirmar('Voltar ao modelo padrão (o balancete de Corumbá, com os 12 documentos)? As alterações desta lista serão perdidas.', { ok: 'Voltar ao padrão' }))) return;
+          if (!(await UI.confirmar('Voltar ao modelo padrão (o balancete de Corumbá)? As alterações desta lista serão perdidas.', { ok: 'Voltar ao padrão' }))) return;
           docs.splice(0, docs.length, ...B.normalizarModelo(null).documentos);
           a.montagem.contas = 'conta'; selContas.value = 'conta';
           desenhar();

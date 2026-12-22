@@ -2014,21 +2014,21 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   // ===== 14. Montagem do balancete: PDFs reconhecidos pelo conteúdo, capa, ordem conta a conta e carimbos reservados =====
   console.log('Montagem do balancete: leitura dos PDFs, capa, ordem, lugares dos carimbos e assinatura em todas as folhas');
   const asM = await ler('/assuntos/balancete-mensal');
-  afirmar(asM.montagem && asM.montagem.contas === 'conta' && asM.montagem.documentos.length === 12 && asM.montagem.documentos[1].id === 'conciliacao' && asM.montagem.documentos[1].porConta === true
-    && asM.montagem.documentos[4].junto === true && asM.montagem.documentos[3].carimbo === 'nenhum', 'o assunto do balancete é instalado com o modelo da montagem (12 documentos; conciliação por conta; extratos do banco sem carimbo e juntos, conta a conta)');
+  afirmar(asM.montagem && asM.montagem.contas === 'conta' && asM.montagem.documentos.length === 13 && asM.montagem.documentos.filter((x) => x.fora).map((x) => x.id).join() === 'ordens_detalhada' && asM.montagem.documentos[1].id === 'conciliacao' && asM.montagem.documentos[1].porConta === true
+    && asM.montagem.documentos[4].junto === true && asM.montagem.documentos[3].carimbo === 'nenhum', 'o assunto do balancete é instalado com o modelo da montagem (12 documentos e a listagem detalhada das ordens de pagamento, que fica de fora; conciliação por conta; extratos do banco sem carimbo e juntos, conta a conta)');
   // o editor do assunto mostra o modelo e o preserva ao salvar
   await ana.goto(BASE + '#/assuntos');
   await ana.locator('tr', { hasText: 'Balancete mensal – assinatura do ordenador' }).locator('button', { hasText: 'Editar' }).click();
   d = dialogo(ana);
   await d.locator('.bal-modelo-ed:not([hidden])').waitFor();
-  afirmar((await d.locator('.bal-modelo .bal-doc-ed').count()) === 12 && (await d.locator('.bal-modelo textarea').nth(6).inputValue()) === 'BALANCETE FINANCEIRO + DESPESA PAGA', 'o editor do assunto mostra os documentos da montagem e os textos que os reconhecem');
+  afirmar((await d.locator('.bal-modelo .bal-doc-ed').count()) === 13 && (await d.locator('.bal-modelo textarea').nth(6).inputValue()) === 'BALANCETE FINANCEIRO + DESPESA PAGA', 'o editor do assunto mostra os documentos da montagem e os textos que os reconhecem');
   afirmar((await d.locator('select[name=ordemContas]').inputValue()) === 'conta', 'com várias contas bancárias, o modelo começa em "conta a conta"');
-  await d.locator('.bal-modelo input[aria-label="Nome do documento 12"]').fill('Balancete isolado (contas contábeis) – UG');
+  await d.locator('.bal-modelo input[aria-label="Nome do documento 13"]').fill('Balancete isolado (contas contábeis) – UG');
   // a ordem "agrupado por tipo" é gravada, e o assunto volta a "conta a conta" antes da montagem
   await d.locator('select[name=ordemContas]').selectOption('tipo');
   await d.locator('button[type=submit]', { hasText: 'Salvar alterações' }).click();
   await toast(ana, 'Assunto atualizado');
-  await esperar(async () => { const a = await ler('/assuntos/balancete-mensal'); return a.montagem && a.montagem.contas === 'tipo' && a.montagem.documentos.length === 12 && a.montagem.documentos[11].nome === 'Balancete isolado (contas contábeis) – UG'; });
+  await esperar(async () => { const a = await ler('/assuntos/balancete-mensal'); return a.montagem && a.montagem.contas === 'tipo' && a.montagem.documentos.length === 13 && a.montagem.documentos[11].fora === true && a.montagem.documentos[12].nome === 'Balancete isolado (contas contábeis) – UG'; });
   await ana.locator('tr', { hasText: 'Balancete mensal – assinatura do ordenador' }).locator('button', { hasText: 'Editar' }).click();
   d = dialogo(ana);
   await d.locator('.bal-modelo-ed:not([hidden])').waitFor();
@@ -2066,8 +2066,10 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
     ['scan-0006.pdf', { titulo: 'emp', cabecalho: ['BALANCETE FINANCEIRO DE DEZEMBRO DE 2026', 'DESPESA EMPENHADA'], ate: 0.7 }],
     ['scan-0010.pdf', { titulo: 'sint', cabecalho: ['BALANCETE SINTÉTICO DA DESPESA DE DEZEMBRO ( 01/12/2026 A 31/12/2026 )'], ate: 0.86 }],
     ['scan-0008.pdf', { titulo: 'aut', cabecalho: ['COMPARATIVO DA DESPESA AUTORIZADA/REALIZADA', 'DE 01/12/2026 ATÉ 31/12/2026'], paisagem: true }],
-    ['scan-0014.pdf', { titulo: 'op', cabecalho: ['LISTAGEM DAS ORDENS DE PAGAMENTO', 'PAGAS ENTRE 01/12/2026 E 31/12/2026'], folhas: 3 }],
-    ['scan-0015.pdf', { titulo: 'op', cabecalho: ['LISTAGEM DAS ORDENS DE PAGAMENTO', 'PAGAS ENTRE 01/12/2026 E 31/12/2026'], folhas: 3, variar: 'copia' }],
+    ['scan-0014.pdf', { titulo: 'op', cabecalho: ['LISTAGEM DAS ORDENS DE PAGAMENTO', 'PAGAS ENTRE 01/12/2026 E 31/12/2026', 'Entidade Ordem DtPag Favorecido: Bruto Desconto Liquido'], folhas: 3, paisagem: true }],
+    // a listagem detalhada tem o mesmo título e fica de fora (2026-12-22: o usuário trocou a detalhada pela simplificada)
+    ['scan-0000.pdf', { titulo: 'opdet', cabecalho: ['LISTAGEM DAS ORDENS DE PAGAMENTO', 'PAGAS ENTRE 01/12/2026 E 31/12/2026', 'Ordem DtLan DtPag Anulado Desconto Valor Pago Situação'], folhas: 5 }],
+    ['scan-0015.pdf', { titulo: 'op', cabecalho: ['LISTAGEM DAS ORDENS DE PAGAMENTO', 'PAGAS ENTRE 01/12/2026 E 31/12/2026', 'Entidade Ordem DtPag Favorecido: Bruto Desconto Liquido'], folhas: 3, paisagem: true, variar: 'copia' }],
     ['scan-0016.pdf', { titulo: 'iso', cabecalho: ['BALANCETE-ISOLADO', 'Dezembro'], folhas: 4, ate: 0.5 }],
     [NOME_LONGO, { titulo: 'nota', cabecalho: ['NOTA DE ESCLARECIMENTO FICTICIA', 'Dezembro de 2026'], ate: 0.2 }],
   ];
@@ -2103,7 +2105,7 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   await modoOrd.selectOption('plataforma');
   await d.locator('.bal-carimbos figure.mao').waitFor({ state: 'detached' });
   await d.locator('input[type=file]').setInputFiles(Object.entries(pdfsBal).map(([name, x]) => ({ name, mimeType: 'application/pdf', buffer: x.buffer })));
-  await d.locator('table.bal tbody tr').nth(17).waitFor();
+  await d.locator('table.bal tbody tr').nth(18).waitFor();
   const tiposNaTela = await d.locator('table.bal tbody tr:not(.bal-fora) select').evaluateAll((l) => l.map((s) => s.value));
   const contasNaTela = await d.locator('table.bal tbody tr:not(.bal-fora)').evaluateAll((l) => l.map((tr) => { const i = tr.querySelector('input.bal-conta'); return i ? i.value : ''; }));
   const arqsNaTela = await d.locator('table.bal tbody tr:not(.bal-fora) .bal-arq').allTextContents();
@@ -2174,7 +2176,7 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
       mes: [B.deOutroMes(brad, '2026-11', true), B.deOutroMes(brad, '2026-12', true), B.deOutroMes(brad, '2026-11')].join(' / '),
     };
   });
-  afirmar(bancos.versao === 2 && /^EXTRATO DE CONTA CORRENTE\|EXTRATO DE CONTA\|MEU BANCO\|EXTRATO ÚLTIMOS LANÇAMENTOS\|.*GERENCIADOR CAIXA/.test(bancos.rec) && bancos.v2 === 3, 'o modelo já gravado no assunto ganha os extratos do Bradesco e da Caixa, sem perder o que foi editado; depois de salvo, vale o que a pessoa deixou');
+  afirmar(bancos.versao === 3 && /^EXTRATO DE CONTA CORRENTE\|EXTRATO DE CONTA\|MEU BANCO\|EXTRATO ÚLTIMOS LANÇAMENTOS\|.*GERENCIADOR CAIXA/.test(bancos.rec) && bancos.v2 === 3, 'o modelo já gravado no assunto ganha os extratos do Bradesco e da Caixa, sem perder o que foi editado; depois de salvo, vale o que a pessoa deixou');
   afirmar(bancos.tipos === 'extrato_cc:55555-5 extrato_cc:55555-5 extrato_cc:77777777-7 extrato_cc:44444-4:parece outros:- outros:-', 'extratos do Bradesco, da Caixa e de um banco desconhecido são reconhecidos; comprovante e comunicação que citam extrato, não: ' + bancos.tipos);
   afirmar(bancos.ocr === '512345678-9:aproximada:1 598765432-1:imagem:1 512345678-9:citada:0', 'conta lida de imagem: o algarismo trocado é corrigido pela conciliação, com aviso; a que nenhum documento traz pede conferência; a com espaços é confirmada: ' + bancos.ocr);
   afirmar(bancos.mes === 'dezembro de 2026 /  / ', 'o extrato tirado do banco só com o mês seguinte é apontado: ' + bancos.mes);
@@ -2185,8 +2187,29 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   afirmar(!RE_SALDO.test(txtDialogo) && (await d.locator('table.bal').count()) === 1,
     'a montagem não compara nem mostra saldos das contas, mesmo quando a conciliação e o extrato do SCPI têm valores diferentes: ' + (RE_SALDO.exec(txtDialogo) || ['nada'])[0]);
   const foraTxt = (await d.locator('table.bal tbody tr.bal-fora').allTextContents()).join(' | ');
-  afirmar((await d.locator('table.bal tbody tr.bal-fora').count()) === 2 && /scan-0015\.pdf.*repetido/.test(foraTxt) && /scan-0018\.pdf.*idêntico/.test(foraTxt),
+  afirmar((await d.locator('table.bal tbody tr.bal-fora').count()) === 3 && /scan-0015\.pdf.*repetido/.test(foraTxt) && /scan-0018\.pdf.*idêntico/.test(foraTxt),
     'o arquivo idêntico e o documento repetido (mesmo texto, outro arquivo) ficam de fora, com o motivo');
+  afirmar(/scan-0000\.pdf.*fica de fora pelo modelo/.test(foraTxt) && arqsNaTela.includes('scan-0014.pdf') && (await d.locator('.bal-avisos li', { hasText: '“scan-0000.pdf” é “Listagem das ordens de pagamento – detalhada”, que o modelo deixa fora do balancete' }).count()) === 1,
+    'das ordens de pagamento entra a listagem simplificada; a detalhada, com o mesmo título, é reconhecida e fica de fora, com o motivo');
+  const ordens = await ana.evaluate(() => {
+    const B = RG.balancete;
+    const ids = (m) => m.documentos.map((x) => x.id + (x.fora ? '*' : '')).join();
+    // modelo gravado no assunto antes da troca (versão 2): ganha a detalhada, de fora, logo depois da simplificada
+    const v2 = JSON.parse(JSON.stringify(B.MODELO_PADRAO)); v2.versao = 2;
+    v2.documentos = v2.documentos.filter((x) => x.id !== 'ordens_detalhada').map((x) => { const y = Object.assign({}, x); delete y.fora; return y; });
+    const m = B.normalizarModelo(v2);
+    const semOrdens = B.normalizarModelo(Object.assign({}, v2, { documentos: v2.documentos.filter((x) => x.id !== 'ordens_pagamento') }));
+    let k = 0;
+    const doc = (nome, texto) => ({ id: 'p' + (++k), nome, sha256: 'p' + k, textos: [texto], folhas: [{}], chave1: B.chave(texto), chaveTudo: 'p' + k, tipo: 'outros', conta: '', incluir: true });
+    const det = doc('det', 'LISTAGEM DAS ORDENS DE PAGAMENTO Ordem DtLan DtPag Anulado Desconto Valor Pago Situação');
+    const l = [det, doc('iso', 'BALANCETE ISOLADO')];
+    const ver = () => { B.analisar(l, m); return B.organizar(l, m).map((x) => x.nome).join('+') + ':' + B.conferir(l, m, {}).filter((x) => /simplificada|mesmo assim/.test(x.texto)).map((x) => x.nivel).join('+'); };
+    const so = ver();
+    det.incluir = true; det.incluirManual = true;
+    return { v2: ids(m) === ids(B.normalizarModelo(null)), pos: ids(m).endsWith('ordens_pagamento,ordens_detalhada*,balancete_isolado'), depois: ids(B.normalizarModelo(Object.assign({}, v2, { versao: 3 }))).includes('detalhada'), sem: ids(semOrdens).includes('detalhada'), so, manual: ver() };
+  });
+  afirmar(ordens.v2 && ordens.pos && !ordens.depois && !ordens.sem, 'o modelo já gravado no assunto passa a deixar a listagem detalhada de fora; se a pessoa a retirar do modelo, ela não volta');
+  afirmar(ordens.so === 'iso:alerta' && ordens.manual === 'det+iso:info+alerta', 'só com a listagem detalhada, a conferência pede a simplificada; marcada à mão em "Incluir", ela entra no lugar das ordens: ' + ordens.so + ' / ' + ordens.manual);
   await d.locator('.bal-avisos li', { hasText: 'não reconhecido(s) vão ao fim' }).waitFor();
   afirmar((await d.locator('.bal-avisos li', { hasText: 'Falta' }).count()) === 0, 'a conferência não acusa falta: todos os documentos obrigatórios das duas contas estão lá');
   await foto(ana, '41-montar-balancete');

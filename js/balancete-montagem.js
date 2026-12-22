@@ -52,8 +52,14 @@
    * contas: ordem dos documentos por conta (ORDENS_CONTAS); na ordem "conta", os documentos por conta seguidos no modelo
    * formam um bloco, repetido conta a conta.
    */
+  /**
+   * A listagem das ordens de pagamento que vai ao balancete é a simplificada (uma linha por ordem), a pedido do usuário em
+   * 2026-12-22. A detalhada tem o mesmo título e se distingue pela coluna "DtLan" (data do lançamento): é reconhecida para
+   * ficar de fora ("fora"). Os modelos gravados antes disso (até a versão 2) a recebem em normalizarModelo.
+   */
+  const ORDENS_DETALHADA = { id: 'ordens_detalhada', nome: 'Listagem das ordens de pagamento – detalhada', reconhecer: ['LISTAGEM DAS ORDENS DE PAGAMENTO + DTLAN'], porConta: false, junto: false, carimbo: 'ultima', obrigatorio: false, fora: true };
   const MODELO_PADRAO = {
-    versao: 2,
+    versao: 3,
     contas: 'conta',
     documentos: [
       { id: 'disponibilidade', nome: 'Disponibilidade financeira', reconhecer: ['DISPONIBILIDADE FINANCEIRA'], porConta: false, junto: false, carimbo: 'ultima', obrigatorio: true },
@@ -67,6 +73,7 @@
       { id: 'sintetico_despesa', nome: 'Balancete sintético da despesa', reconhecer: ['BALANCETE SINTÉTICO DA DESPESA'], porConta: false, junto: false, carimbo: 'ultima', obrigatorio: true },
       { id: 'despesa_autorizada', nome: 'Comparativo da despesa autorizada/realizada', reconhecer: ['COMPARATIVO DA DESPESA AUTORIZADA'], porConta: false, junto: false, carimbo: 'ultima', obrigatorio: true },
       { id: 'ordens_pagamento', nome: 'Listagem das ordens de pagamento', reconhecer: ['LISTAGEM DAS ORDENS DE PAGAMENTO'], porConta: false, junto: false, carimbo: 'ultima', obrigatorio: true },
+      ORDENS_DETALHADA,
       { id: 'balancete_isolado', nome: 'Balancete isolado (contas contábeis)', reconhecer: ['BALANCETE ISOLADO'], porConta: false, junto: false, carimbo: 'ultima', obrigatorio: true },
     ],
   };
@@ -80,7 +87,8 @@
   /** Modelo com valores válidos (venha do assunto, do editor ou do padrão). O da versão 1 ganha os extratos dos outros bancos. */
   function normalizarModelo(m) {
     const fonte = m && Array.isArray(m.documentos) && m.documentos.length ? m.documentos : MODELO_PADRAO.documentos;
-    const antigo = !(m && Number(m.versao) >= 2);
+    const v = m && Number(m.versao) || 1; // sem modelo, a fonte é o padrão, que já está completo
+    const antigo = v < 2;
     const usados = new Set(['outros']);
     const documentos = [];
     fonte.slice(0, MAX_DOCS_MODELO).forEach((d, i) => {
@@ -97,10 +105,12 @@
         id, nome, reconhecer,
         porConta: !!d.porConta, junto: !!d.junto && documentos.length > 0,
         carimbo: Object.prototype.hasOwnProperty.call(CARIMBOS, d.carimbo) ? d.carimbo : 'ultima',
-        obrigatorio: !!d.obrigatorio,
+        obrigatorio: !!d.obrigatorio, fora: !!d.fora,
       });
     });
-    return { versao: 2, contas: m && m.contas === 'tipo' ? 'tipo' : 'conta', documentos };
+    const iOrdens = documentos.findIndex((d) => d.id === 'ordens_pagamento');
+    if (v < 3 && iOrdens >= 0 && !documentos.some((d) => d.id === ORDENS_DETALHADA.id)) documentos.splice(iOrdens + 1, 0, JSON.parse(JSON.stringify(ORDENS_DETALHADA)));
+    return { versao: 3, contas: m && m.contas === 'tipo' ? 'tipo' : 'conta', documentos };
   }
 
   // ---------- Texto ----------
@@ -410,20 +420,21 @@
   /** Reconhecimento completo da lista: tipos, contas e repetidos. Refeito a cada arquivo, tipo ou conta que muda. */
   function analisar(itens, modelo) {
     reconhecerTodos(itens, modelo);
-    marcarRepetidos(itens);
+    marcarRepetidos(itens, modelo);
     contasPorEliminacao(itens, modelo);
   }
 
   /** Documentos por conta, incluídos, que ficaram sem o número da conta (sem ele não há como pô-los na sequência). */
   const semConta = (itens, modelo) => itens.filter((it) => !it.erro && it.incluir && docDoModelo(modelo, it.tipo).porConta && !it.conta);
 
-  /** Marca os arquivos idênticos (mesmo SHA-256) e os repetidos (mesmo texto em todas as folhas). */
-  function marcarRepetidos(itens) {
+  /** Marca os arquivos idênticos (mesmo SHA-256), os repetidos (mesmo texto em todas as folhas) e os que o modelo deixa de fora. */
+  function marcarRepetidos(itens, modelo) {
     const porHash = new Map(), porTexto = new Map();
     // o que fica é o primeiro pelo nome do arquivo ("10.pdf" antes de "11.pdf"), qualquer que seja a ordem da escolha
     itens.slice().sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR', { numeric: true, sensitivity: 'base' })).forEach((it) => {
       it.identico = null; it.repetido = null;
-      if (!it.incluirManual) it.incluir = !it.erro;
+      it.dispensado = !it.erro && !!docDoModelo(modelo, it.tipo).fora;
+      if (!it.incluirManual) it.incluir = !it.erro && !it.dispensado;
       if (it.erro) return;
       if (porHash.has(it.sha256)) { it.identico = porHash.get(it.sha256); if (!it.incluirManual) it.incluir = false; return; }
       porHash.set(it.sha256, it.id);
@@ -512,16 +523,20 @@
     itens.filter((it) => it.erro).forEach((it) => av.push({ nivel: 'erro', texto: `“${it.nome}”: ${it.erro}. Ele fica de fora.` }));
     itens.filter((it) => it.identico).forEach((it) => av.push({ nivel: 'info', texto: `“${it.nome}” é idêntico a “${nomeDe(itens, it.identico)}”${it.incluir ? ' e foi incluído mesmo assim' : ' e fica de fora'}.` }));
     itens.filter((it) => it.repetido).forEach((it) => av.push({ nivel: 'alerta', texto: `“${it.nome}” tem o mesmo texto de “${nomeDe(itens, it.repetido)}” (documento repetido)${it.incluir ? ' e foi incluído mesmo assim' : ' e fica de fora'}.` }));
+    itens.filter((it) => it.dispensado && !it.identico && !it.repetido).forEach((it) => av.push({ nivel: 'info', texto: `“${it.nome}” é “${docDoModelo(modelo, it.tipo).nome}”, que o modelo deixa fora do balancete${it.incluir ? '; foi incluído mesmo assim' : ''}.` }));
     if (!ok.length) { av.push({ nivel: 'erro', texto: 'Nenhum documento para montar.' }); return av; }
     const contas = new Set(ok.filter((it) => docDoModelo(modelo, it.tipo).porConta && it.conta).map((it) => it.conta));
     modelo.documentos.forEach((d) => {
       const deste = ok.filter((it) => it.tipo === d.id);
-      if (d.obrigatorio && !deste.length) av.push({ nivel: 'alerta', texto: `Falta: ${d.nome}.` });
+      if (d.obrigatorio && !d.fora && !deste.length) {
+        const soDetalhada = d.id === 'ordens_pagamento' && itens.some((it) => !it.erro && it.tipo === ORDENS_DETALHADA.id);
+        av.push({ nivel: 'alerta', texto: `Falta: ${d.nome}${soDetalhada ? ' simplificada, com uma linha por ordem (só veio a detalhada): extraia-a no SCPI' : ''}.` });
+      }
       if (d.porConta) {
         const sem = deste.filter((it) => !it.conta);
         sem.forEach((it) => av.push({ nivel: 'erro', texto: `Não achei o número da conta em “${it.nome}” (${d.nome}). Informe-o na tabela: sem ele o documento sai da sequência da conta.` }));
         deste.filter((it) => it.contaPor === 'eliminacao' && !it.contaManual).forEach((it) => av.push({ nivel: 'alerta', texto: `“${it.nome}” (${d.nome}) não traz o número da conta; usei a ${it.conta}, a única a que faltava esse documento. Confira.` }));
-        if (d.obrigatorio && deste.length && !sem.length) contas.forEach((c) => { if (!deste.some((it) => it.conta === c)) av.push({ nivel: 'alerta', texto: `Conta ${c}: falta ${d.nome}.` }); });
+        if (d.obrigatorio && !d.fora && deste.length && !sem.length) contas.forEach((c) => { if (!deste.some((it) => it.conta === c)) av.push({ nivel: 'alerta', texto: `Conta ${c}: falta ${d.nome}.` }); });
       } else if (deste.length > 1) av.push({ nivel: 'alerta', texto: `Há ${deste.length} documentos do tipo “${d.nome}”: confira se algum está sobrando.` });
     });
     ok.filter((it) => it.empate && it.empate.length && !it.tipoManual).forEach((it) => av.push({ nivel: 'alerta', texto: `“${it.nome}” combina com mais de um tipo do modelo; confira o tipo escolhido.` }));
