@@ -532,7 +532,8 @@
           h('p', {}, `Na montagem do balancete foram reservados ${reservas.length} lugar(es) para o seu carimbo, na última folha de cada relatório (folhas ${reservas.map((q) => q.p + 1).join(', ')}). Uma só assinatura vale para todas essas folhas.`),
           h('label', { class: 'check' }, usar, ` Assinar em todas as folhas reservadas (${reservas.length})`)) : null;
         const meu = D().meuCarimbo || null;
-        const carimbo = () => meu || A.carimboPadrao(u.nome, cargo.value.trim());
+        // no balancete montado, o carimbo leva o código e o QR code de conferência
+        const carimbo = () => { const c = meu || A.carimboPadrao(u.nome, cargo.value.trim()); return RG.balancete ? RG.balancete.carimboNoDocumento(a, u.uid, c) : c; };
         const $previa = h('div', { class: 'vis-meu-carimbo' });
         const desenharPrevia = () => { $previa.innerHTML = ''; const t = A.tamCarimboPessoal(carimbo()); por($previa, A.carimboSVG(carimbo(), {}, t.w * 1.3, t.h * 1.3)); };
         const editar = async () => {

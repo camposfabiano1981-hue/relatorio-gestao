@@ -83,15 +83,16 @@
     // o carimbo, encaixado em cada lugar reservado, como na assinatura com a senha (marcas do processo)
     const doc = await window.PDFLib.PDFDocument.load(bytesBase, { updateMetadata: false });
     const n = doc.getPageCount();
-    const tam = A().tamCarimboPessoal(o.carimbo, { icp: true });
+    const carimbo = RG.balancete.carimboNoDocumento(raiz, u.uid, o.carimbo); // com o QR code, se a montagem o prevê
+    const tam = A().tamCarimboPessoal(carimbo, { icp: true });
     const pos = disp.reservas.filter((q) => q.p < n).map((q) => RG.balancete.encaixar(q, tam));
     if (!pos.length) throw new Error('Os lugares reservados não estão nas folhas deste PDF.');
-    const codigo = A().novoCodigo();
+    const codigo = await F().codigoParaAssinar(raiz, u.uid);
 
     prog('Preparando o PDF para a assinatura…');
     const comp = o.competencia ? `${o.competencia.slice(5)}/${o.competencia.slice(0, 4)}` : '';
     const res = await I().assinarComCarimbos(bytesBase, {
-      campo: disp.campos.assinatura, carimbos: disp.campos.carimbos, carimbo: o.carimbo, codigo,
+      campo: disp.campos.assinatura, carimbos: disp.campos.carimbos, carimbo, codigo,
       valor: `Assinado digitalmente (ICP-Brasil) por ${u.nome}${o.papel ? ` – ${o.papel}` : ''}`,
       motivo: `Balancete${comp ? ' ' + comp : ''}${o.papel ? ` – ${o.papel}` : ''}`.slice(0, 120),
       antesDeAssinar: () => prog('Aguardando a assinatura na janela do Assinador SERPRO: escolha o certificado e digite o PIN ou a senha…'),
@@ -126,7 +127,7 @@
 
     prog('Registrando a assinatura no processo…');
     const dados = {
-      arquivo: raiz, papel: o.papel, cargo: o.cargo, carimbo: o.carimbo, pos: pos[0], mais: pos.slice(1),
+      arquivo: raiz, papel: o.papel, cargo: o.cargo, carimbo, pos: pos[0], mais: pos.slice(1),
       senhaConfirmada: true, setores: o.setores || [], codigo, versao,
       icp: { versao: versao.id, campo: disp.campos.assinatura, titular: ass.nome || '', emissor: ass.emissor || '', alg: ass.resumoAlg || '', sha256: versao.sha256, tamanho: versao.tamanho },
     };

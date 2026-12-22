@@ -237,6 +237,9 @@
     return normalizarCarimbo({ linhas: [{ t: nome || 'Nome', negrito: true }, cargo ? { t: cargo } : null].filter(Boolean) });
   }
 
+  /** O mesmo carimbo com o código e o QR code de conferência (as assinaturas do balancete montado levam os dois). */
+  const comQr = (c) => Object.assign({}, normalizarCarimbo(c), { codigo: true, qr: true });
+
   /** O que é gravado (no servidor e no trâmite): só os campos do carimbo. */
   function carimboParaGravar(c) {
     const n = normalizarCarimbo(c);
@@ -257,11 +260,14 @@
   const REF_DATA = '00/00/0000, 00:00';
   const REF_COD = 'WWWW-WWWW-WWWW';
   const ALT_LINHA = 1.25;
+  // carimbo impresso para assinar à mão: altura em branco para a assinatura e largura mínima (em pontos)
+  const ESPACO_MAO = 34, LARGURA_MAO = 160;
 
   /**
    * Desenho do carimbo de assinatura em pontos, com a origem no canto superior esquerdo: { w, h, itens }.
-   * info = { instante (da assinatura; na prévia, agora), codigo ('' na prévia), icp (assinatura com certificado: "Assinado digitalmente (ICP-Brasil)") }; medir(texto, tamanho, negrito) devolve
-   * a largura em pontos. O tamanho do carimbo é calculado com textos de referência para a data e o código, para a
+   * info = { instante (da assinatura; na prévia, agora), codigo ('' na prévia), icp (assinatura com certificado: "Assinado digitalmente (ICP-Brasil)"), mao (carimbo impresso
+   * no documento, para assinar à mão: espaço em branco sobre a linha de assinatura e só as linhas do carimbo, sem data,
+   * código nem QR code) }; medir(texto, tamanho, negrito) devolve a largura em pontos. O tamanho do carimbo é calculado com textos de referência para a data e o código, para a
    * prévia e a assinatura terem o mesmo tamanho; cada texto é reduzido, se preciso, para caber.
    * itens: { tipo: 'texto', t, x, y (linha de base), s, negrito, meio } | { tipo: 'linha', x1, x2, y, e }
    *        | { tipo: 'borda', estilo, x, y, w, h } | { tipo: 'qr', x, y, lado, url, vazio }
@@ -269,6 +275,8 @@
   function layoutCarimbo(cOriginal, info, medir) {
     const c = normalizarCarimbo(cOriginal);
     info = info || {};
+    const mao = !!info.mao;
+    if (mao) { c.data = false; c.codigo = false; c.qr = false; }
     const base = LETRAS[c.letra];
     const pad = c.borda === 'nenhuma' ? 3 : 6;
     const peq = Math.max(5, Math.round(base * 0.68 * 10) / 10);
@@ -279,18 +287,19 @@
     const frase = info.icp ? 'Assinado digitalmente (ICP-Brasil)' : 'Assinado eletronicamente';
     const linhas = c.linhas.map((l) => ({ t: l.t, s: Math.round(base * TAM_LINHA[l.tam] * 10) / 10, negrito: l.negrito }));
     if (!linhas.length) linhas.push({ t: 'Nome', s: base, negrito: true });
-    const topo = c.linhaAssinatura ? { t: frase + (c.data ? ` em ${quando}` : ''), ref: frase + (c.data ? ` em ${REF_DATA}` : ''), s: peq } : null;
+    const topo = c.linhaAssinatura && !mao ? { t: frase + (c.data ? ` em ${quando}` : ''), ref: frase + (c.data ? ` em ${REF_DATA}` : ''), s: peq } : null;
     const rodape = [];
     if (!c.linhaAssinatura && c.data) rodape.push({ t: `${frase} em ${quando}`, ref: `${frase} em ${REF_DATA}`, s: peq });
     if (c.codigo) rodape.push({ t: `Código de conferência ${cod}`, ref: `Código de conferência ${REF_COD}`, s: peq, negrito: true });
     // o endereço de conferência não define a largura: entra se couber (com o QR code ele não é preciso)
     if (c.codigo && !c.qr) rodape.push({ t: `Conferir em ${url.replace(/^https?:\/\//, '')}`, s: Math.max(4, peq * 0.85), flex: true });
 
-    let tw = Math.max(80, ...linhas.map((l) => medir(l.t, l.s, l.negrito)), topo ? medir(topo.ref, topo.s, false) : 0,
+    let tw = Math.max(mao ? LARGURA_MAO : 80, ...linhas.map((l) => medir(l.t, l.s, l.negrito)), topo ? medir(topo.ref, topo.s, false) : 0,
       ...rodape.filter((r) => !r.flex).map((r) => medir(r.ref, r.s, !!r.negrito)));
     tw = Math.min(300, Math.ceil(tw + 1));
     let ch = 0;
     if (topo) ch += topo.s * ALT_LINHA + 3.5;
+    if (mao) ch += ESPACO_MAO + 3.5;
     linhas.forEach((l) => { ch += l.s * ALT_LINHA; });
     if (rodape.length) ch += 1.5 + rodape.reduce((n, r) => n + r.s * ALT_LINHA, 0);
     const lado = c.qr ? Math.max(34, Math.min(56, ch)) : 0;
@@ -308,10 +317,18 @@
       if (r) itens.push({ tipo: 'texto', t: r.t, x: tx, y: y + s * 0.9, s: r.s, negrito: !!negrito, meio });
       y += s * ALT_LINHA;
     };
-    if (topo) {
-      texto(topo.t, topo.s, false, topo.s * 0.7);
+    const linhaAss = () => {
       const larg = tw * 0.9;
       itens.push({ tipo: 'linha', x1: meio ? tx - larg / 2 : pad, x2: meio ? tx + larg / 2 : pad + larg, y: y + 1, e: 0.6 });
+    };
+    if (topo) {
+      texto(topo.t, topo.s, false, topo.s * 0.7);
+      linhaAss();
+      y += 3.5;
+    }
+    if (mao) {
+      y += ESPACO_MAO; // em branco: é onde a pessoa assina, à mão
+      if (c.linhaAssinatura) linhaAss();
       y += 3.5;
     }
     linhas.forEach((l) => texto(l.t, l.s, l.negrito, l.s * 0.6));
@@ -331,7 +348,7 @@
 
   /** Tamanho do carimbo (em pontos) para a posição na folha. */
   function tamCarimboPessoal(c, opcoes) {
-    const L = layoutCarimbo(c, { icp: !!(opcoes && opcoes.icp) }, medirTela);
+    const L = layoutCarimbo(c, { icp: !!(opcoes && opcoes.icp), mao: !!(opcoes && opcoes.mao) }, medirTela);
     return { w: L.w, h: L.h };
   }
 
@@ -384,7 +401,7 @@
   function desenharCarimboPessoal(page, m, o) {
     const { rgb } = window.PDFLib;
     const medir = (t, s, negrito) => (negrito ? o.negrito : o.fonte).widthOfTextAtSize(seguro(t), s);
-    const L = layoutCarimbo(m.carimbo, { instante: m.instante, codigo: m.codigo, icp: !!m.icp }, medir);
+    const L = layoutCarimbo(m.carimbo, { instante: m.instante, codigo: m.codigo, icp: !!m.icp, mao: !!m.mao }, medir);
     const c = L.c;
     const k = Math.min(m.pos.w / L.w, m.pos.h / L.h);
     const ox = m.pos.x + (m.pos.w - L.w * k) / 2;
@@ -548,7 +565,7 @@
     cancelados, pedidos, listaAssinar, pendentesDe, assinou, marcasDoArquivo, posicoesExtras, compactarMais, MAX_MAIS, retiradas,
     PAPEIS, VARIAVEIS, MODELOS_PADRAO, resolver, TAM_ASSINATURA, tamCarimbo, posicaoPadrao, limitar,
     qrModulos, qrSVG, desenharMarcas, dh, extraDe,
-    CORES_TINTA, LETRAS, TAM_LINHA, BORDAS, MAX_LINHAS_CARIMBO, normalizarCarimbo, carimboPadrao, carimboParaGravar,
+    CORES_TINTA, LETRAS, TAM_LINHA, BORDAS, MAX_LINHAS_CARIMBO, normalizarCarimbo, carimboPadrao, carimboParaGravar, comQr,
     layoutCarimbo, tamCarimboPessoal, carimboSVG, medirTela,
   };
 })(window.RG = window.RG || {});

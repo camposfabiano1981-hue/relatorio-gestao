@@ -381,6 +381,7 @@
       ordenadorNome: ug.ordenadorNome || '', ordenadorCargo: ug.ordenadorCargo || '',
       contadorUid: ug.contadorUid || '', contadorNome: ug.contadorNome || '',
       ordenadorUid: ug.ordenadorUid || '',
+      ordenadorAssina: ug.ordenadorAssina === 'mao' ? 'mao' : '', // como assina o balancete: à mão ou na plataforma
       gerentes: ug.gerentes || [], gerentesNomes: ug.gerentesNomes || [], ativo: ug.ativo !== false,
       atualizadoEm: ST(), atualizadoPor: usuario.uid,
     };

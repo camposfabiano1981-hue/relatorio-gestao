@@ -564,6 +564,7 @@
         campos: { assinar: A.listaAssinar(depois, c.f.acesso), naoLidoPor: semEu(uniq((c.f.naoLidoPor || []).concat(avisar)).filter((u) => (c.f.acesso || []).includes(u)), c.u.uid) },
         para: [], copia: [], extra,
         conferencia: { codigo, tipo: 'assinatura', sha256: a.sha256, documento: extra.assina.nome, papel: extra.assina.papel,
+          assinantes: assinantesDaConferencia(a, c.u.uid, codigo),
           icp: icp ? { sha256: icp.sha256, tamanho: icp.tamanho, titular: icp.titular, emissor: icp.emissor } : null },
         resumo: `Assinou ${icp ? 'com certificado digital ' : ''}o documento ${extra.assina.nome} do processo ${c.titulo}`,
       };
@@ -711,6 +712,8 @@
           documento: String(k.documento || '').slice(0, 200), processo: identificacao(f).slice(0, 120), cargo: String(cargo || '').slice(0, 120),
           papel: String(k.papel || '').slice(0, 80), entidade: String(f.ugNome || '').slice(0, 200), em: ST(),
           ...(k.icp ? { icp: k.icp } : {}),
+          // balancete montado: quem mais assina o documento (a página de conferência mostra a situação de cada um)
+          ...(k.assinantes && k.assinantes.length ? { assinantes: k.assinantes } : {}),
         });
       }
       return t;
@@ -804,16 +807,37 @@
    * o = { arquivo (anexo), papel, cargo, carimbo (carimbo de assinatura da pessoa), pos, mais (as demais folhas: [{ p, x, y,
    *   w, h }], como as reservadas na montagem do balancete), senha | senhaConfirmada, setores }
    */
-  function assinarDocumento(fluxo, o) {
+  async function assinarDocumento(fluxo, o) {
     const a = o.arquivo;
+    const uid = I().usuario.uid;
+    const codigo = o.codigo || await codigoParaAssinar(a, uid);
+    // no balancete montado o carimbo leva sempre o código e o QR code de conferência
+    const carimbo = o.carimbo && RG.balancete ? RG.balancete.carimboNoDocumento(a, uid, o.carimbo) : o.carimbo || null;
     const anexos = (a.tramite == null ? [a] : []).concat(o.versao ? [o.versao] : []);
     return tramitar(fluxo, 'assinatura', {
       senha: o.senha, senhaConfirmada: o.senhaConfirmada, setores: o.setores || [], cargo: o.cargo,
-      assina: { arquivo: a, papel: o.papel, pos: o.pos, mais: o.mais || [], carimbo: o.carimbo || null, codigo: o.codigo || '', icp: o.icp || null }, anexos,
+      assina: { arquivo: a, papel: o.papel, pos: o.pos, mais: o.mais || [], carimbo, codigo, icp: o.icp || null }, anexos,
       texto: o.icp
         ? `Assinou o documento “${a.arquivo}”${o.papel ? ` como ${String(o.papel).trim()}` : ''} com certificado digital ICP-Brasil${o.icp.titular ? ` (${o.icp.titular})` : ''}.`
         : `Assinou o documento “${a.arquivo}”${o.papel ? ` como ${String(o.papel).trim()}` : ''}.`,
     });
+  }
+
+  /**
+   * Código de conferência da assinatura da pessoa no documento: o que a montagem do balancete reservou para ela (os
+   * outros signatários o conhecem, e a página de conferência mostra a situação de todos) ou, se não há ou já foi
+   * usado, um código novo.
+   */
+  async function codigoParaAssinar(a, uid) {
+    const cod = RG.balancete ? RG.balancete.codigoReservado(a, uid) : '';
+    if (!cod) return A.novoCodigo();
+    try { return (await lerConferencia(cod)) ? A.novoCodigo() : cod; } catch (e) { return cod; }
+  }
+
+  /** Quem assina o balancete montado, para a página pública de conferência: [{ uid, nome, papel, modo, codigo }]. */
+  function assinantesDaConferencia(a, uid, codigo) {
+    if (!RG.balancete) return [];
+    return RG.balancete.assinamDe(a).map((x) => ({ uid: x.uid, nome: x.nome, papel: x.papel, modo: x.modo, codigo: x.modo === 'mao' ? '' : x.uid === uid ? codigo : x.codigo }));
   }
 
   /** Aplica um carimbo (modelo já resolvido). o = { arquivo, modelo, titulo, linhas, cor, borda, qr, pos, cargo, senha | senhaConfirmada } */
@@ -885,6 +909,27 @@
     try { await b.commit(); } catch (e) { throw erro(e); }
     return A.normalizarCarimbo(dados);
   }
+
+  /**
+   * Carimbo do ordenador de despesa que não tem login e assina à mão (só o contador grava). Fica na UG, com o nome a que
+   * se refere: trocado o ordenador da UG, o carimbo do anterior deixa de valer.
+   */
+  async function salvarCarimboOrdenador(ug, c) {
+    const { db, erro, novoLog, logDoc } = I();
+    const dados = A.carimboParaGravar(c);
+    if (!dados.linhas.length) throw new Error('Escreva ao menos uma linha no carimbo (por exemplo, o nome).');
+    const b = db.batch();
+    b.update(db.doc('ugs/' + ug.id), { ordenadorCarimbo: Object.assign(dados, { para: String(ug.ordenadorNome || '').trim() }) });
+    b.set(novoLog(), logDoc('ug_alterada', `Alterou o carimbo do ordenador de despesa (${ug.ordenadorNome || 'sem nome'}) da UG ${ug.sigla || ug.nome}`, { ugId: ug.id }));
+    try { await b.commit(); } catch (e) { throw erro(e); }
+    return A.normalizarCarimbo(dados);
+  }
+
+  /** Carimbo gravado do ordenador sem login (ou null). */
+  const carimboDoOrdenador = (ug) => {
+    const c = ug && ug.ordenadorCarimbo;
+    return c && String(c.para || '') === String(ug.ordenadorNome || '').trim() && A.normalizarCarimbo(c).linhas.length ? A.normalizarCarimbo(c) : null;
+  };
 
   /** Modelos de carimbo (todo usuário ativo lê; o contador grava). */
   const assinarModelosCarimbo = (cb, falha) => assinarColecao('modelosCarimbo', (l) => cb(l.sort((x, y) => String(x.nome).localeCompare(String(y.nome), 'pt-BR'))), falha);
@@ -1574,9 +1619,9 @@
     criarProcesso, salvarConteudo, descartarRascunho,
     assinarHomologacao, definirHomologacao, motivoNaoExcluir, excluirProcesso, excluirProcessos, zerarNumeracao, limparHomologacao,
     processosDoSetor, excluirSetor, tramitar, receber, situacaoRecebimento, recebimentosPendentes,
-    assinarDocumento, carimbarDocumento, retirarCarimbo, pedirAssinatura, assinaturasPendentes, normalizarPedidos,
+    assinarDocumento, codigoParaAssinar, carimbarDocumento, retirarCarimbo, pedirAssinatura, assinaturasPendentes, normalizarPedidos,
     assinarModelosCarimbo, salvarModeloCarimbo, instalarModelosCarimbo, lerConferencia,
-    assinarCarimboPessoal, lerCarimboPessoal, assinarCarimbosPessoais, salvarCarimboPessoal,
+    assinarCarimboPessoal, lerCarimboPessoal, assinarCarimbosPessoais, salvarCarimboPessoal, salvarCarimboOrdenador, carimboDoOrdenador,
     marcarVisto, marcarLido, marcarLidos, favoritar, arquivarParaMim, arquivarNoSetor,
     anexar, limiteAnexo, removerAnexo, lerAnexo, cadeiaIcp, anexarVersaoIcp, verificarSelos,
     salvarSetor, sincronizarSetor, salvarAssunto, instalarAssuntoReinf, instalarAssuntoGeral, instalarAssuntoComunicacoes, garantirAssuntoGeral,

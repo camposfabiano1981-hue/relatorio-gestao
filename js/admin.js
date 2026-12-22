@@ -53,6 +53,13 @@
       .sort((a, b) => (b.perfil === 'ordenador') - (a.perfil === 'ordenador') || String(a.nome).localeCompare(String(b.nome), 'pt-BR'));
     const ordLogin = h('select', { name: 'ordenadorUid' }, h('option', { value: '' }, '(sem login – não assina nos Fluxos)'),
       candidatos.map((u) => h('option', { value: u.uid, selected: u.uid === ug.ordenadorUid || null }, `${u.nome} – ${N.PERFIS[u.perfil] || u.perfil}`)));
+    // como o ordenador assina o balancete mensal: na plataforma ou à mão, sobre o carimbo impresso na montagem
+    const ordAssina = h('select', { name: 'ordenadorAssina' },
+      h('option', { value: '', selected: ug.ordenadorAssina !== 'mao' || null }, 'Na plataforma (com a senha ou o certificado digital)'),
+      h('option', { value: 'mao', selected: ug.ordenadorAssina === 'mao' || null }, 'À mão, no documento impresso (o balancete sai com o carimbo)'));
+    const semLogin = () => { ordAssina.disabled = !ordLogin.value; if (!ordLogin.value) ordAssina.value = 'mao'; };
+    ordLogin.addEventListener('change', () => { if (ordLogin.value && ordAssina.disabled) ordAssina.value = ''; semLogin(); });
+    semLogin();
     let nomeAntes = (est.usuarios.find((u) => u.uid === ug.ordenadorUid) || {}).nome || '';
     ordLogin.addEventListener('change', () => {
       const novoNome = (est.usuarios.find((u) => u.uid === ordLogin.value) || {}).nome || '';
@@ -78,6 +85,7 @@
           campo('Ordenador de despesas', ordNome, { wide: true, ajuda: 'Preenche a declaração e as assinaturas dos novos relatórios.' }),
           campo('Cargo do ordenador', ordCargo, { wide: true }),
           campo('Login do ordenador (assina nos Fluxos)', ordLogin, { wide: true, ajuda: 'O roteiro do balancete mensal envia o processo a esta pessoa para assinar. Crie o login em Usuários, com o perfil “Ordenador de despesa”.' }),
+          campo('Como o ordenador assina o balancete', ordAssina, { wide: true, ajuda: 'À mão: a montagem do balancete imprime o carimbo do ordenador nas folhas, com o espaço para a assinatura, e só o contador assina na plataforma. Sem login, o ordenador assina sempre à mão. A escolha pode ser mudada em cada montagem.' }),
           campo('Contador responsável', contador, { wide: true })),
         h('div', { class: 'field full' }, h('span', { class: 'lbl' }, 'Gerente(s) de GAF que preenchem o relatório desta UG'), listaGer,
           h('span', { class: 'help' }, 'Somente os gerentes marcados acessam os relatórios desta UG, inclusive os de exercícios anteriores.')),
@@ -91,6 +99,7 @@
         const dados = Object.assign({}, ug, {
           nome: d.nome.trim(), sigla: d.sigla.trim(), cnpj: d.cnpj.trim(), tipoEntidade: d.tipo, consolidado: consolidado.checked,
           ordenadorNome: d.ordenadorNome.trim(), ordenadorCargo: d.ordenadorCargo.trim(), ordenadorUid: d.ordenadorUid || '',
+          ordenadorAssina: d.ordenadorUid && ordAssina.value === 'mao' ? 'mao' : '',
           contadorUid: cont ? cont.uid : '', contadorNome: cont ? cont.nome : '',
           gerentes: ids, gerentesNomes: ids.map((uid) => ({ uid, nome: (est.usuarios.find((u) => u.uid === uid) || {}).nome || '' })),
           ativo: ativa.checked,

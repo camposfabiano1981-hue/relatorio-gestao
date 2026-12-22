@@ -9,7 +9,9 @@
  *   4. faz a capa em papel timbrado da UG (pdfmake), com o índice das folhas, e junta tudo num PDF (pdf-lib);
  *   5. acha, na última folha de cada relatório que leva carimbo, um espaço livre para os carimbos do ordenador de
  *      despesa e do contador (desenha a folha num canvas e procura uma área sem tinta) e grava essas posições no anexo
- *      (reservas). A capa, os extratos bancários e os outros documentos não recebem carimbo.
+ *      (reservas). A capa, os extratos bancários e os outros documentos não recebem carimbo. Quem assina na plataforma
+ *      tem o carimbo desenhado na assinatura, com o QR code da página de conferência; o ordenador que assina à mão tem o
+ *      carimbo impresso nas folhas já na montagem, com o espaço em branco para a assinatura.
  * Nada é enviado a servidor durante a montagem; o PDF montado é juntado ao processo como um anexo comum (até 10 MB).
  *
  * RG.balancete = { MODELO_PADRAO, normalizarModelo, chave, lerArquivo, organizar, conferir, montar, previa, ... }
@@ -506,8 +508,10 @@
     if (outros.length) av.push({ nivel: 'info', texto: `${outros.length} documento(s) não reconhecido(s) vão ao fim, como “Outros documentos”, sem carimbo: ${outros.map((it) => `“${it.nome}”`).join(', ')}.` });
     if (ctx.competencia) ok.forEach((it) => { const o = deOutroMes(it, ctx.competencia); if (o) av.push({ nivel: 'alerta', texto: `“${it.nome}” parece ser de ${o}, e não da competência ${compExtenso(ctx.competencia)}: confira.` }); });
     av.push(...avisosCorrespondencia(correspondencia(itens, modelo)));
-    if (!(ctx.assinantes || []).length) av.push({ nivel: 'alerta', texto: 'A UG não tem ordenador de despesa nem contador com login: os espaços dos carimbos não serão reservados.' });
-    else if (ctx.assinantes.length < 2) av.push({ nivel: 'alerta', texto: `Só ${ctx.assinantes[0].papel.toLowerCase()} tem login vinculado à UG: só o espaço desse carimbo será reservado.` });
+    const assinam = ctx.assinantes || [];
+    if (!assinam.length) av.push({ nivel: 'alerta', texto: 'A UG não tem ordenador de despesa nem contador definidos: o balancete sairá sem carimbos.' });
+    else if (assinam.length < 2) av.push({ nivel: 'alerta', texto: `Só há carimbo de uma pessoa (${assinam[0].papel.toLowerCase()}): confira o ordenador de despesa e o contador da UG (página UGs).` });
+    if (assinam.length && assinam.every((a) => a.mao)) av.push({ nivel: 'alerta', texto: 'Ninguém assinará este balancete na plataforma: ele não terá assinatura digital nem QR code de conferência.' });
     return av;
   }
   const nomeDe = (itens, id) => { const x = itens.find((it) => it.id === id); return x ? x.nome : '?'; };
@@ -657,8 +661,9 @@
       ...tabelaContas(ctx.contas, linhas),
       (ctx.assinantes || []).length ? {
         margin: [0, 12, 0, 0], fontSize: 9.5,
-        text: [{ text: 'Assinam: ', bold: true }, ctx.assinantes.map((a) => `${a.nome} (${a.papel.toLowerCase()})`).join(' e '),
-          '. Os carimbos vão na última folha de cada relatório marcado com “Sim”; a capa, os extratos bancários e os outros documentos não recebem carimbo.'],
+        text: [{ text: 'Assinam: ', bold: true }, ctx.assinantes.map((a) => `${a.nome} (${a.papel.toLowerCase()}${a.mao ? ', à mão, sobre o carimbo impresso' : ''})`).join(' e '),
+          '. Os carimbos vão na última folha de cada relatório marcado com “Sim”; a capa, os extratos bancários e os outros documentos não recebem carimbo.',
+          ctx.assinantes.some((a) => !a.mao) ? ' O QR code de cada assinatura eletrônica ou digital abre a página de conferência.' : ''],
       } : null,
       { text: `Montado na plataforma em ${dataHora(ctx.agora || new Date())}${ctx.montadoPor ? ` por ${ctx.montadoPor}` : ''}, a partir de ${ctx.nArquivos} arquivo(s) em PDF. As folhas são numeradas a partir desta capa.`, fontSize: 8, color: '#5d6677', margin: [0, 10, 0, 0] },
     ].filter(Boolean);
@@ -704,10 +709,13 @@
 
   /**
    * Monta o balancete: capa (com o índice), documentos na ordem e as posições reservadas para os carimbos.
-   * ctx: { competencia, ugNome, cnpj, processo, timbrado (normalizado ou null), assinantes: [{ uid, nome, papel, carimbo }],
+   * ctx: { competencia, ugNome, cnpj, processo, timbrado (normalizado ou null), assinantes: [{ uid, nome, papel, carimbo, mao }],
    *   montadoPor, progresso(texto) }.
-   * Devolve { bytes, folhas, capa, linhas, reservas: [{ uid, nome, papel, pos: [{ p, x, y, w, h }], icp: { assinatura, carimbos } }],
-   *   avisos, montagem }.
+   * Quem assina na plataforma (com a senha ou o certificado digital) ganha lugares reservados, e o carimbo dele, com o
+   * QR code de conferência, entra na assinatura. Quem assina à mão (mao: true; não precisa de login) tem o carimbo já
+   * impresso nas folhas, com o espaço em branco sobre a linha: a assinatura digital do contador cobre o PDF com ele.
+   * Devolve { bytes, folhas, capa, linhas, reservas: [{ uid, nome, papel, pos: [{ p, x, y, w, h }], codigo (de conferência),
+   *   qr, icp: { assinatura, carimbos } }], impressos: [{ nome, papel, pos }], avisos, montagem }.
    * (O Firestore não aceita lista dentro de lista: cada posição é um mapa.)
    */
   async function montar(itens, modeloRaw, ctx) {
@@ -717,11 +725,14 @@
     const prog = ctx.progresso || (() => {});
     const lista = organizar(itens, modelo);
     if (!lista.length) throw new Error('Nenhum documento para montar.');
-    const assinantes = (ctx.assinantes || []).filter((a) => a && a.uid);
+    const assinantes = (ctx.assinantes || []).filter((a) => a && (a.uid || a.mao));
     const A = RG.assinaturas;
-    // o espaço cabe o carimbo da assinatura com a senha e o da assinatura com o certificado digital (outra 1ª linha)
+    // o espaço cabe o carimbo da assinatura com a senha e o da assinatura com o certificado digital (outra 1ª linha),
+    // os dois com o QR code; o de quem assina à mão tem o espaço em branco para a assinatura
+    const carimboDe = (a) => a.carimbo || A.carimboPadrao(a.nome, a.cargo || '');
     const tams = assinantes.map((a) => {
-      const c = a.carimbo || A.carimboPadrao(a.nome, a.cargo || '');
+      if (a.mao) return A.tamCarimboPessoal(carimboDe(a), { mao: true });
+      const c = A.comQr(carimboDe(a));
       const t1 = A.tamCarimboPessoal(c), t2 = A.tamCarimboPessoal(c, { icp: true });
       return { w: Math.max(t1.w, t2.w), h: Math.max(t1.h, t2.h) };
     });
@@ -761,7 +772,7 @@
     out.setModificationDate(ctx.agora || new Date());
 
     // espaços dos carimbos (na orientação exibida, como o visualizador mostra a folha)
-    const reservas = assinantes.map((a) => ({ uid: a.uid, nome: a.nome, papel: a.papel, pos: [] }));
+    const lugares = assinantes.map((a) => ({ uid: a.uid || '', nome: a.nome, papel: a.papel, pos: [] }));
     const avisos = [];
     if (assinantes.length) {
       for (const l of linhas) {
@@ -774,11 +785,25 @@
           const r = posicionar(mapa, tams);
           if (r.sobre) avisos.push({ nivel: 'alerta', texto: `Folha ${l.ini + i} (${l.rotulo}): não há espaço livre; os carimbos ficarão no pé da folha, sobre o conteúdo.` });
           else if (r.escala < 1) avisos.push({ nivel: 'info', texto: `Folha ${l.ini + i} (${l.rotulo}): pouco espaço livre; os carimbos ficarão em ${Math.round(r.escala * 100)}% do tamanho.` });
-          r.pos.forEach((q, k) => { if (reservas[k].pos.length < MAX_POSICOES) reservas[k].pos.push({ p: l.ini + i - 1, x: q.x, y: q.y, w: q.w, h: q.h }); });
+          r.pos.forEach((q, k) => { if (lugares[k].pos.length < MAX_POSICOES) lugares[k].pos.push({ p: l.ini + i - 1, x: q.x, y: q.y, w: q.w, h: q.h }); });
         }
       }
-      if (reservas.some((x) => x.pos.length >= MAX_POSICOES)) avisos.push({ nivel: 'alerta', texto: `Mais de ${MAX_POSICOES} folhas com carimbo: só as primeiras ${MAX_POSICOES} foram reservadas.` });
+      if (lugares.some((x) => x.pos.length >= MAX_POSICOES)) avisos.push({ nivel: 'alerta', texto: `Mais de ${MAX_POSICOES} folhas com carimbo: só as primeiras ${MAX_POSICOES} foram reservadas.` });
     }
+
+    // quem assina à mão: o carimbo é impresso agora, como conteúdo das folhas (sem campo nem lugar reservado)
+    const impressos = lugares.filter((l, k) => assinantes[k].mao && l.pos.length);
+    if (impressos.length) {
+      prog('Imprimindo o carimbo de quem assina à mão…');
+      for (let k = 0; k < assinantes.length; k++) {
+        if (!assinantes[k].mao) continue;
+        const cache = new Map();
+        for (const q of lugares[k].pos) await RG.icp.imprimirCarimbo(out, out.getPage(q.p), q, carimboDe(assinantes[k]), cache);
+      }
+    }
+    // quem assina na plataforma: os lugares reservados, com o código de conferência que irá no QR code. O código nasce
+    // na montagem para a página de conferência de uma assinatura saber quais são as outras do mesmo documento.
+    const reservas = lugares.filter((l, k) => !assinantes[k].mao).map((l) => Object.assign(l, { codigo: A.novoCodigo(), qr: true }));
 
     // Campos para a assinatura com certificado digital (ICP-Brasil): o de assinatura na última folha reservada da
     // pessoa e campos de texto vazios (somente leitura) nas outras, preenchidos com o carimbo na mesma assinatura.
@@ -806,6 +831,10 @@
     const montagem = {
       versao: 1, competencia: ctx.competencia || '', capa: nCapa, folhas: out.getPageCount(),
       docs: linhas.slice(0, 200).map((l) => ({ n: l.n, tipo: l.d.id, rotulo: l.rotulo.slice(0, 160), conta: l.conta || '', arquivo: l.it.nome.slice(0, 160), sha256: l.it.sha256, ini: l.ini, fim: l.fim, carimbo: l.carimbo })),
+      // quem assina, da esquerda para a direita, e como: na plataforma (com o código do QR code) ou à mão
+      assinam: lugares.map((l, k) => (assinantes[k].mao
+        ? { nome: l.nome, papel: l.papel, modo: 'mao', uid: l.uid, codigo: '', folhas: l.pos.length }
+        : { nome: l.nome, papel: l.papel, modo: 'plataforma', uid: l.uid, codigo: l.codigo, folhas: l.pos.length })),
       // correspondência de cada conta: folhas (em texto) e saldos lidos; sem listas dentro de listas (Firestore)
       contas: contas.slice(0, 50).map((c) => {
         const fls = (lista) => folhasDe(linhas.filter((l) => lista.includes(l.it)));
@@ -818,11 +847,12 @@
         };
       }),
     };
-    return { bytes, folhas: out.getPageCount(), capa: nCapa, linhas, contas, reservas, avisos, montagem, titulo };
+    return { bytes, folhas: out.getPageCount(), capa: nCapa, linhas, contas, reservas, impressos, avisos, montagem, titulo };
   }
 
   /**
-   * Cópia do PDF montado com os espaços reservados desenhados (tracejados), para conferir antes de juntar. As folhas
+   * Cópia do PDF montado com os espaços reservados desenhados (tracejados), para conferir antes de juntar (o carimbo de
+   * quem assina à mão já está impresso nas folhas). As folhas
    * são desenhadas em pé, como são exibidas (mesmo método do PDF com as marcações, em js/fluxos-pdf.js).
    */
   async function previa(res) {
@@ -846,7 +876,7 @@
         const cor = cores[k % cores.length];
         pg.drawRectangle({ x, y: H - y - h, width: w, height: h, borderColor: cor, borderWidth: 1, borderDashArray: [4, 3], color: rgb(1, 1, 1), opacity: 0.55 });
         const s = Math.max(5, Math.min(8, w / 24));
-        [`Carimbo: ${seguro(r.papel)}`, seguro(r.nome).slice(0, 48)].forEach((t, j) => {
+        [`Carimbo e QR code: ${seguro(r.papel)}`, seguro(r.nome).slice(0, 48)].forEach((t, j) => {
           const lw = fonte.widthOfTextAtSize(t, s);
           pg.drawText(t, { x: x + (w - lw) / 2, y: H - y - h / 2 + (j ? -s * 1.1 : s * 0.3), size: s, font: fonte, color: cor });
         });
@@ -861,6 +891,7 @@
     const rs = a && Array.isArray(a.reservas) ? a.reservas : [];
     return rs.filter((r) => r && typeof r.uid === 'string' && Array.isArray(r.pos)).map((r) => ({
       uid: r.uid, nome: String(r.nome || ''), papel: String(r.papel || ''),
+      codigo: RG.assinaturas.codigoValido(r.codigo) ? RG.assinaturas.limparCodigo(r.codigo) : '', qr: !!r.qr,
       pos: r.pos.map((q) => (Array.isArray(q) ? { p: q[0], x: q[1], y: q[2], w: q[3], h: q[4] } : q || {}))
         .map((q) => ({ p: Number(q.p), x: Number(q.x), y: Number(q.y), w: Number(q.w), h: Number(q.h) }))
         .filter((q) => Number.isInteger(q.p) && q.p >= 0 && [q.x, q.y, q.w, q.h].every(Number.isFinite) && q.w > 0 && q.h > 0),
@@ -871,13 +902,40 @@
   }
 
   /** Posições reservadas para uma pessoa no anexo (ou [] se não há). */
-  const reservasDe = (a, uid) => { const r = reservasDoAnexo(a).find((x) => x.uid === uid); return r ? r.pos : []; };
+  const reservaDe = (a, uid) => reservasDoAnexo(a).find((x) => x.uid === uid) || null;
+  const reservasDe = (a, uid) => { const r = reservaDe(a, uid); return r ? r.pos : []; };
+
+  /** O carimbo c da pessoa como vai neste documento: com o código e o QR code, se a montagem os prevê (desde 22/12/2026). */
+  const carimboNoDocumento = (a, uid, c) => { const r = reservaDe(a, uid); return r && r.qr ? RG.assinaturas.comQr(c) : c; };
+
+  /** Código de conferência que a montagem deu à assinatura da pessoa ('' se não há). */
+  const codigoReservado = (a, uid) => { const r = reservaDe(a, uid); return r ? r.codigo : ''; };
+
+  /** Quem assina o balancete montado: [{ nome, papel, modo: 'plataforma' | 'mao', uid, codigo, folhas }] ([] nas montagens antigas). */
+  function assinamDe(a) {
+    const l = a && a.montagem && Array.isArray(a.montagem.assinam) ? a.montagem.assinam : [];
+    return l.filter((x) => x && typeof x.nome === 'string').slice(0, 8).map((x) => ({
+      nome: x.nome.slice(0, 120), papel: String(x.papel || '').slice(0, 60), modo: x.modo === 'mao' ? 'mao' : 'plataforma', uid: String(x.uid || ''),
+      codigo: RG.assinaturas.codigoValido(x.codigo) ? RG.assinaturas.limparCodigo(x.codigo) : '', folhas: Number(x.folhas) || 0,
+    }));
+  }
+  /** Na UG, o ordenador assina o balancete à mão? (sem login, sempre; com login, conforme o cadastro da UG) */
+  const ordenadorAMao = (ug) => !!ug && !!String(ug.ordenadorNome || '').trim() && (!ug.ordenadorUid || ug.ordenadorAssina === 'mao');
+
+  /** Neste processo o ordenador assina à mão? Vale o que foi escolhido na última montagem; sem montagem, o cadastro da UG. */
+  function processoAMao(arquivos, ug) {
+    const l = (arquivos || []).filter((a) => assinamDe(a).length).sort((x, y) => String(x.montagem.em || '').localeCompare(String(y.montagem.em || '')));
+    return l.length ? aMaoDe(l[l.length - 1]).length > 0 : ordenadorAMao(ug);
+  }
+
+  /** Quem assina à mão, sobre o carimbo impresso na montagem. */
+  const aMaoDe = (a) => assinamDe(a).filter((x) => x.modo === 'mao');
 
   /**
    * Campos do certificado digital reservados para a pessoa no balancete montado ({ assinatura, carimbos } ou null, se o
    * anexo foi montado antes de a plataforma reservá-los ou se a pessoa não tem lugar reservado).
    */
-  const camposIcpDe = (a, uid) => { const r = reservasDoAnexo(a).find((x) => x.uid === uid); return r && r.icp ? r.icp : null; };
+  const camposIcpDe = (a, uid) => { const r = reservaDe(a, uid); return r && r.icp ? r.icp : null; };
 
   /**
    * Carimbo do tamanho tam (pessoal) encaixado na posição reservada: mesmo canto superior, centrado na largura,
@@ -895,5 +953,6 @@
     lerArquivo, reconhecerTodos, marcarRepetidos, organizar, conferir, docDoModelo, mesesCitados, deOutroMes,
     PAPEIS, saldosDo, ultimoValor, correspondencia, situacaoConta, avisosCorrespondencia, folhasDe, moeda, tabelaContas,
     mapaDeTinta, posicionar, definicaoCapa, montar, previa, reservasDoAnexo, reservasDe, camposIcpDe, encaixar, compExtenso,
+    carimboNoDocumento, codigoReservado, assinamDe, aMaoDe, ordenadorAMao, processoAMao,
   };
 })(window.RG = window.RG || {});

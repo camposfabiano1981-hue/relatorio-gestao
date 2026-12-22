@@ -150,11 +150,13 @@
   /**
    * PDF de uma página com o carimbo desenhado (vira a aparência da assinatura). Sem caixa, a página tem o tamanho do
    * carimbo; com caixa { w, h }, a página tem o tamanho da caixa e o carimbo fica no meio (reduzido, se não couber).
+   * info.mao: o carimbo impresso para assinar à mão (sem "Assinado digitalmente", data, código e QR code).
    */
   async function carimboPdf(carimbo, info, caixa) {
     const A = RG.assinaturas;
     const { PDFDocument, StandardFonts } = window.PDFLib;
-    const tam = A.tamCarimboPessoal(carimbo, { icp: true });
+    const mao = !!(info && info.mao);
+    const tam = A.tamCarimboPessoal(carimbo, mao ? { mao: true } : { icp: true });
     const W = caixa ? caixa.w : tam.w;
     const H = caixa ? caixa.h : tam.h;
     const k = Math.min(1, W / tam.w, H / tam.h);
@@ -163,7 +165,7 @@
     const fonte = await doc.embedFont(StandardFonts.Helvetica);
     const negrito = await doc.embedFont(StandardFonts.HelveticaBold);
     const pos = { p: 0, x: (W - tam.w * k) / 2, y: (H - tam.h * k) / 2, w: tam.w * k, h: tam.h * k };
-    const m = { tipo: 'assinatura', icp: true, pos, carimbo: A.normalizarCarimbo(carimbo),
+    const m = { tipo: 'assinatura', icp: !mao, mao, pos, carimbo: A.normalizarCarimbo(carimbo),
       instante: (info && info.instante) || new Date(), codigo: (info && info.codigo) || '', cor: carimbo.cor };
     A.desenharMarcas(page, [m], { fonte, negrito, base: 0, altura: H });
     return { bytes: await doc.save(), w: W, h: H };
@@ -188,6 +190,25 @@
     else if (ang === 270) r = [W - y - h, H - x - w, W - y, H - x];
     else r = [x, H - y - h, x + w, H - y];
     return [r[0] + mb.x, r[1] + mb.y, r[2] + mb.x, r[3] + mb.y].map((n) => Math.round(n * 100) / 100);
+  }
+
+  /**
+   * Imprime na folha (conteúdo do PDF, não uma marca nem um campo) o carimbo de quem assina à mão, na posição dada (como
+   * é exibida: { x, y, w, h }). Só antes da 1ª assinatura digital, que passa a cobri-lo. cache: Map para reaproveitar o
+   * desenho entre as folhas.
+   */
+  async function imprimirCarimbo(doc, page, pos, carimbo, cache) {
+    const { degrees } = window.PDFLib;
+    const w = Math.round(pos.w * 100) / 100, hh = Math.round(pos.h * 100) / 100;
+    const chave = `${w}x${hh}`;
+    if (!cache.has(chave)) {
+      const [emb] = await doc.embedPdf((await carimboPdf(carimbo, { mao: true }, { w, h: hh })).bytes);
+      cache.set(chave, emb);
+    }
+    const [x1, y1, x2, y2] = retanguloPdf(page, pos);
+    const ang = anguloDe(page);
+    const [x, y] = ang === 90 ? [x2, y1] : ang === 180 ? [x2, y2] : ang === 270 ? [x1, y2] : [x1, y1];
+    page.drawPage(cache.get(chave), { x, y, rotate: degrees(ang) });
   }
 
   /** Matriz da aparência para o carimbo ficar em pé numa folha girada (a aparência gira junto com a página). */
@@ -660,7 +681,7 @@
   RG.icp = {
     URL_VERIFICA, URL_AUTORIZA, DOWNLOAD, ESPACO, ESPACO_RELATORIO, CARIMBO_TESTE, CARIMBO_RELATORIO, Cancelado,
     chaveNome, reservarCampos, camposDeAssinatura, camposDeCarimbo, prepararCampo, carimboRelatorio, assinarCampo, assinarComCarimbos,
-    retanguloPdf, dataCarimbo,
+    retanguloPdf, imprimirCarimbo, dataCarimbo,
     assinadorAberto, conectar, desconectar, conectado, comando, listar, assinarResumo, assinarPdfInteiro, algoritmoResumo,
     carimboPdf, prepararPdf, dadosAssinados, resumoDoPdf, embutir, pdfDeTeste, pdfDeTesteSimples, b64, deB64,
   };

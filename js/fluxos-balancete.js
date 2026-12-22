@@ -4,6 +4,7 @@
  *     escolhe (ou arrasta) os PDFs, com qualquer nome; a tabela mostra o documento reconhecido pelo conteúdo e a conta
  *     bancária, que podem ser corrigidos à mão; os avisos dizem o que falta ou sobra; "Ver prévia" abre o PDF montado
  *     com os lugares dos carimbos tracejados; "Montar e juntar ao processo" anexa o PDF (até 10 MB) com as reservas.
+ *     O ordenador de despesa assina na plataforma (lugar reservado) ou à mão (o carimbo dele sai impresso nas folhas).
  *   - RG.fluxosBalancete.editorModelo(a): o modelo da montagem no editor do assunto (página Assuntos), para o layout
  *     balancete: documentos na ordem, textos que os reconhecem, por conta, junto do anterior, carimbo e obrigatório.
  * O motor (leitura, ordem, capa, junção e espaço dos carimbos) fica em js/balancete-montagem.js.
@@ -18,15 +19,24 @@
   const X = RG.fluxosUI;
   const { por, kb } = X;
 
-  /** Quem assina o balancete (da esquerda para a direita): o ordenador de despesa e o contador da UG, com login. */
+  /**
+   * Quem assina o balancete (da esquerda para a direita): o ordenador de despesa e o contador da UG. O ordenador que
+   * assina à mão (mao) não precisa de login; ordenador: true o identifica.
+   */
   async function assinantesDaUG(f, ctx) {
     const ug = (ctx.ugs || []).find((g) => g.id === f.ugId) || null;
     if (!ug) return [];
     const dir = F.montarDiretorio(ctx.setores, ctx.ugs);
     const l = [];
-    if (ug.ordenadorUid) l.push({ uid: ug.ordenadorUid, nome: ug.ordenadorNome || (dir.get(ug.ordenadorUid) || {}).nome || '', papel: 'Ordenador de despesa', cargo: ug.ordenadorCargo || '' });
+    const nomeOrd = String(ug.ordenadorNome || '').trim() || (dir.get(ug.ordenadorUid) || {}).nome || '';
+    if (ug.ordenadorUid || nomeOrd) {
+      l.push({ uid: ug.ordenadorUid || '', nome: nomeOrd, papel: 'Ordenador de despesa', cargo: ug.ordenadorCargo || '', ordenador: true, mao: B.ordenadorAMao(ug) });
+    }
     if (ug.contadorUid && ug.contadorUid !== ug.ordenadorUid) l.push({ uid: ug.contadorUid, nome: ug.contadorNome || (dir.get(ug.contadorUid) || {}).nome || '', papel: 'Contador responsável', cargo: (dir.get(ug.contadorUid) || {}).cargo || '' });
-    for (const a of l) a.carimbo = (await F.lerCarimboPessoal(a.uid)) || A.carimboPadrao(a.nome, a.cargo);
+    for (const a of l) {
+      a.gravado = a.uid ? await F.lerCarimboPessoal(a.uid) : F.carimboDoOrdenador(ug);
+      a.carimbo = a.gravado || A.carimboPadrao(a.nome, a.cargo);
+    }
     return l;
   }
 
@@ -166,12 +176,37 @@
 
     function desenharAssinantes() {
       $assin.innerHTML = '';
-      if (!assinantes.length) { por($assin, h('div', { class: 'notice warn' }, 'A UG não tem ordenador de despesa nem contador com login vinculado (UGs › Editar): o balancete será montado sem os lugares dos carimbos.')); return; }
-      por($assin, h('p', { class: 'help' }, 'Carimbos reservados na última folha de cada relatório, da esquerda para a direita:'),
+      if (!assinantes.length) { por($assin, h('div', { class: 'notice warn' }, 'A UG não tem ordenador de despesa nem contador definidos (UGs › Editar): o balancete será montado sem os carimbos.')); return; }
+      const ord = assinantes.find((a) => a.ordenador);
+      if (ord) {
+        const sel = h('select', { name: 'ordenadorAssina', onchange: (e) => { ord.mao = e.target.value === 'mao'; mudou(); desenharAssinantes(); desenharAvisos(); } },
+          h('option', { value: 'plataforma', disabled: !ord.uid || null, selected: !ord.mao || null }, `Na plataforma, com a senha ou o certificado digital${ord.uid ? '' : ' (precisa de login)'}`),
+          h('option', { value: 'mao', selected: ord.mao || null }, 'À mão, no documento impresso (o balancete já sai com o carimbo)'));
+        por($assin, h('div', { class: 'grid' }, h('label', { class: 'field wide' }, h('span', { class: 'lbl' }, `Como o ordenador de despesa (${ord.nome}) assina`), sel,
+          h('span', { class: 'help' }, ord.mao
+            ? `O carimbo dele é impresso nas folhas, com o espaço para a assinatura à mão. ${assinantes.some((a) => !a.mao) ? 'O contador assina na plataforma e depois baixa o PDF para imprimir.' : ''}${ord.uid ? '' : ' Este ordenador não tem login: para assinar na plataforma, vincule o login em UGs › Editar.'}`
+            : 'O lugar do carimbo fica reservado, e o carimbo entra quando ele assinar. O padrão de cada UG é definido em UGs › Editar.'))));
+      } else por($assin, h('div', { class: 'notice warn' }, 'A UG não tem ordenador de despesa definido (UGs › Editar): só o carimbo do contador irá nas folhas.'));
+      por($assin, h('p', { class: 'help' }, 'Carimbos na última folha de cada relatório, da esquerda para a direita (o QR code leva à página de conferência da assinatura):'),
         h('div', { class: 'bal-carimbos' }, assinantes.map((a) => {
-          const t = A.tamCarimboPessoal(a.carimbo);
-          return h('figure', {}, A.carimboSVG(a.carimbo, {}, t.w * 1.1, t.h * 1.1), h('figcaption', { class: 'help' }, `${a.papel}: ${a.nome}`));
+          const c = a.mao ? a.carimbo : A.comQr(a.carimbo);
+          const info = a.mao ? { mao: true } : {};
+          const t = A.tamCarimboPessoal(c, info);
+          return h('figure', { class: a.mao ? 'mao' : '' }, A.carimboSVG(c, info, t.w * 1.1, t.h * 1.1),
+            h('figcaption', { class: 'help' }, `${a.papel}: ${a.nome}${a.mao ? ' (assina à mão)' : ''}`,
+              a.ordenador && a.mao && RG.nuvem.ehMaster() ? h('div', {}, h('button', { type: 'button', class: 'btn small', onclick: () => editarCarimbo(a) }, 'Editar o carimbo')) : null));
         })));
+    }
+
+    /** Carimbo do ordenador que assina à mão: com login, o carimbo pessoal dele; sem login, o que fica na UG. */
+    async function editarCarimbo(a) {
+      const c = await RG.carimboPessoal.editar({
+        uid: a.uid, nome: a.nome, cargo: a.cargo, atual: a.gravado, mao: true, salvar: a.uid ? null : (x) => F.salvarCarimboOrdenador(ug, x),
+      });
+      if (!c) return;
+      a.gravado = c; a.carimbo = c;
+      mudou(); desenharAssinantes();
+      RG.toast(`Carimbo de ${a.nome} salvo.`);
     }
 
     async function gerar() {
@@ -197,7 +232,7 @@
     const r = await UI.dialogo({
       titulo: 'Montar o balancete', largo: true, classe: 'dlg-balancete',
       corpo: [
-        h('p', { class: 'help' }, `Escolha todos os PDFs do mês, com qualquer nome. A plataforma reconhece cada documento pelo conteúdo, põe na ordem do modelo (${modelo.contas === 'tipo' ? 'com várias contas bancárias, agrupado por tipo: as folhas de conciliação, depois os extratos do SCPI e os do banco' : 'com várias contas bancárias, conta a conta: a folha de conciliação, o extrato contábil (SCPI) e o extrato do banco de cada conta'}), faz a capa com o índice das folhas e reserva o lugar dos carimbos do ordenador de despesa e do contador na última folha de cada relatório. A capa, os extratos bancários e os outros documentos não recebem carimbo. Nada é enviado enquanto você monta.`),
+        h('p', { class: 'help' }, `Escolha todos os PDFs do mês, com qualquer nome. A plataforma reconhece cada documento pelo conteúdo, põe na ordem do modelo (${modelo.contas === 'tipo' ? 'com várias contas bancárias, agrupado por tipo: as folhas de conciliação, depois os extratos do SCPI e os do banco' : 'com várias contas bancárias, conta a conta: a folha de conciliação, o extrato contábil (SCPI) e o extrato do banco de cada conta'}), faz a capa com o índice das folhas e põe os carimbos do ordenador de despesa e do contador na última folha de cada relatório. A capa, os extratos bancários e os outros documentos não recebem carimbo. Nada é enviado enquanto você monta.`),
         $zona, $prog, $tabela, $contas, $avisos,
         h('div', { class: 'grid' }, h('label', { class: 'field wide' }, h('span', { class: 'lbl' }, 'Papel timbrado da capa'), selTimb)),
         $assin,
@@ -246,8 +281,10 @@
     const m = a && a.montagem;
     if (!m || !Array.isArray(m.docs)) return null;
     const rs = B.reservasDoAnexo(a);
+    const mao = B.aMaoDe(a);
     return h('div', { class: 'help' }, `Balancete montado na plataforma${m.por ? ` por ${m.por}` : ''}: ${m.docs.length} documento(s) em ${m.folhas} folha(s), com a capa e o índice${m.capa > 1 ? ` (folhas 1 a ${m.capa})` : ' na folha 1'}`,
-      rs.length ? `; carimbos reservados para ${rs.map((r) => `${r.nome} (${r.papel.toLowerCase()})`).join(' e ')} em ${rs[0].pos.length} folha(s).` : '.',
+      rs.length ? `; carimbos reservados para ${rs.map((r) => `${r.nome} (${r.papel.toLowerCase()})`).join(' e ')} em ${rs[0].pos.length} folha(s)` : '',
+      mao.length ? `; carimbo impresso de ${mao.map((x) => `${x.nome} (${x.papel.toLowerCase()})`).join(' e ')}, para assinar à mão, em ${mao[0].folhas} folha(s).` : '.',
       Array.isArray(m.contas) && m.contas.length ? h('span', { class: 'bal-resumo-contas' }, ` Contas: ${m.contas.map((c) => `${c.conta} (${c.confere === false ? '⚠ ' : ''}${minuscula(c.situacao)})`).join('; ')}.`) : null);
   }
 

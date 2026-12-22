@@ -161,7 +161,8 @@
         const p = est.tramites.filter((t) => t.tipo === 'pausa').pop();
         por($aviso, h('div', { class: 'notice warn' }, h('strong', {}, 'Processo pausado'), p ? ` por ${p.nome}${p.texto ? ': ' + p.texto : '.'}` : '.', ' Nada tramita até que seja retomado.'));
       }
-      if (f.status === 'rascunho' && f.seq > 0) {
+      // só o envio cancelado (o rascunho assinado ou carimbado antes do envio também tem seq > 0, mas nunca foi enviado)
+      if (f.status === 'rascunho' && f.enviadoEm) {
         por($aviso, h('div', { class: 'notice warn' }, F.avulsa(f)
           ? `Esta comunicação voltou a ser rascunho porque o envio foi cancelado${f.docNumero ? `; ela mantém o número ${M.numeroDoc(f)}` : ''}. Revise e envie novamente.`
           : 'Este processo voltou a ser rascunho porque o envio foi cancelado. Revise e envie novamente.'));
@@ -169,8 +170,10 @@
       if (f.status === 'rascunho' && f.layout === 'retencoes_reinf' && est.ugs && !F.resolverDestino({ tipo: 'ug_contador' }, f, ctxRoteiro()).length) {
         por($aviso, h('div', { class: 'notice warn' }, 'Esta UG ainda não tem contador responsável (definido em UGs): o roteiro não tem destinatário sugerido, mas você pode escolher o destinatário ao enviar.'));
       }
-      if (f.layout === 'balancete' && f.status !== 'arquivado' && est.ugs && !F.resolverDestino({ tipo: 'ug_ordenador' }, f, ctxRoteiro()).length) {
-        por($aviso, h('div', { class: 'notice warn' }, 'Esta UG ainda não tem o login do ordenador de despesa (definido em UGs, campo “Login do ordenador”): o roteiro não sabe a quem pedir a assinatura. Cadastre o ordenador com o perfil “Ordenador de despesa” e vincule-o à UG.'));
+      if (f.layout === 'balancete' && f.status === 'rascunho' && est.ugs && ordenadorAMao()) {
+        por($aviso, h('div', { class: 'notice info aviso-mao' }, `O ordenador de despesa${ugDoProcesso().ordenadorNome ? ` (${ugDoProcesso().ordenadorNome})` : ''} assina este balancete à mão: o PDF montado já sai com o carimbo dele, e só o contador assina na plataforma. Para mudar, escolha em “Montar o balancete…”; o padrão da UG é definido na página UGs.`));
+      } else if (f.layout === 'balancete' && f.status !== 'arquivado' && est.ugs && !ordenadorAMao() && !F.resolverDestino({ tipo: 'ug_ordenador' }, f, ctxRoteiro()).length) {
+        por($aviso, h('div', { class: 'notice warn' }, 'Esta UG ainda não tem o login do ordenador de despesa (definido em UGs, campo “Login do ordenador”): o roteiro não sabe a quem pedir a assinatura. Cadastre o ordenador com o perfil “Ordenador de despesa” e vincule-o à UG. Se ele assina à mão, basta informar o nome e o cargo na UG: o balancete sairá com o carimbo dele.'));
       }
       const pend = A.pendentesDe(est.tramites, u.uid).filter((p) => est.arquivos.some((x) => x.id === p.arquivo));
       if (pend.length && f.status === 'tramitando' && !f.excluindo) {
@@ -501,6 +504,18 @@
       };
     }
 
+    /**
+     * Próxima etapa do roteiro. No balancete em que o ordenador assina à mão não há pedido de assinatura a ele; se ele
+     * não tem login, sugere os gerentes de GAF da UG, que imprimem o balancete e colhem a assinatura.
+     */
+    function sugerir(a, f, ctx, pular) {
+      const s = F.sugerirProximo(a, f, ctx, pular);
+      if (!s || s.sem || f.layout !== 'balancete' || !s.passo.destino || s.passo.destino.tipo !== 'ug_ordenador' || !ordenadorAMao()) return s;
+      s.assinar = false; s.mao = true;
+      if (!s.destinos.length) s.destinos = F.resolverDestino({ tipo: 'ug_gerentes' }, f, ctx).filter((d) => d.id !== u.uid);
+      return s;
+    }
+
     /** Quem o roteiro manda assinar (destinos pessoais da etapa sugerida). */
     const assinantesSugeridos = (sug) => (sug && !sug.sem && sug.assinar ? sug.destinos.filter((d) => d.tipo === 'usuario').map((d) => ({ uid: d.id, nome: d.nome, papel: sug.papel || '' })) : []);
 
@@ -521,7 +536,7 @@
       }
       const desp = o.despacho ? blocoDespacho(padraoSetor) : null;
       const resp = tipo === 'resposta';
-      let sug = resp ? null : F.sugerirProximo(a, f, ctx, false);
+      let sug = resp ? null : sugerir(a, f, ctx, false);
       const pre = resp ? F.destinosDaResposta(f, est.tramites, u.uid, !!o.todos) : (sug && !sug.sem ? sug.destinos : []);
       const sdest = X.seletorDestinos(opcoes, pre, { rotulo: 'Destinatários', max: 30, vazio: 'Escolha para quem enviar.' });
       const bped = blocoPedidos(opcoes, assinantesSugeridos(sug), { novo: true });
@@ -574,10 +589,11 @@
         por($sug, h('strong', {}, `Roteiro, etapa ${sug.idx + 1} de ${(a.roteiro || []).length}: `), sug.descricao || 'sem descrição', '. ',
           sug.destinos.length ? `Destinatário sugerido: ${sug.destinos.map((d) => d.nome).join(', ')}.` : 'Sem destinatário sugerido: escolha quem receberá.',
           sug.arquivar ? ' Ao concluir, arquive o processo (Arquivar e finalizar).' : '', sug.assinar ? ` Nesta etapa o roteiro pede a assinatura do destinatário${sug.papel ? ` (${sug.papel})` : ''} nos documentos em PDF.` : '',
+          sug.mao ? ` O ordenador de despesa${ugDoProcesso().ordenadorNome ? ` (${ugDoProcesso().ordenadorNome})` : ''} assina à mão: envie a quem vai imprimir o balancete e colher a assinatura${podePular ? ', ou, se for você mesmo, pule esta etapa' : ''}.` : '',
           h('span', { class: 'help' }, ' A sugestão não obriga: você pode escolher qualquer pessoa ou setor.'));
       }
       pular.addEventListener('change', () => {
-        sug = F.sugerirProximo(a, f, ctx, pular.checked);
+        sug = sugerir(a, f, ctx, pular.checked);
         if (!sug.sem) { sdest.definir(sug.destinos); prazo.value = sug.prazo || ''; if (sug.assinar) bped.definir(assinantesSugeridos(sug)); }
         descreverSugestao();
       });
@@ -962,15 +978,19 @@
 
     // --- Balancete mensal (assinado pelo contador e pelo ordenador) ---
 
+    const ugDoProcesso = () => (est.ugs || []).find((g) => g.id === est.f.ugId) || {};
+    /** O ordenador assina à mão? (o que foi escolhido na última montagem ou, sem montagem, o cadastro da UG) */
+    const ordenadorAMao = () => est.f.layout === 'balancete' && RG.balancete.processoAMao(est.arquivos, ugDoProcesso());
+
     function cabBalancete() {
       const ord = F.resolverDestino({ tipo: 'ug_ordenador' }, est.f, ctxRoteiro())[0];
-      const ug = (est.ugs || []).find((g) => g.id === est.f.ugId);
-      return h('p', { class: 'help' }, `UG: ${est.f.ugNome} · Competência ${M.rotuloCompetencia(est.f.competencia)} · Ordenador de despesa: ${ord ? ord.nome : (ug && ug.ordenadorNome ? `${ug.ordenadorNome} (sem login vinculado)` : 'não definido')}`);
+      const ug = ugDoProcesso();
+      return h('p', { class: 'help' }, `UG: ${est.f.ugNome} · Competência ${M.rotuloCompetencia(est.f.competencia)} · Ordenador de despesa: ${ord ? ord.nome : ug.ordenadorNome || 'não definido'}${ordenadorAMao() ? ' (assina à mão)' : ''}`);
     }
 
     function formBalancete(d) {
       por($conteudo, cabBalancete(),
-        h('p', { class: 'help' }, 'Use “Montar o balancete…” (em Anexos) para juntar os PDFs do mês num só: a plataforma reconhece cada documento pelo conteúdo, ordena, faz a capa e reserva o lugar dos carimbos do ordenador e do contador. Depois abra o balancete em “Visualizar” para assiná-lo; ao enviar, o pedido de assinatura ao ordenador já vem marcado.'),
+        h('p', { class: 'help' }, 'Use “Montar o balancete…” (em Anexos) para juntar os PDFs do mês num só: a plataforma reconhece cada documento pelo conteúdo, ordena, faz a capa e põe os carimbos do ordenador e do contador. O ordenador assina na plataforma ou à mão, sobre o carimbo já impresso (a escolha é feita na montagem). Depois assine o balancete na seção “Assinar”, no alto da página; se o ordenador assina na plataforma, o pedido de assinatura a ele já vem marcado no envio.'),
         campo('Mensagem ao ordenador', liga(h('textarea', { rows: 4, value: d.texto || '', maxlength: 4000 }), d, 'texto')),
         campo('Observações (opcional)', liga(h('textarea', { rows: 3, value: d.obs || '', maxlength: 2000 }), d, 'obs')),
         ($verif = h('div', { class: 'verificacao' })));
@@ -1160,7 +1180,7 @@
     async function montarBalancete() {
       if (!est.ugs || !est.setores) { RG.toast('Aguarde os dados do processo carregarem.', 'erro'); return; }
       const a = await RG.fluxosBalancete.montar({ f: est.f, ugs: est.ugs, setores: est.setores, assunto: assunto(), timbrados: est.timbrados || [], arquivos: est.arquivos, usuario: u });
-      if (a) RG.toast('Balancete montado e juntado ao processo. Abra-o em “Visualizar” para conferir e assinar.');
+      if (a) RG.toast('Balancete montado e juntado ao processo. Confira-o em “Visualizar” e assine na seção “Assinar”, no alto da página.');
     }
 
     /** Resumo das assinaturas e carimbos do documento (e da versão assinada fora da plataforma). */

@@ -2,6 +2,8 @@
  * Página pública de conferência (sem login): #/c/<código> e #/conferir. O QR code e o código desenhados nas
  * assinaturas e nos carimbos dos Fluxos levam a ela. Mostra quem assinou ou carimbou, quando, o documento, o processo
  * e o SHA-256 do arquivo original; permite conferir um arquivo do computador (o hash é calculado no navegador).
+ * No balancete montado, mostra também a situação de cada signatário do documento (assinou com o certificado digital ou
+ * com a senha, ainda não assinou, ou assina à mão, no documento impresso).
  * Os dados vêm de conferencias/{código}, que qualquer pessoa lê pelo código, mas ninguém lista.
  */
 (function (RG) {
@@ -10,6 +12,33 @@
   const UI = RG.ui;
 
   const dh = (v) => { const d = v ? new Date(v) : null; return d && !isNaN(d) ? d.toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'medium' }) : '—'; };
+
+  const COD = /^[A-HJ-NP-Z2-9]{12}$/;
+
+  /** Situação dos signatários do balancete montado (ou null): lê a conferência de cada um pelo código reservado. */
+  function quadroSignatarios(c) {
+    const A = RG.assinaturas;
+    const l = (Array.isArray(c.assinantes) ? c.assinantes : []).filter((x) => x && typeof x.nome === 'string').slice(0, 8);
+    if (l.length < 2) return null;
+    const linha = (x) => {
+      const $sit = h('div', { class: 'conf-sit' });
+      const por = (...f) => { $sit.innerHTML = ''; $sit.append(...f); };
+      if (x.modo === 'mao') por('🖊 Assina à mão, no documento impresso, sobre o carimbo (esta página não confere a assinatura à mão).');
+      else if (x.codigo === c.codigo) por(h('span', { class: 'n-ok' }, `✔ Assinou ${c.icp ? 'com certificado digital (ICP-Brasil)' : 'com a senha do sistema'} em ${dh(c.em)}`), ' (a assinatura desta consulta)');
+      else if (!COD.test(x.codigo || '')) por('Situação não informada.');
+      else {
+        por('Consultando…');
+        RG.fluxos.lerConferencia(x.codigo).then((o) => {
+          // só vale a assinatura desta pessoa, no mesmo documento e no mesmo processo
+          if (!o || o.tipo !== 'assinatura' || o.uid !== x.uid || o.sha256 !== c.sha256 || o.fluxoId !== c.fluxoId) { por(h('span', { class: 'aviso-inline' }, '⏳ Ainda não assinou na plataforma.')); return; }
+          por(h('span', { class: 'n-ok' }, `✔ Assinou ${o.icp ? 'com certificado digital (ICP-Brasil)' : 'com a senha do sistema'} em ${dh(o.em)}`), ' · ',
+            h('a', { href: '#/c/' + x.codigo }, `código ${A.formatarCodigo(x.codigo)}`));
+        }).catch(() => por('Não foi possível consultar agora.'));
+      }
+      return h('li', {}, h('strong', {}, x.nome), x.papel ? ` – ${x.papel}` : '', $sit);
+    };
+    return h('div', { class: 'conf-signatarios' }, h('h2', {}, 'Quem assina este documento'), h('ul', { class: 'lista-simples' }, l.map(linha)));
+  }
 
   function render($app, codigoInicial) {
     document.title = 'Conferência de documento – Fluxos';
@@ -81,6 +110,7 @@
           h('dt', {}, 'SHA-256 do arquivo original'), h('dd', {}, h('code', { class: 'hash' }, c.sha256)),
           icp && icp.sha256 ? [h('dt', {}, 'SHA-256 do PDF assinado'), h('dd', {}, h('code', { class: 'hash' }, icp.sha256))] : null,
           h('dt', {}, 'Selo do trâmite'), h('dd', {}, h('code', { class: 'hash' }, c.selo || '—'))),
+        quadroSignatarios(c),
         h('div', { class: 'pag-acoes' }, h('button', { type: 'button', class: 'btn', onclick: () => arq.click() }, 'Conferir um arquivo do meu computador'), arq),
         $conf,
         icp

@@ -833,6 +833,11 @@ body.vis-aberto { overflow: hidden; }
 .cod-conf { font-family: ui-monospace, Consolas, monospace; letter-spacing: 1px; text-transform: uppercase; }
 .conf-res .campos-doc { margin: 12px 0; }
 .conf-res .hash { word-break: break-all; font-size: 12px; }
+.conf-signatarios { margin: 14px 0; padding: 10px 14px; border: 1px solid var(--line); border-radius: var(--radius); background: #fbfcfd; }
+.conf-signatarios h2 { margin: 0 0 6px; font-size: 15px; color: var(--navy); }
+.conf-signatarios li { padding: 6px 0; }
+.conf-signatarios li + li { border-top: 1px solid var(--line-soft); }
+.conf-sit { font-size: 13px; margin-top: 2px; }
 .conf-juridico { font-size: 12px; margin-top: 12px; }
 .conf-rodape { margin-top: 18px; }
 
@@ -899,6 +904,7 @@ table.bal-contas .n-erro { color: #b00020; }
 .bal-prog { min-height: 1.2em; font-weight: 600; }
 .bal-carimbos { display: flex; flex-wrap: wrap; gap: 18px; align-items: flex-end; margin: 4px 0 10px; }
 .bal-carimbos figure { margin: 0; }
+.bal-carimbos figcaption .btn { margin-top: 4px; }
 .bal-modelo-ed[hidden] { display: none; }
 .vis-reservas p { margin: 0 0 6px; }
 
@@ -925,6 +931,8 @@ table.bal-contas .n-erro { color: #b00020; }
 .secao-assinar-botoes { margin: 8px 0 4px; gap: 8px; }
 .secao-assinar-botoes .btn { font-size: 14px; padding: 8px 14px; }
 .secao-assinar-msg { margin-top: 8px; }
+.secao-assinar-imprimir { margin: 8px 0; }
+.secao-assinar-imprimir p { margin: 0 0 8px; }
 .secao-assinar-msg .notice { margin: 0; }
 @media (max-width: 700px) {
   .secao-assinar-grade { grid-template-columns: minmax(0, 1fr); }

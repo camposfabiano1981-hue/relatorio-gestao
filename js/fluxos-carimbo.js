@@ -4,6 +4,8 @@
  * cor da tinta. Na assinatura, o carimbo vai para o documento com a data e a hora e o código de conferência.
  *
  * RG.carimboPessoal.editar({ uid, nome, cargo, atual }) → abre o editor com a prévia; devolve o carimbo salvo ou null.
+ *   Com mao: true, a prévia é a do carimbo impresso para assinar à mão (balancete), sem as opções da assinatura
+ *   eletrônica; com salvar(c), quem grava é a função dada (o ordenador sem login tem o carimbo na UG).
  * RG.carimboPessoal.previa(c, escala) → elemento com o carimbo desenhado (dados de exemplo para a data e o código).
  * Os dados ficam em carimbosPessoais/{uid} (veja js/fluxos.js e firestore.rules); o desenho, em js/fluxos-assinaturas.js.
  */
@@ -23,7 +25,7 @@
 
   /** O carimbo desenhado (SVG) na escala dada. */
   function previa(c, escala, info) {
-    const t = A.tamCarimboPessoal(c);
+    const t = A.tamCarimboPessoal(c, info);
     const s = escala || 1.5;
     return h('div', { class: 'previa-carimbo pessoal' }, A.carimboSVG(c, info || {}, t.w * s, t.h * s));
   }
@@ -39,12 +41,13 @@
 
   /**
    * Editor do carimbo de assinatura. o = { uid, nome (da pessoa), cargo (para o carimbo padrão), atual (carimbo
-   * gravado ou null) }.
+   * gravado ou null), mao, salvar (opcionais, veja acima) }.
    */
   async function editar(o) {
     const padrao = () => A.carimboPadrao(o.nome, o.cargo);
     let est = JSON.parse(JSON.stringify(o.atual || padrao()));
-    const eu = RG.nuvem.usuario().uid === o.uid;
+    const eu = !!o.uid && RG.nuvem.usuario().uid === o.uid;
+    const info = o.mao ? { mao: true } : {};
 
     const $linhas = h('div', { class: 'carimbo-linhas' });
     const $previa = h('div', { class: 'previa-carimbo-caixa' });
@@ -55,9 +58,9 @@
       $previa.innerHTML = '';
       const valido = A.normalizarCarimbo(est);
       if (!valido.linhas.length) { por($previa, h('p', { class: 'help' }, 'Escreva ao menos uma linha.')); $tam.textContent = ''; return; }
-      por($previa, previa(est, 2));
-      const t = A.tamCarimboPessoal(est);
-      $tam.textContent = `Tamanho na folha: ${cm(t.w)} × ${cm(t.h)} cm (a prévia está ampliada). Data, hora e código são de exemplo.`;
+      por($previa, previa(est, 2, info));
+      const t = A.tamCarimboPessoal(est, info);
+      $tam.textContent = `Tamanho na folha: ${cm(t.w)} × ${cm(t.h)} cm (a prévia está ampliada). ${o.mao ? 'O espaço em branco sobre a linha é o da assinatura à mão.' : 'Data, hora e código são de exemplo.'}`;
       controles.qr.disabled = !est.codigo;
       if (!est.codigo) controles.qr.checked = false;
       controles.corLivre.hidden = A.CORES_TINTA.some(([c]) => c.toLowerCase() === String(est.cor).toLowerCase()) && controles.cor.value !== 'outra';
@@ -123,7 +126,9 @@
     }
 
     const corpo = [
-      h('p', { class: 'help' }, eu
+      h('p', { class: 'help' }, o.mao
+        ? `Carimbo de ${o.nome} para assinar à mão: uma informação por linha (nome, cargo, matrícula, decreto…). A montagem do balancete o imprime nas folhas, com o espaço para a assinatura.`
+        : eu
         ? 'Monte o carimbo como o de almofada que você usa para assinar no papel: uma informação por linha (nome, cargo, registro profissional, matrícula…). Ele vai para o documento junto com a data e a hora e o código de conferência da assinatura eletrônica.'
         : `Carimbo que ${o.nome} usa para assinar: uma informação por linha (nome, cargo, registro profissional, matrícula…). A pessoa também pode alterá-lo, na página Carimbos.`),
       h('div', { class: 'field full' }, h('span', { class: 'lbl' }, 'Linhas do carimbo (até 6)'), $linhas),
@@ -132,7 +137,7 @@
         h('label', { class: 'field' }, h('span', { class: 'lbl' }, 'Alinhamento'), controles.alinhar),
         h('label', { class: 'field' }, h('span', { class: 'lbl' }, 'Borda'), controles.borda),
         h('div', { class: 'field' }, h('span', { class: 'lbl' }, 'Cor da tinta'), h('div', { class: 'carimbo-cor' }, controles.cor, controles.corLivre))),
-      h('fieldset', { class: 'carimbo-assinatura' },
+      h('fieldset', { class: 'carimbo-assinatura', hidden: !!o.mao },
         h('legend', {}, 'Assinatura eletrônica no carimbo'),
         marcar('linhaAssinatura', 'Linha de assinatura', '(com “Assinado eletronicamente” sobre ela, onde iria a assinatura à mão)'),
         marcar('data', 'Data e hora da assinatura'),
@@ -140,12 +145,12 @@
         marcar('qr', 'QR code de conferência', '(ao lado do carimbo)'),
         marcar('fundo', 'Fundo branco', '(o carimbo fica legível quando cai sobre o texto)')),
       h('div', { class: 'field full' }, h('span', { class: 'lbl' }, 'Prévia'), $previa, $tam),
-      h('p', { class: 'help' }, 'As assinaturas já feitas não mudam: cada uma guarda o carimbo do momento em que foi feita, no selo do trâmite.'),
+      h('p', { class: 'help' }, o.mao ? 'Os balancetes já montados não mudam: para trocar o carimbo, monte o balancete de novo.' : 'As assinaturas já feitas não mudam: cada uma guarda o carimbo do momento em que foi feita, no selo do trâmite.'),
     ];
 
     let salvo = null;
     const r = await UI.dialogo({
-      titulo: eu ? 'Meu carimbo de assinatura' : `Carimbo de assinatura – ${o.nome}`, largo: true, classe: 'dlg-carimbo',
+      titulo: eu && !o.mao ? 'Meu carimbo de assinatura' : `Carimbo de assinatura – ${o.nome}`, largo: true, classe: 'dlg-carimbo',
       corpo,
       aoAbrir: () => { desenharLinhas(); atualizar(); },
       botoes: [
@@ -155,7 +160,7 @@
       ],
       validar: async () => {
         if (!A.normalizarCarimbo(est).linhas.length) return 'Escreva ao menos uma linha no carimbo (por exemplo, o nome).';
-        try { salvo = await F.salvarCarimboPessoal(o.uid, est, o.nome); } catch (e) { return e.message; }
+        try { salvo = o.salvar ? await o.salvar(est) : await F.salvarCarimboPessoal(o.uid, est, o.nome); } catch (e) { return e.message; }
         return null;
       },
     });

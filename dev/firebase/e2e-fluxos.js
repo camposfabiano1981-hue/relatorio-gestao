@@ -353,6 +353,35 @@ function conferirAssinaturasPdf(bytes, caCrt) {
   });
   return { brs, openssl: okk };
 }
+/**
+ * Lê os QR codes desenhados num PDF, no lugar de cada carimbo (posições { p, x, y, w, h }, origem no alto). Usa um Python
+ * com opencv e pymupdf (variável LEITOR_QR); sem ele devolve null.
+ */
+function lerQRs(arq, lugares) {
+  if (!process.env.LEITOR_QR) return null;
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'qr-e2e-'));
+  try {
+    fs.writeFileSync(path.join(tmp, 'l.json'), JSON.stringify(lugares));
+    fs.writeFileSync(path.join(tmp, 'ler.py'), LEITOR_QR_SCRIPT);
+    return JSON.parse(execFileSync(process.env.LEITOR_QR, ['-I', path.join(tmp, 'ler.py'), arq, path.join(tmp, 'l.json')], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim().split('\n').pop());
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+}
+const LEITOR_QR_SCRIPT = `
+import sys, json
+import fitz, cv2, numpy as np
+d = fitz.open(sys.argv[1]); det = cv2.QRCodeDetector(); saida = []
+for q in json.load(open(sys.argv[2])):
+    t = ''
+    for dpi in (300, 200, 400):
+        k = dpi / 72
+        pm = d[q['p']].get_pixmap(dpi=dpi, annots=True)
+        im = np.frombuffer(pm.samples, np.uint8).reshape(pm.h, pm.w, pm.n)[:, :, :3]
+        c = im[int(q['y'] * k):int((q['y'] + q['h']) * k), int(q['x'] * k):int((q['x'] + q['w']) * k)]
+        t = det.detectAndDecode(cv2.copyMakeBorder(c.copy(), 20, 20, 20, 20, cv2.BORDER_CONSTANT, value=(255, 255, 255)))[0]
+        if t: break
+    saida.append(t)
+print(json.dumps(saida))
+`;
 const PYHANKO_SCRIPT = `
 import sys
 from pyhanko.pdf_utils.reader import PdfFileReader
@@ -2065,6 +2094,15 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   await d.locator('.bal-carimbos figure', { hasText: `Ordenador de despesa: ${ELISA.nome}` }).waitFor();
   afirmar((await d.locator('.bal-carimbos figure').nth(1).textContent()).includes(`Contador responsável: ${ANA.nome}`) && (await d.locator('.bal-carimbos svg text', { hasText: 'Ordenadora de Despesa' }).count()) === 1,
     'o diálogo mostra os carimbos que serão reservados: a ordenadora à esquerda e a contadora à direita, com os carimbos montados por elas');
+  // o modo de assinar do ordenador pode ser trocado em cada montagem: à mão, o carimbo sai impresso; na plataforma, com o QR code
+  const modoOrd = d.locator('select[name=ordenadorAssina]');
+  afirmar((await modoOrd.inputValue()) === 'plataforma' && (await d.locator('.bal-carimbos figure').nth(0).locator('svg text', { hasText: 'Assinado eletronicamente' }).count()) === 1, 'com login vinculado, a ordenadora assina na plataforma (o padrão da UG)');
+  await modoOrd.selectOption('mao');
+  await d.locator('.bal-carimbos figure.mao', { hasText: `${ELISA.nome} (assina à mão)` }).waitFor();
+  afirmar((await d.locator('.bal-carimbos figure.mao svg text', { hasText: 'Assinado' }).count()) === 0 && (await d.locator('.bal-carimbos figure.mao svg text', { hasText: ELISA.nome }).count()) === 1,
+    'à mão, a prévia traz o carimbo dela sem a frase da assinatura eletrônica, com o espaço para assinar');
+  await modoOrd.selectOption('plataforma');
+  await d.locator('.bal-carimbos figure.mao').waitFor({ state: 'detached' });
   await d.locator('input[type=file]').setInputFiles(Object.entries(pdfsBal).map(([name, x]) => ({ name, mimeType: 'application/pdf', buffer: x.buffer })));
   await d.locator('table.bal tbody tr').nth(17).waitFor();
   const tiposNaTela = await d.locator('table.bal tbody tr:not(.bal-fora) select').evaluateAll((l) => l.map((s) => s.value));
@@ -2135,6 +2173,8 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
     'os lugares dos carimbos da ordenadora e da contadora são reservados na última folha de cada relatório');
   afirmar(rsv[0].pos.every((q, i) => q.x + q.w <= rsv[1].pos[i].x && Math.abs(q.y + q.h / 2 - (rsv[1].pos[i].y + rsv[1].pos[i].h / 2)) < 1),
     'em cada folha, o carimbo da ordenadora fica à esquerda do da contadora, lado a lado: ' + JSON.stringify(rsv.map((r) => r.pos)));
+  afirmar(rsv.every((r) => r.qr === true && /^[A-HJ-NP-Z2-9]{12}$/.test(r.codigo)) && rsv[0].codigo !== rsv[1].codigo && mm.assinam.map((x) => [x.uid, x.modo, x.codigo].join()).join('|') === rsv.map((r) => [r.uid, 'plataforma', r.codigo].join()).join('|'),
+    'a montagem reserva o código de conferência (o do QR code) de cada uma e registra quem assina e como');
   // os lugares ficam no espaço em branco, logo abaixo do conteúdo da última folha
   const porArq = Object.fromEntries(fontesBal.map(([nome]) => [nome, pdfsBal[nome]]));
   const abaixo = carimbados.every((x, i) => { const g = porArq[x.arquivo]; return g && rsv.every((r) => r.pos[i].y >= g.fim && r.pos[i].y + r.pos[i].h <= (g.paisagem ? 595 : 842) - 30); });
@@ -2187,6 +2227,9 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   await liM(ana).locator('button', { hasText: 'Visualizar' }).click();
   await vis.locator('.vis-folha').nth(25).waitFor();
   const exM = JSON.parse((await tramitesDe(IDM)).find((t) => t.seq === 1).extraJSON).assina;
+  const cfM = await ler('/conferencias/' + exM.codigo);
+  afirmar(exM.codigo === rsv[1].codigo && exM.carimbo.qr === true && exM.carimbo.codigo === true && cfM.assinantes.map((x) => x.modo + ':' + x.codigo).join() === rsv.map((r) => 'plataforma:' + r.codigo).join(),
+    'a assinatura com a senha usa o código reservado, leva o QR code no carimbo e registra os dois signatários na conferência pública');
   const lugaresAna = [exM.pos].concat(exM.mais.map(([p, x, y, w, h]) => ({ p, x, y, w, h })));
   // o lugar reservado cabe também o carimbo da assinatura com certificado (um pouco mais largo): o carimbo vai centrado nele
   const dentro = (q, r) => q.p === r.p && q.x >= r.x - 1 && q.y >= r.y - 1 && q.x + q.w <= r.x + r.w + 1 && q.y + q.h <= r.y + r.h + 1;
@@ -2219,6 +2262,7 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   const tEM = await esperar(async () => (await tramitesDe(IDM)).find((t) => t.tipo === 'assinatura' && t.uid === ELISA.uid));
   const exEM = JSON.parse(tEM.extraJSON).assina;
   const lugaresEl = [exEM.pos].concat((exEM.mais || []).map(([p, x, y, w, h]) => ({ p, x, y, w, h })));
+  afirmar(exEM.codigo === rsv[0].codigo && exEM.carimbo.qr === true, 'na assinatura em lote, a ordenadora também usa o código reservado e o carimbo com QR code');
   afirmar(lugaresEl.length === 12 && lugaresEl.every((q, i) => dentro(q, rsv[0].pos[i])) && lugaresEl.every((q, i) => !sobrepoe(q, lugaresAna[i])),
     'a ordenadora assina em lote e o carimbo dela vai aos 12 lugares reservados para ela, sem cobrir o da contadora');
   // o PDF com as marcações tem as 24 marcas (12 de cada uma), e o PDF completo do processo lista cada assinatura uma vez
@@ -2231,6 +2275,12 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   const txtMarc = await pdfTexto(marcado.bytes, 'fluxos-balancete-marcado.pdf');
   if (txtMarc) afirmar((txtMarc.match(/Assinado eletronicamente em/g) || []).length >= 24, 'o PDF com as marcações traz os 24 carimbos de assinatura (12 da ordenadora e 12 da contadora)');
   else ok('(pdftotext indisponível: conferência do PDF com as marcações dispensada)');
+  {
+    // o PDF com as marcações ganha uma faixa de 38 pt embaixo; as posições, contadas do alto, continuam as mesmas
+    const qrs = lerQRs(path.join(SAIDA, 'fluxos-balancete-marcado.pdf'), lugaresEl.concat(lugaresAna));
+    if (qrs) afirmar(qrs.length === 24 && qrs.every((t, i) => t === BASE + '#/c/' + rsv[i < 12 ? 0 : 1].codigo), 'os 24 QR codes desenhados no PDF são lidos e levam à conferência de cada uma');
+    else ok('(LEITOR_QR não definido: leitura dos QR codes do PDF com as marcações dispensada)');
+  }
   await vis.locator('button', { hasText: '✕ Fechar' }).click();
 
   // ===== 15. Balancete assinado com certificado digital ICP-Brasil (Assinador SERPRO simulado, certificados FICTÍCIOS) =====
@@ -2303,6 +2353,7 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
     const t1 = (await tramitesDe(IDI)).find((t) => t.seq === 1);
     const ex1 = JSON.parse(t1.extraJSON).assina;
     const v1 = (await arquivosDe(IDI)).find((x) => x.delta);
+    afirmar(ex1.codigo === rI.find((r) => r.uid === ANA.uid).codigo && ex1.carimbo.qr === true, 'o carimbo do certificado leva o código e o QR code reservados na montagem');
     afirmar(t1.tipo === 'assinatura' && t1.confirmacao === 'senha' && ex1.icp && ex1.icp.titular === ANA.nome.toUpperCase() && ex1.icp.campo === 'Assinatura2' && ex1.icp.versao === v1.id
       && ex1.arquivo === aI.id && ex1.mais.length === 3 && v1.tramite === 1 && v1.base === aI.id && v1.versaoDe === aI.id && v1.baseTamanho === aI.tamanho && v1.partes === 1 && (t1.anexos || []).length === 2,
       'o trâmite de assinatura registra o certificado (titular sem o CPF) e sela o balancete e a versão assinada, que guarda só o que a assinatura acrescentou');
@@ -2317,6 +2368,15 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
     await vis.locator('.vis-cadeia-icp', { hasText: '1 assinatura(s) com certificado' }).waitFor();
     ok('o visualizador mostra a assinatura com certificado nas quatro folhas e a versão assinada');
     await vis.locator('button', { hasText: '✕ Fechar' }).click();
+
+    // a página do QR code da contadora, enquanto a ordenadora ainda não assinou
+    const pubA = await novaPagina(browser, 'publico-qr');
+    await pubA.goto(BASE + '#/c/' + ex1.codigo);
+    const quemAssina = pubA.locator('.conf-signatarios li');
+    await quemAssina.filter({ hasText: ELISA.nome }).filter({ hasText: 'Ainda não assinou na plataforma' }).waitFor();
+    afirmar((await quemAssina.count()) === 2 && (await quemAssina.filter({ hasText: ANA.nome }).filter({ hasText: 'Assinou com certificado digital (ICP-Brasil)' }).filter({ hasText: 'a assinatura desta consulta' }).count()) === 1,
+      'só com a assinatura digital da contadora, o QR code dela mostra quem assina: ela com certificado, a ordenadora ainda não');
+    await pubA.close();
 
     // envio à ordenadora; ela abre (o recebimento muda o processo) e assina com o certificado dela
     await barra(ana, 'Enviar').click();
@@ -2379,6 +2439,11 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
     const baixadoI = await baixar(elisa, () => visE.locator('.vis-cadeia-icp button', { hasText: 'Baixar a versão assinada' }).click());
     afirmar(sha(baixadoI.bytes) === v2.sha256 && /-assinado-icp-2\.pdf$/.test(baixadoI.nome), 'o visualizador baixa a versão com as duas assinaturas: ' + baixadoI.nome);
     fs.writeFileSync(path.join(SAIDA, 'fluxos-balancete-icp.pdf'), pdf2);
+    {
+      const qrs = lerQRs(path.join(SAIDA, 'fluxos-balancete-icp.pdf'), rI[0].pos.concat(rI[1].pos));
+      if (qrs) afirmar(qrs.length === 8 && qrs.every((t, i) => t === BASE + '#/c/' + rI[i < 4 ? 0 : 1].codigo), 'no PDF assinado com os dois certificados, os 8 QR codes (4 da ordenadora e 4 da contadora) são lidos e levam à conferência de cada uma');
+      else ok('(LEITOR_QR não definido: leitura dos QR codes do PDF assinado dispensada)');
+    }
     // a versão assinada aberta no visualizador mostra os carimbos dentro do PDF
     await visE.locator('.vis-cadeia-icp button', { hasText: 'Abrir a versão assinada' }).click();
     await visE.locator('.vis-aviso', { hasText: 'Versão assinada com certificado digital (ICP-Brasil) nº 2 de 2' }).waitFor();
@@ -2425,6 +2490,15 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
     const pub = await novaPagina(browser, 'publico-icp');
     await pub.goto(BASE + '#/c/' + ex1.codigo);
     await pub.locator('.conf-ok', { hasText: 'Assinatura com certificado digital ICP-Brasil registrada' }).waitFor();
+    const outra = pub.locator('.conf-signatarios li', { hasText: ELISA.nome }).filter({ hasText: 'Assinou com certificado digital (ICP-Brasil)' });
+    await outra.waitFor();
+    await foto(pub, '46-conferencia-signatarios');
+    await outra.locator('a').click();
+    await pub.locator('.conf-signatarios li', { hasText: ELISA.nome }).filter({ hasText: 'a assinatura desta consulta' }).waitFor();
+    afirmar(pub.url().endsWith('#/c/' + ex2.codigo) && (await pub.locator('.conf-signatarios li', { hasText: ANA.nome }).filter({ hasText: 'Assinou com certificado digital' }).count()) === 1,
+      'com as duas assinaturas digitais, a conferência mostra as duas pessoas, e o código da outra leva à conferência dela');
+    await pub.goto(BASE + '#/c/' + ex1.codigo);
+    await pub.locator('.conf-signatarios li', { hasText: ANA.nome }).filter({ hasText: 'a assinatura desta consulta' }).waitFor();
     await pub.locator('input[type=file]').setInputFiles({ name: 'balancete-assinado.pdf', mimeType: 'application/pdf', buffer: pdf2 });
     await pub.locator('.notice', { hasText: 'contém, sem alteração, o PDF assinado por esta pessoa' }).waitFor();
     ok('a página pública de conferência reconhece o PDF final como continuação do PDF assinado pela contadora');
@@ -2432,6 +2506,139 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   } finally {
     await SIM.parar();
   }
+
+  // ===== 16. Ordenador que assina à mão: o carimbo sai impresso na montagem e só a contadora assina (ICP-Brasil) =====
+  console.log('Balancete com o ordenador que assina à mão: carimbo impresso, assinatura digital só da contadora, impressão e conferência');
+  const MARCOS = { nome: 'Marcos Ordenador Fictício', cargo: 'Secretário Municipal de Exemplo' };
+  await ana.goto(BASE + '#/ugs');
+  await ana.locator('tr', { hasText: 'Fundo Municipal de Educação' }).locator('button', { hasText: 'Editar' }).click();
+  d = dialogo(ana);
+  const modoUG = d.locator('select[name=ordenadorAssina]');
+  afirmar(await modoUG.isDisabled() && (await modoUG.inputValue()) === 'mao', 'no cadastro da UG, o ordenador sem login assina à mão');
+  await d.locator('input[name=ordenadorNome]').fill(MARCOS.nome);
+  await d.locator('input[name=ordenadorCargo]').fill(MARCOS.cargo);
+  await foto(ana, '47-ug-ordenador-a-mao');
+  await d.locator('button[type=submit]', { hasText: 'Salvar alterações' }).click();
+  await toast(ana, 'UG atualizada');
+  await esperar(async () => (await ler('/ugs/ugFME')).ordenadorNome === MARCOS.nome);
+
+  await ana.goto(BASE + '#/fluxos');
+  await ana.click('button:has-text("+ Novo processo")');
+  d = dialogo(ana);
+  await d.locator('select[name=assunto]').selectOption({ label: 'Balancete mensal – assinatura do ordenador' });
+  await d.locator('select[name=ug]').selectOption('ugFME');
+  await d.locator('input[name=competencia]').fill('2026-12');
+  await d.locator('.notice.info', { hasText: `(${MARCOS.nome}) assina à mão` }).waitFor();
+  await d.locator('button[type=submit]').click();
+  await ana.locator('h1', { hasText: 'Balancete 12/2026 – FME' }).waitFor();
+  const IDP = decodeURIComponent(ana.url().split('#/fluxos/')[1]);
+  await ana.locator('.aviso-mao', { hasText: 'assina este balancete à mão' }).waitFor();
+  afirmar((await ana.locator('.notice.warn', { hasText: 'ainda não tem o login do ordenador' }).count()) === 0, 'o “Novo processo” e a página informam que o ordenador assina à mão, sem cobrar o login dele');
+
+  await cardAnexos.locator('button', { hasText: 'Montar o balancete…' }).click();
+  d = dialogo(ana);
+  const figM = d.locator('.bal-carimbos figure.mao');
+  await figM.filter({ hasText: `Ordenador de despesa: ${MARCOS.nome} (assina à mão)` }).waitFor();
+  afirmar((await d.locator('select[name=ordenadorAssina]').inputValue()) === 'mao' && await d.locator('select[name=ordenadorAssina] option[value=plataforma]').evaluate((o) => o.disabled),
+    'na montagem, quem não tem login só pode assinar à mão');
+  // o contador monta o carimbo do ordenador sem login, que fica na UG
+  await figM.locator('button', { hasText: 'Editar o carimbo' }).click();
+  d = dialogo(ana);
+  await d.locator('h2', { hasText: `Carimbo de assinatura – ${MARCOS.nome}` }).waitFor();
+  afirmar((await d.locator('fieldset.carimbo-assinatura').isHidden()) && (await d.locator('.carimbo-linha input[type=text]').nth(1).inputValue()) === MARCOS.cargo, 'o editor do carimbo para assinar à mão parte do nome e do cargo e não traz as opções da assinatura eletrônica');
+  await d.locator('button', { hasText: '+ Linha' }).click();
+  await d.locator('.carimbo-linha input[type=text]').nth(2).fill('Ordenador de Despesas');
+  await foto(ana, '48-carimbo-a-mao');
+  await d.locator('button[type=submit]', { hasText: 'Salvar o carimbo' }).click();
+  await toast(ana, `Carimbo de ${MARCOS.nome} salvo`);
+  const gFME = await esperar(async () => { const g = await ler('/ugs/ugFME'); return g.ordenadorCarimbo && g; });
+  afirmar(gFME.ordenadorCarimbo.linhas.map((l) => l.t).join('|') === [MARCOS.nome, MARCOS.cargo, 'Ordenador de Despesas'].join('|') && gFME.ordenadorCarimbo.para === MARCOS.nome, 'o carimbo do ordenador sem login é guardado na UG');
+  d = dialogo(ana);
+  await figM.locator('svg text', { hasText: 'Ordenador de Despesas' }).waitFor();
+  await d.locator('input[type=file]').setInputFiles(escolhidos.map((name) => ({ name, mimeType: 'application/pdf', buffer: pdfsBal[name].buffer })));
+  await d.locator('table.bal tbody tr').nth(3).waitFor();
+  await foto(ana, '49-montar-a-mao');
+  await d.locator('button[type=submit]', { hasText: 'Montar e juntar ao processo' }).click();
+  const confP = ana.locator('dialog[open]', { hasText: 'aviso(s) na conferência' });
+  await Promise.race([confP.waitFor({ timeout: 60000 }).then(() => confP.locator('button[type=submit]').click()).catch(() => {}), ana.locator('dialog.dlg-balancete').waitFor({ state: 'detached', timeout: 60000 })]);
+  await ana.locator('dialog.dlg-balancete').waitFor({ state: 'detached', timeout: 60000 });
+  const aP = await esperar(async () => (await arquivosDe(IDP)).find((x) => x.montagem));
+  const rP = aP.reservas;
+  afirmar(rP.length === 1 && rP[0].uid === ANA.uid && rP[0].pos.length === 4 && aP.montagem.assinam.map((x) => [x.nome, x.modo, x.folhas].join()).join('|') === `${MARCOS.nome},mao,4|${ANA.nome},plataforma,4`,
+    'só a contadora tem lugar reservado; o ordenador fica registrado como quem assina à mão, em 4 folhas');
+  const bytesP = Buffer.concat((await listar(`/fluxos/${IDP}/arquivos/${aP.id}/partes`)).sort((a, b) => +a.name.split('/p').pop() - +b.name.split('/p').pop()).map((x) => Buffer.from(x.fields.dados.bytesValue, 'base64')));
+  const camposP = (await PDFLIB.PDFDocument.load(bytesP)).getForm().getFields().map((x) => x.getName()).sort().join();
+  const txtP = await pdfTexto(bytesP, 'fluxos-balancete-a-mao.pdf');
+  afirmar(camposP === 'Assinatura1,Carimbo1_1,Carimbo1_2,Carimbo1_3', 'o PDF só tem os campos da contadora: ' + camposP);
+  if (txtP) afirmar((txtP.match(/Ordenador\s*de\s*Despesas/g) || []).length === 4 && !/Assinado eletronicamente/.test(txtP) && /à mão, sobre o\s+carimbo impresso/.test(txtP),
+    'o carimbo do ordenador já sai impresso nas 4 folhas, como texto do PDF, e a capa diz que ele assina à mão');
+  else ok('(pdftotext indisponível: conferência do carimbo impresso dispensada)');
+  await cardAnexos.locator('.lista-anexos > li', { hasText: aP.arquivo }).locator('.help', { hasText: `carimbo impresso de ${MARCOS.nome}` }).waitFor();
+  const secP = ana.locator('#secao-assinar');
+  const quemP = (page, nome) => page.locator('#secao-assinar .secao-assinar-quem li', { hasText: nome });
+  await quemP(ana, MARCOS.nome).filter({ hasText: 'Assina à mão, no documento impresso (o carimbo já está em 4 folhas)' }).waitFor();
+  afirmar((await quemP(ana, ANA.nome).filter({ hasText: 'Aguardando' }).count()) === 1 && (await secP.locator('p.secao-assinar-imprimir', { hasText: `Depois da assinatura de ${ANA.nome}` }).count()) === 1
+    && (await secP.locator('button', { hasText: 'Baixar para imprimir' }).count()) === 0, 'a seção Assinar mostra o ordenador à mão e a contadora aguardando; imprimir só depois da assinatura dela');
+
+  const SIM2 = await Simulado.iniciar({ titulares: [`${ANA.nome.toUpperCase()}:00000000000`, `${ELISA.nome.toUpperCase()}:00000000000`] });
+  try {
+    await secP.locator('input[name=senha]').fill(ANA.senha);
+    await secP.locator('.sa-btn-icp').click();
+    await toast(ana, 'Assinado com certificado digital');
+    await aguardarSeq(IDP, 1);
+    await quemP(ana, ANA.nome).filter({ hasText: 'com certificado digital' }).waitFor();
+    const vP = (await arquivosDe(IDP)).find((x) => x.delta);
+    await secP.locator('.secao-assinar-imprimir', { hasText: `Falta a assinatura à mão de ${MARCOS.nome}` }).waitFor();
+    await foto(ana, '50-secao-a-mao');
+    afirmar((await ana.locator('.notice', { hasText: 'voltou a ser rascunho' }).count()) === 0, 'o rascunho assinado e nunca enviado não é confundido com o de envio cancelado');
+    const impr = await baixar(ana, () => secP.locator('button', { hasText: 'Baixar para imprimir' }).click());
+    afirmar(sha(impr.bytes) === vP.sha256 && /-assinado-icp-1\.pdf$/.test(impr.nome), 'depois da assinatura da contadora, “Baixar para imprimir” traz o PDF assinado por ela, com o carimbo do ordenador: ' + impr.nome);
+    const arqP = path.join(SAIDA, 'fluxos-balancete-a-mao-assinado.pdf');
+    fs.writeFileSync(arqP, impr.bytes);
+    const cP = conferirAssinaturasPdf(impr.bytes, path.join(SIM2.pasta, 'ca.crt'));
+    afirmar(cP.brs.length === 1 && cP.brs[0][2] + cP.brs[0][3] === impr.bytes.length && (!cP.openssl || cP.openssl[0]), 'a assinatura digital da contadora cobre o arquivo inteiro, inclusive o carimbo impresso do ordenador' + (cP.openssl ? ' (openssl)' : ''));
+    if (process.env.PYHANKO) {
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pyhanko-'));
+      fs.writeFileSync(path.join(tmp, 'v.py'), PYHANKO_SCRIPT);
+      const out = execFileSync(process.env.PYHANKO, ['-I', path.join(tmp, 'v.py'), path.join(SIM2.pasta, 'ca.crt'), arqP], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+      fs.rmSync(tmp, { recursive: true, force: true });
+      afirmar(/^Assinatura1 True True True ENTIRE_FILE NONE True$/.test(out.trim()), 'pyHanko: a assinatura da contadora é válida e cobre o arquivo inteiro: ' + out.trim());
+    } else ok('(PYHANKO não definido: conferência do pyHanko dispensada)');
+    const qrs = lerQRs(arqP, rP[0].pos);
+    if (qrs) afirmar(qrs.length === 4 && qrs.every((t) => t === BASE + '#/c/' + rP[0].codigo), 'o QR code da contadora é lido nas 4 folhas (o ordenador, à mão, não tem QR code)');
+    else ok('(LEITOR_QR não definido: leitura dos QR codes dispensada)');
+    if (temComando('pdftoppm')) execFileSync('pdftoppm', ['-r', '60', '-png', arqP, path.join(SAIDA, 'fluxos-51-balancete-a-mao')]);
+  } finally { await SIM2.parar(); }
+
+  // a página do QR code: a contadora assinou com o certificado e o ordenador assina à mão
+  const pubP = await novaPagina(browser, 'publico-mao');
+  await pubP.goto(BASE + '#/c/' + rP[0].codigo);
+  await pubP.locator('.conf-signatarios li', { hasText: MARCOS.nome }).filter({ hasText: 'Assina à mão, no documento impresso' }).waitFor();
+  afirmar((await pubP.locator('.conf-signatarios li', { hasText: ANA.nome }).filter({ hasText: 'Assinou com certificado digital (ICP-Brasil)' }).count()) === 1, 'o QR code da via impressa mostra a assinatura digital da contadora e que o ordenador assina à mão');
+  await foto(pubP, '52-conferencia-a-mao');
+  await pubP.close();
+
+  // envio: sem pedir assinatura ao ordenador, a sugestão é o gerente de GAF, que imprime e colhe a assinatura
+  await barra(ana, 'Enviar').click();
+  d = dialogo(ana);
+  await d.getByText('assina à mão: envie a quem vai imprimir o balancete').waitFor();
+  afirmar((await d.locator('.sel-destinos').first().locator('.chip-dest', { hasText: DIEGO.nome }).count()) === 1 && (await d.locator('.bloco-pedido input[name=pedirAssinatura]:checked').count()) === 0,
+    'no envio, o destinatário sugerido é o gerente de GAF da UG, e nenhum pedido de assinatura vem marcado');
+  await assinar(ana, ANA.senha, 'Assinar e enviar');
+  await toast(ana, 'Processo enviado');
+  const fP = await aguardarSeq(IDP, 2);
+  afirmar(fP.emCaixaDe.join() === DIEGO.uid && !(fP.assinar || []).length, 'o balancete vai à caixa do gerente, sem ninguém em “Para assinar”');
+  await diego.goto(BASE + '#/fluxos/' + IDP);
+  await diego.locator('#secao-assinar button', { hasText: 'Baixar para imprimir' }).waitFor();
+  afirmar((await diego.locator('#secao-assinar .secao-assinar-form').count()) === 0 && !(await diego.locator('#secao-assinar').evaluate((e) => e.classList.contains('pendente'))) && (await diego.locator('.aviso-assinar').count()) === 0,
+    'o gerente vê a situação e o botão para imprimir, sem formulário de assinatura nem pendência');
+
+  await ana.goto(BASE + '#/fluxos');
+  await ana.locator('.caixa-aba', { hasText: 'Acompanhamento mensal' }).click();
+  await ana.locator('select[aria-label=Rotina]').selectOption('balancete');
+  await ana.locator('input[aria-label=Competência]').fill('2026-12');
+  await ana.locator('table.tab-painel tr', { hasText: 'FME – Fundo Municipal de Educação' }).locator('td', { hasText: `${MARCOS.nome} (assina à mão)` }).waitFor();
+  ok('o acompanhamento mensal mostra que o ordenador da FME assina à mão');
 
   const inesperados = toastsErro.filter((t) => !/Senha incorreta/.test(t));
   afirmar(!inesperados.length, 'nenhum aviso de erro inesperado durante o roteiro' + (inesperados.length ? ': ' + inesperados.join(' | ') : ''));

@@ -135,10 +135,13 @@
       $geral.hidden = reinf; $reinf.hidden = !reinf;
       descricao.textContent = (a && a.descricao) || '';
       const g = ugs.find((x) => x.id === selUG.value);
-      aviso.hidden = !(reinf && (!ugs.length || (g && (bal ? !g.ordenadorUid : !g.contadorUid))));
+      const aMao = bal && RG.balancete.ordenadorAMao(g);
+      aviso.hidden = !(reinf && (!ugs.length || aMao || (g && (bal ? !g.ordenadorUid : !g.contadorUid))));
+      aviso.className = 'notice ' + (aMao ? 'info' : 'warn');
       aviso.textContent = !ugs.length
         ? (N.ehMaster() ? 'Nenhuma UG ativa cadastrada. Cadastre a UG na página UGs.' : 'Nenhuma UG ativa cadastrada. Peça ao contador para cadastrar a UG.')
-        : bal ? 'Esta UG ainda não tem o login do ordenador de despesa (página UGs, “Login do ordenador”): o roteiro não saberá a quem pedir a assinatura. Você poderá escolher quem assina ao enviar.'
+        : aMao ? `O ordenador de despesa desta UG (${g.ordenadorNome}) assina à mão: o balancete montado sai com o carimbo dele, e só o contador assina na plataforma. Para mudar, use a página UGs.`
+        : bal ? 'Esta UG ainda não tem o login do ordenador de despesa (página UGs, “Login do ordenador”): o roteiro não saberá a quem pedir a assinatura. Se ele assina à mão, informe ali o nome e o cargo: o balancete sairá com o carimbo dele.'
           : 'Esta UG ainda não tem contador responsável: o roteiro não terá destinatário sugerido. Você poderá escolher o destinatário ao enviar.';
     }
     selAssunto.addEventListener('change', mudou);
@@ -561,8 +564,11 @@
       // o carimbo de assinatura da pessoa (quem não montou o seu assina com o nome e o cargo)
       const meu = await F.lerCarimboPessoal(u.uid);
       const carimbo = () => meu || A.carimboPadrao(u.nome, cargo.value.trim());
+      // no balancete montado, o carimbo leva o código e o QR code de conferência
+      const carimboEm = (a) => (RG.balancete ? RG.balancete.carimboNoDocumento(a, u.uid, carimbo()) : carimbo());
+      const primeiro = itens.find((x) => x.pend.length).pend[0].a;
       const $carimbo = h('div', { class: 'lote-carimbo' });
-      const desenharCarimbo = () => { $carimbo.innerHTML = ''; const t = A.tamCarimboPessoal(carimbo()); por($carimbo, A.carimboSVG(carimbo(), {}, t.w * 1.3, t.h * 1.3)); };
+      const desenharCarimbo = () => { $carimbo.innerHTML = ''; const c = carimboEm(primeiro), t = A.tamCarimboPessoal(c); por($carimbo, A.carimboSVG(c, {}, t.w * 1.3, t.h * 1.3)); };
       desenharCarimbo();
       if (!meu) cargo.addEventListener('input', desenharCarimbo);
       const devolver = h('input', { type: 'checkbox', name: 'devolver', checked: true });
@@ -601,7 +607,7 @@
                 const lido = await F.lerAnexo(f.id, p.a);
                 if (!lido.confere) throw new Error('o arquivo no servidor não confere com o hash registrado');
                 const folhas = await folhasDoPdf(new Uint8Array(await lido.blob.arrayBuffer()));
-                const c = carimbo();
+                const c = carimboEm(p.a);
                 const tam = A.tamCarimboPessoal(c);
                 // balancete montado na plataforma: o carimbo vai em todos os lugares reservados para a pessoa
                 const res = RG.balancete ? RG.balancete.reservasDe(p.a, u.uid).filter((q) => folhas[q.p]) : [];
@@ -855,7 +861,8 @@
       const dir = F.montarDiretorio(est.setores, est.ugs);
       const nomeUid = (uid) => ((dir.get(uid) || {}).nome) || ((est.ugs || []).find((g) => g.ordenadorUid === uid) || {}).ordenadorNome || 'usuário';
       const assinaturas = (f) => (!f ? '—' : (f.assinar || []).length ? h('span', { class: 'aviso-inline' }, `aguardando ${f.assinar.map(nomeUid).join(', ')}`) : f.status === 'arquivado' ? 'concluído' : f.status === 'rascunho' ? '—' : 'sem pendência');
-      const ordenador = (g) => (g.ordenadorUid ? g.ordenadorNome || nomeUid(g.ordenadorUid) : h('span', { class: 'n-erro' }, g.ordenadorNome ? `${g.ordenadorNome} (sem login)` : 'não definido'));
+      const ordenador = (g) => (RG.balancete.ordenadorAMao(g) ? [g.ordenadorNome, h('span', { class: 'help' }, ' (assina à mão)')]
+        : g.ordenadorUid ? g.ordenadorNome || nomeUid(g.ordenadorUid) : h('span', { class: 'n-erro' }, 'não definido'));
 
       const linhas = ugs.map((g) => {
         const f = porUG[g.id];
