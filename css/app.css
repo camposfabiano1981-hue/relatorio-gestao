@@ -308,6 +308,8 @@ mark.pend { background: #fff59d; color: inherit; padding: 0 2px; }
 .plano-b summary { cursor: pointer; color: var(--navy-2); }
 .dlg-erro { background: var(--err-bg); color: var(--err); border: 1px solid #f5c2bd; border-radius: 6px; padding: 8px 10px; font-size: 13.5px; margin: 6px 0; }
 .dlg-erro[hidden] { display: none; }
+.dlg-erro.com-aviso { background: none; border: 0; padding: 0; color: inherit; }
+.dlg-erro.com-aviso .notice { margin: 0; }
 
 /* ---------- Modo online: barra superior ---------- */
 .topnav { display: flex; gap: 2px; flex-wrap: wrap; margin-left: 12px; }
@@ -636,6 +638,17 @@ fieldset.somente-leitura .paste-zone, fieldset.somente-leitura .table-actions, f
 .sub-titulo { font-size: 15px; margin: 14px 0 4px; color: var(--navy); }
 .doc-barra { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
 .doc-barra .help { margin: 0; }
+.sit-doc:empty { display: none; }
+.sit-doc { margin: 0 0 10px; font-size: 13.5px; line-height: 1.5; }
+.sit-doc .notice { margin: 0 0 6px; }
+/* lista suspensa que também aceita texto: o campo aparece embaixo da lista em “Outro (escrever)…” */
+.lista-texto input[type=text] { margin-top: 2px; }
+.bloco-ass-doc { border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 12px 10px; margin: 10px 0; }
+.bloco-ass-doc legend { font-weight: 600; color: var(--navy); padding: 0 4px; }
+.bloco-ass-doc p { margin: 4px 0; }
+.bloco-ass-doc[hidden] { display: none; }
+.ass-doc-prog:not(:empty) { margin: 8px 0; }
+.caminho-assinatura { margin: 4px 0 0; }
 .previa-doc { margin-top: 12px; }
 .tramite-doc { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 4px 0; font-size: 13px; }
 .bloco-despacho { border-left: 3px solid var(--line-soft); padding-left: 10px; margin: 6px 0; }
@@ -697,6 +710,7 @@ tr.linha-fluxo[draggable="true"] { cursor: grab; }
 .pc-esp { height: 8px; }
 .pc-assinatura { margin-top: 44px; }
 .pc-assinatura .neg { font-weight: 700; }
+.pc-carimbo { line-height: 0; margin: -28px 0 2px; }
 .pc-selo { font-size: 10px; color: #5d6677; line-height: 1.35; margin-top: 18px !important; }
 .papel-rod { position: relative; min-height: 118px; }
 .papel-rod-img { position: absolute; left: 0; bottom: 0; width: 100%; pointer-events: none; }

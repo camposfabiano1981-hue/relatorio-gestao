@@ -2,7 +2,8 @@
  * Fluxos – seção "Assinar" da página do processo.
  *
  * Fica no alto da página, logo abaixo da barra de ações, e mostra os documentos em PDF que pedem assinatura: os que
- * têm lugares reservados para os carimbos (balancete montado na plataforma) e os que têm pedido de assinatura. Para cada
+ * têm lugares reservados para os carimbos (balancete montado na plataforma; comunicação e despacho em papel timbrado,
+ * js/comunicacao-icp.js) e os que têm pedido de assinatura. Para cada
  * documento: quem assina e a situação de cada um (aguardando, assinou com a senha, assinou com certificado digital) e,
  * para quem ainda deve assinar, o carimbo, o papel, o cargo, a senha e os botões "Assinar com certificado digital
  * (ICP-Brasil)" e "Assinar com a senha", à vista, sem abrir o visualizador. Com lugares reservados, a assinatura vai
@@ -37,8 +38,16 @@
     /** Documentos que entram na seção: PDF original (não as versões assinadas) com lugares reservados ou pedido de assinatura. */
     function documentos(est) {
       const peds = A.pedidos(est.tramites);
-      return est.arquivos.filter((a) => ehPdf(a) && !a.delta && !a.versaoDe && (reservas(a).length || aMao(a).length || peds.some((p) => p.arquivo === a.id)));
+      const D = RG.comunicacaoIcp;
+      return est.arquivos.filter((a) => {
+        if (!ehPdf(a) || a.delta || a.versaoDe) return false;
+        // comunicação ou despacho gerado para a assinatura: só o que vale agora ou o que alguém ainda deve assinar
+        if (D && D.documentoDe(a) && !(a.tramite != null && D.situacao(est, a) !== 'antigo') && !peds.some((p) => p.arquivo === a.id && !p.concluido)) return false;
+        return reservas(a).length || aMao(a).length || peds.some((p) => p.arquivo === a.id);
+      });
     }
+    /** Comunicação ou despacho em papel timbrado (o carimbo compacto vai sobre a linha de assinatura). */
+    const emPapelTimbrado = (a) => !!(RG.comunicacaoIcp && RG.comunicacaoIcp.documentoDe(a));
 
     /** Quem assina o documento: os lugares reservados, os pedidos e quem já assinou, com a situação de cada um. */
     function assinantes(est, a) {
@@ -152,10 +161,11 @@
 
       const form = h('div', { class: 'secao-assinar-form' },
         h('p', { class: 'secao-assinar-onde' }, h('strong', {}, 'Sua assinatura: '),
-          `o seu carimbo vai ${folhas.length > 1 ? `às ${folhas.length} folhas reservadas na montagem (folhas ${folhas.join(', ')})` : `à folha ${folhas[0]}, reservada na montagem`}. Uma só assinatura vale para o documento inteiro.`),
+          emPapelTimbrado(a) ? `o carimbo, com o QR code de conferência, vai sobre a linha de assinatura (folha ${folhas[0]}). O nome e o cargo já estão impressos embaixo dela.`
+            : `o seu carimbo vai ${folhas.length > 1 ? `às ${folhas.length} folhas reservadas na montagem (folhas ${folhas.join(', ')})` : `à folha ${folhas[0]}, reservada na montagem`}. Uma só assinatura vale para o documento inteiro.`),
         h('div', { class: 'secao-assinar-grade' },
           h('div', { class: 'field' }, h('span', { class: 'lbl' }, 'Seu carimbo de assinatura'), $previa,
-            h('div', { class: 'vis-li-acoes' }, botao(o.est().meuCarimbo ? 'Editar meu carimbo' : 'Montar meu carimbo', async () => {
+            emPapelTimbrado(a) ? null : h('div', { class: 'vis-li-acoes' }, botao(o.est().meuCarimbo ? 'Editar meu carimbo' : 'Montar meu carimbo', async () => {
               const c = await RG.carimboPessoal.editar({ uid: u.uid, nome: u.nome, cargo: cargo.value.trim(), atual: o.est().meuCarimbo || null });
               if (c) { RG.toast('Carimbo salvo.'); setTimeout(desenharPrevia, 300); }
             }))),
@@ -167,7 +177,7 @@
         h('div', { class: 'vis-li-acoes secao-assinar-botoes' }, btnIcp, btnSenha, botao('Ver o documento', () => o.abrirVisualizador(a.id, 'assinar'))),
         $msg,
         btnIcp ? h('p', { class: 'help' }, 'Com certificado digital: abra o ', h('a', { href: (RG.icp && RG.icp.DOWNLOAD) || '#', target: '_blank', rel: 'noopener' }, 'Assinador SERPRO'),
-          ' neste computador; ele pede o PIN do token (A3), do cartão ou do certificado em nuvem uma vez, e o carimbo “Assinado digitalmente (ICP-Brasil)”, com o QR code de conferência, vai a todas as folhas reservadas. A senha do sistema registra a assinatura no processo. ',
+          ` neste computador; ele pede o PIN do token (A3), do cartão ou do certificado em nuvem uma vez, e o carimbo “Assinado digitalmente (ICP-Brasil)”, com o QR code de conferência, vai ${emPapelTimbrado(a) ? 'sobre a linha de assinatura' : 'a todas as folhas reservadas'}. A senha do sistema registra a assinatura no processo. `,
           h('a', { href: '#/certificado', target: '_blank', rel: 'noopener' }, 'Testar meu certificado'), '.') : null,
         icp.motivo ? h('div', { class: 'notice warn' }, icp.motivo) : null,
         h('p', { class: 'help' }, 'Com a senha: o carimbo, com a data, a hora e o código de conferência, é desenhado sobre o PDF e a assinatura entra no selo do trâmite (assinatura eletrônica; vale como assinatura do Município se admitida por decreto ou portaria, Lei 14.063/2020, art. 5º).'));
@@ -207,7 +217,7 @@
       const cadeia = F.cadeiaIcp(est.arquivos, a.id);
       bl.$cab.innerHTML = '';
       por(bl.$cab, h('div', {}, h('strong', { class: 'secao-assinar-nome' }, a.arquivo),
-        h('span', { class: 'help' }, ` · ${kb(a.tamanho)}${a.montagem && a.montagem.folhas ? ` · ${a.montagem.folhas} folhas` : ''}`)),
+        h('span', { class: 'help' }, ` · ${kb(a.tamanho)}${a.montagem && a.montagem.folhas ? ` · ${a.montagem.folhas} folhas` : a.documento && a.documento.titulo ? ` · ${a.documento.titulo}` : ''}`)),
       h('div', { class: 'vis-li-acoes' },
         botao('Ver o documento', () => o.abrirVisualizador(a.id, 'assinaturas')),
         cadeia.length ? botao('Baixar a versão assinada (ICP-Brasil)', () => baixar(cadeia[cadeia.length - 1])) : null));

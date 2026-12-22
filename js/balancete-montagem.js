@@ -888,7 +888,7 @@
     const rs = a && Array.isArray(a.reservas) ? a.reservas : [];
     return rs.filter((r) => r && typeof r.uid === 'string' && Array.isArray(r.pos)).map((r) => ({
       uid: r.uid, nome: String(r.nome || ''), papel: String(r.papel || ''),
-      codigo: RG.assinaturas.codigoValido(r.codigo) ? RG.assinaturas.limparCodigo(r.codigo) : '', qr: !!r.qr,
+      codigo: RG.assinaturas.codigoValido(r.codigo) ? RG.assinaturas.limparCodigo(r.codigo) : '', qr: !!r.qr, compacto: !!r.compacto,
       pos: r.pos.map((q) => (Array.isArray(q) ? { p: q[0], x: q[1], y: q[2], w: q[3], h: q[4] } : q || {}))
         .map((q) => ({ p: Number(q.p), x: Number(q.x), y: Number(q.y), w: Number(q.w), h: Number(q.h) }))
         .filter((q) => Number.isInteger(q.p) && q.p >= 0 && [q.x, q.y, q.w, q.h].every(Number.isFinite) && q.w > 0 && q.h > 0),
@@ -902,8 +902,11 @@
   const reservaDe = (a, uid) => reservasDoAnexo(a).find((x) => x.uid === uid) || null;
   const reservasDe = (a, uid) => { const r = reservaDe(a, uid); return r ? r.pos : []; };
 
-  /** O carimbo c da pessoa como vai neste documento: com o código e o QR code, se a montagem os prevê (desde 22/12/2026). */
-  const carimboNoDocumento = (a, uid, c) => { const r = reservaDe(a, uid); return r && r.qr ? RG.assinaturas.comQr(c) : c; };
+  /**
+   * O carimbo c da pessoa como vai neste documento: compacto, na comunicação e no despacho em papel timbrado (o nome e o
+   * cargo já estão impressos sob a linha); com o código e o QR code, se a montagem os prevê (desde 22/12/2026).
+   */
+  const carimboNoDocumento = (a, uid, c) => { const r = reservaDe(a, uid); return !r ? c : r.compacto ? RG.assinaturas.carimboCompacto(c) : r.qr ? RG.assinaturas.comQr(c) : c; };
 
   /** Código de conferência que a montagem deu à assinatura da pessoa ('' se não há). */
   const codigoReservado = (a, uid) => { const r = reservaDe(a, uid); return r ? r.codigo : ''; };

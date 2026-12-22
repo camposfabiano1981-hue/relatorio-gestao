@@ -1,7 +1,9 @@
 /*
- * Fluxos – assinatura do balancete montado com certificado digital ICP-Brasil (Assinador SERPRO), dentro da plataforma.
+ * Fluxos – assinatura com certificado digital ICP-Brasil (Assinador SERPRO), dentro da plataforma, dos documentos que a
+ * própria plataforma gera com lugares reservados: o balancete montado, a comunicação (CI e ofício) e o despacho em papel
+ * timbrado (js/comunicacao-icp.js).
  *
- * Na montagem (js/balancete-montagem.js) cada pessoa que assina ganha, no PDF, um campo de assinatura na última folha
+ * Na montagem do balancete (js/balancete-montagem.js) cada pessoa que assina ganha, no PDF, um campo de assinatura na última folha
  * reservada para ela e campos de texto vazios (somente leitura) nas demais folhas reservadas. Ao assinar com o
  * certificado, a mesma revisão do PDF preenche esses campos com o carimbo pessoal ("Assinado digitalmente (ICP-Brasil)")
  * e assina o campo de assinatura (RG.icp.assinarComCarimbos): um PIN do token para todas as folhas. Cada assinatura é
@@ -30,7 +32,7 @@
    */
   function disponivel(a, uid) {
     if (!a || !RG.balancete || !RG.icp) return { motivo: 'indisponível' };
-    if (a.delta) return { motivo: 'Esta é uma versão já assinada com certificado. Assine no balancete (o original), que a plataforma continua a partir da última versão.' };
+    if (a.delta) return { motivo: 'Esta é uma versão já assinada com certificado. Assine no documento original, que a plataforma continua a partir da última versão.' };
     const reservas = RG.balancete.reservasDe(a, uid);
     if (!reservas.length) return { motivo: '' };
     const campos = RG.balancete.camposIcpDe(a, uid);
@@ -52,33 +54,36 @@
   }
 
   /**
-   * Assina o balancete com o certificado digital.
-   * o = { fluxo () => processo atual, raiz (anexo do balancete), arquivos () => anexos atuais, usuario, papel, cargo,
-   *   carimbo (carimbo pessoal), senha, setores, competencia, progresso (texto), confirmar ([conteúdo], opções) => bool }.
+   * Assina o documento com o certificado digital.
+   * o = { fluxo () => processo atual, raiz (anexo original), arquivos () => anexos atuais, usuario, papel, cargo,
+   *   carimbo (carimbo pessoal), senha | senhaConfirmada, setores, motivo (texto da assinatura no PDF), competencia,
+   *   identificacao (do processo, na conferência), progresso (texto), confirmar ([conteúdo], opções) => bool }.
    * Devolve { codigo, hash, versao, assinatura } ou null se a pessoa descartou a assinatura.
    */
   async function assinar(o) {
     const u = o.usuario;
     const raiz = o.raiz;
     const disp = disponivel(raiz, u.uid);
-    if (!disp.campos) throw new Error(disp.motivo || 'Não há lugar reservado para o seu carimbo neste balancete.');
+    if (!disp.campos) throw new Error(disp.motivo || 'Não há lugar reservado para o seu carimbo neste documento.');
     const prog = o.progresso || (() => {});
 
-    prog('Conferindo a sua senha…');
-    if (!o.senha) throw new Error('Informe a sua senha do sistema (ela assina o trâmite).');
-    await RG.nuvem.confirmarSenha(o.senha);
+    if (!o.senhaConfirmada) {
+      prog('Conferindo a sua senha…');
+      if (!o.senha) throw new Error('Informe a sua senha do sistema (ela assina o trâmite).');
+      await RG.nuvem.confirmarSenha(o.senha);
+    }
 
     prog('Procurando o Assinador SERPRO neste computador…');
     await conectarAssinador();
 
-    prog('Lendo a última versão do balancete…');
+    prog('Lendo a última versão do documento…');
     const base = versaoAtual(o.arquivos(), raiz.id) || raiz;
     const lido = await F().lerAnexo(o.fluxo().id, base);
     if (!lido.confere) throw new Error('O arquivo guardado não confere com o hash registrado; avise o contador antes de assinar.');
     const bytesBase = new Uint8Array(await lido.blob.arrayBuffer());
     const campo = (await I().camposDeAssinatura(bytesBase)).find((c) => c.nome === disp.campos.assinatura);
-    if (!campo) throw new Error('O campo da sua assinatura não foi encontrado no PDF. Monte o balancete de novo.');
-    if (campo.assinado) throw new Error('O seu campo de assinatura já tem uma assinatura com certificado digital neste balancete.');
+    if (!campo) throw new Error('O campo da sua assinatura não foi encontrado no PDF. Gere o documento de novo.');
+    if (campo.assinado) throw new Error('O seu campo de assinatura já tem uma assinatura com certificado digital neste documento.');
 
     // o carimbo, encaixado em cada lugar reservado, como na assinatura com a senha (marcas do processo)
     const doc = await window.PDFLib.PDFDocument.load(bytesBase, { updateMetadata: false });
@@ -91,10 +96,11 @@
 
     prog('Preparando o PDF para a assinatura…');
     const comp = o.competencia ? `${o.competencia.slice(5)}/${o.competencia.slice(0, 4)}` : '';
+    const motivo = o.motivo || (raiz.montagem ? `Balancete${comp ? ' ' + comp : ''}` : raiz.documento ? String(raiz.documento.titulo || 'Comunicação oficial') : 'Assinatura do documento');
     const res = await I().assinarComCarimbos(bytesBase, {
       campo: disp.campos.assinatura, carimbos: disp.campos.carimbos, carimbo, codigo,
       valor: `Assinado digitalmente (ICP-Brasil) por ${u.nome}${o.papel ? ` – ${o.papel}` : ''}`,
-      motivo: `Balancete${comp ? ' ' + comp : ''}${o.papel ? ` – ${o.papel}` : ''}`.slice(0, 120),
+      motivo: `${motivo}${o.papel ? ` – ${o.papel}` : ''}`.slice(0, 120),
       antesDeAssinar: () => prog('Aguardando a assinatura na janela do Assinador SERPRO: escolha o certificado e digite o PIN ou a senha…'),
     });
 
@@ -117,18 +123,18 @@
     prog('Enviando a versão assinada ao servidor…');
     const atuais = await F().lerArquivos(o.fluxo().id);
     const ultima = versaoAtual(atuais, raiz.id) || raiz;
-    if (ultima.id !== base.id) throw new Error('Outra pessoa assinou o balancete com certificado enquanto você assinava. A sua assinatura foi descartada: abra o documento de novo e assine a versão atual.');
+    if (ultima.id !== base.id) throw new Error('Outra pessoa assinou o documento com certificado enquanto você assinava. A sua assinatura foi descartada: abra o documento de novo e assine a versão atual.');
     const num = F().cadeiaIcp(atuais, raiz.id).length + 1;
     const versao = await F().anexarVersaoIcp(o.fluxo().id, o.fluxo(), {
       raiz, base, bytesBase, bytes: res.bytes,
-      arquivo: `${String(raiz.arquivo || 'balancete.pdf').replace(/\.pdf$/i, '')}-assinado-icp-${num}.pdf`,
+      arquivo: `${String(raiz.arquivo || 'documento.pdf').replace(/\.pdf$/i, '')}-assinado-icp-${num}.pdf`,
       icp: RG.pades.sintese(info),
     });
 
     prog('Registrando a assinatura no processo…');
     const dados = {
       arquivo: raiz, papel: o.papel, cargo: o.cargo, carimbo, pos: pos[0], mais: pos.slice(1),
-      senhaConfirmada: true, setores: o.setores || [], codigo, versao,
+      senhaConfirmada: true, setores: o.setores || [], codigo, versao, identificacao: o.identificacao || '',
       icp: { versao: versao.id, campo: disp.campos.assinatura, titular: ass.nome || '', emissor: ass.emissor || '', alg: ass.resumoAlg || '', sha256: versao.sha256, tamanho: versao.tamanho },
     };
     let r;

@@ -310,6 +310,12 @@
     fecho: ['Atenciosamente,', 'Respeitosamente,'],
     vocativo: ['Senhor Prefeito,', 'Excelentíssimo Senhor Prefeito,', 'Senhor Secretário,', 'Senhora Secretária,', 'Senhor Diretor,', 'Senhora Diretora,',
       'Senhor Vereador,', 'Excelentíssimo Senhor Conselheiro-Presidente,', 'Senhor Conselheiro,', 'Prezado Senhor,', 'Prezada Senhora,'],
+    // cargos e órgãos frequentes nos ofícios; as pessoas, os setores e as UGs cadastradas aparecem antes deles
+    cargo: ['Prefeito Municipal', 'Prefeita Municipal', 'Secretário Municipal', 'Secretária Municipal', 'Presidente da Câmara Municipal', 'Conselheiro-Presidente',
+      'Procurador-Geral do Município', 'Controlador-Geral do Município', 'Gerente de Administração e Finanças', 'Contador', 'Diretor', 'Diretora'],
+    orgao: ['Câmara Municipal de Corumbá', 'Tribunal de Contas do Estado de Mato Grosso do Sul', 'Ministério Público do Estado de Mato Grosso do Sul',
+      'Governo do Estado de Mato Grosso do Sul', 'Receita Federal do Brasil', 'Secretaria do Tesouro Nacional', 'Banco do Brasil S.A.', 'Caixa Econômica Federal'],
+    local: ['Corumbá/MS'],
     tratamento: ['A Sua Excelência o Senhor', 'A Sua Excelência a Senhora', 'Ao Ilustríssimo Senhor', 'À Ilustríssima Senhora', 'Ao Senhor', 'À Senhora'],
   };
 
@@ -382,8 +388,10 @@
       tratamento: '', destNome: '', destCargo: '', destOrgao: '', destEndereco: '', vocativo: '', referencia: '',
       processo: '', interessado: '',
       texto: '', fecho: tipo === 'despacho' ? '' : 'Atenciosamente,',
-      assNome: String(autor.nome || ''), assCargo: String(autor.cargo || ''), assComplemento: '',
+      assNome: String(autor.nome || ''), assCargo: String(autor.cargo || ''), assComplemento: String(autor.complemento || ''),
       timbradoId: x.timbradoId == null ? '' : String(x.timbradoId),
+      // escolhidos nas listas: o login de quem assina e o destinatário na plataforma (vazios quando o texto é digitado)
+      assUid: String(autor.uid || ''), paraTipo: '', paraId: '',
     };
   }
 

@@ -127,6 +127,50 @@
     return { el: $raiz, valor: () => sel.slice(), definir, aoMudar: (fn) => aoMudar.push(fn) };
   }
 
+  // ---------- Lista suspensa com a opção de escrever ----------
+
+  /**
+   * Lista suspensa de sugestões que também aceita outro texto: a última opção, "Outro (escrever)…", mostra o campo de
+   * texto (com o que estava escolhido, para ajustar). O valor é sempre um texto e fica no campo, que leva o name do
+   * formulário mesmo quando está escondido. Um valor que não está na lista abre como "Outro", com o texto à vista.
+   * o = { rotulo, valor, opcoes: [{ valor, rotulo, grupo, dados }], name, max, dica, vazio (1ª opção), classe,
+   *   aoMudar(texto, opcao | null) }. Devolve { el, valor(), definir(texto) }.
+   */
+  function listaOuTexto(o) {
+    const OUTRO = 'outro';
+    const opcoes = o.opcoes.filter((x) => String(x.valor || '').trim());
+    const inp = h('input', { type: 'text', name: o.name || null, value: o.valor || '', maxlength: o.max || 200, placeholder: o.dica || null, 'aria-label': `${o.rotulo} (escrever)` });
+    const sel = h('select', { 'aria-label': o.rotulo }, h('option', { value: '' }, o.vazio || 'Escolha…'));
+    const grupos = new Map();
+    opcoes.forEach((x, i) => {
+      const op = h('option', { value: String(i) }, x.rotulo || x.valor);
+      if (!x.grupo) { sel.append(op); return; }
+      if (!grupos.has(x.grupo)) { const g = h('optgroup', { label: x.grupo }); grupos.set(x.grupo, g); sel.append(g); }
+      grupos.get(x.grupo).append(op);
+    });
+    sel.append(h('option', { value: OUTRO }, 'Outro (escrever)…'));
+    const mostrar = (escrever) => { inp.hidden = !escrever; };
+    function definir(texto) {
+      inp.value = texto || '';
+      const t = inp.value.trim();
+      const i = opcoes.findIndex((x) => x.valor === t);
+      sel.value = !t ? '' : i >= 0 ? String(i) : OUTRO;
+      mostrar(sel.value === OUTRO);
+    }
+    definir(o.valor);
+    sel.addEventListener('change', () => {
+      const escrever = sel.value === OUTRO;
+      const op = escrever || sel.value === '' ? null : opcoes[Number(sel.value)];
+      if (!escrever) inp.value = op ? op.valor : '';
+      mostrar(escrever);
+      if (escrever) { inp.focus(); inp.select(); }
+      if (o.aoMudar) o.aoMudar(inp.value, op);
+    });
+    inp.addEventListener('input', () => { if (o.aoMudar) o.aoMudar(inp.value, null); });
+    const el = h('div', { class: 'field lista-texto ' + (o.classe || 'cel'), role: 'group', 'aria-label': o.rotulo }, h('span', { class: 'lbl' }, o.rotulo), sel, inp);
+    return { el, valor: () => inp.value, definir };
+  }
+
   /**
    * Exclusão definitiva pelo contador: lista os processos, pede a senha e exclui um de cada vez, com o progresso no
    * próprio diálogo (que só fecha quando termina). o = { titulo, aviso, ok }. Devolve o número de excluídos (0 se
@@ -163,5 +207,5 @@
     return r ? lista.length : excluidos;
   }
 
-  RG.fluxosUI = { EXTENSOES, por, cat, kb, mono, semAcento, seloSituacao, textoPrazo, vencido, erroPagina, menuSuspenso, seletorDestinos, dialogoExcluir };
+  RG.fluxosUI = { EXTENSOES, por, cat, kb, mono, semAcento, seloSituacao, textoPrazo, vencido, erroPagina, menuSuspenso, seletorDestinos, listaOuTexto, dialogoExcluir };
 })(window.RG = window.RG || {});

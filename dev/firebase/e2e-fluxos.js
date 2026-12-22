@@ -13,8 +13,9 @@
  * um .docx, timbrado da UG, escolha do timbrado, PDF e Word, selo e PDF completo do processo; e o balancete mensal: o
  * contador assina no visualizador, junta a versão assinada no gov.br (PAdES), pede a assinatura da ordenadora, que
  * assina em lote e devolve; carimbo aplicado e retirado; pedido avulso; PDF com as marcações e conferência pública;
- * por fim, a montagem do balancete com PDFs fictícios (reconhecidos pelo conteúdo, capa, ordem por tipo e conta,
- * lugares dos carimbos reservados) e a assinatura nas folhas reservadas, no visualizador e em lote.
+ * a montagem do balancete com PDFs fictícios (reconhecidos pelo conteúdo, capa, ordem por tipo e conta, lugares dos
+ * carimbos reservados) e a assinatura nas folhas reservadas, no visualizador e em lote, com a senha e com o certificado;
+ * por fim, as listas suspensas e a assinatura ICP-Brasil da CI, do ofício e do despacho.
  */
 const http = require('http');
 const fs = require('fs');
@@ -310,6 +311,13 @@ async function docxTimbrado(page) {
 
 /** Campo do formulário da comunicação pelo rótulo (texto ou expressão regular). */
 const campoDoc = (page, rotulo, n = 0) => page.locator('.proc-grid label.field', { hasText: rotulo }).nth(n).locator('input:not([type=checkbox]), textarea, select').first();
+/** Lista suspensa que também aceita texto (o valor fica no campo de texto, visível só em “Outro (escrever)…”). */
+const listaDoc = (page, rotulo) => { const el = page.locator(`.lista-texto[aria-label="${rotulo}"]`); return { el, sel: el.locator('select'), txt: el.locator('input[type=text]') }; };
+async function escreverNaLista(page, rotulo, valor) {
+  const l = listaDoc(page, rotulo);
+  await l.sel.selectOption({ label: 'Outro (escrever)…' });
+  await l.txt.fill(valor);
+}
 
 async function pdfTexto(bytes, nome) {
   const arq = path.join(SAIDA, nome);
@@ -980,11 +988,11 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   await d.locator('li', { hasText: 'destinatário do ofício' }).waitFor();
   afirmar((await d.locator('li', { hasText: /número/i }).count()) === 0 && (await d.locator('li', { hasText: 'vocativo' }).count()) === 1 && (await d.locator('li', { hasText: 'texto está muito curto' }).count()) === 1, 'o envio é impedido enquanto faltam destinatário, vocativo e texto (o número não se digita)');
   await d.locator('button', { hasText: 'Fechar' }).click();
-  await campoDoc(bruno, 'Tratamento').fill('A Sua Excelência o Senhor');
-  await campoDoc(bruno, 'Nome do destinatário').fill('Beltrano da Silva');
-  await campoDoc(bruno, /^\s*Cargo\s*$/, 0).fill('Secretário Municipal de Fazenda');
-  await campoDoc(bruno, 'Órgão').fill('Secretaria Municipal de Fazenda');
-  await campoDoc(bruno, 'Vocativo').fill('Senhor Secretário,');
+  await escreverNaLista(bruno, 'Tratamento', 'A Sua Excelência o Senhor');
+  await escreverNaLista(bruno, 'Nome do destinatário', 'Beltrano da Silva');
+  await escreverNaLista(bruno, 'Cargo do destinatário', 'Secretário Municipal de Fazenda');
+  await escreverNaLista(bruno, 'Órgão', 'Secretaria Municipal de Fazenda');
+  await escreverNaLista(bruno, 'Vocativo', 'Senhor Secretário,');
   await campoDoc(bruno, 'Texto (separe').fill('Por meio deste ofício, solicitamos o envio dos documentos fiscais da competência de novembro.\n\nAgradecemos a atenção dispensada ao pedido.');
   await salvo(bruno);
   f = await fluxo(ID4);
@@ -1012,7 +1020,7 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
     && (await d.locator('.num-doc-ordem').textContent()).includes('Número de ordem no setor: 1'), 'no envio da comunicação o setor é obrigatório e o número sugerido vem num campo livre, com o número de ordem conferido');
   await d.locator('.sel-busca').first().fill('Ana');
   await d.locator('.sug-item', { hasText: 'Ana Contadora' }).first().click();
-  await assinar(bruno, BRUNO.senha, 'Assinar e enviar');
+  await assinar(bruno, BRUNO.senha, 'Assinar com a senha e enviar');
   await toast(bruno, 'Comunicação enviada');
   f = await aguardarSeq(ID4, 1);
   let tc = await ler(`/fluxos/${ID4}/tramites/t-1`);
@@ -1047,9 +1055,9 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   await d.locator('button[type=submit]').click();
   await bruno.locator('h1', { hasText: 'Pedido de conferência' }).waitFor();
   const ID5 = decodeURIComponent(bruno.url().split('#/fluxos/')[1]);
-  afirmar((await campoDoc(bruno, 'De (quem emite)').inputValue()).includes('GAF – Saúde') && (await campoDoc(bruno, 'De (quem emite)').inputValue()).includes(BRUNO.nome) && (await campoDoc(bruno, 'Fecho').inputValue()) === 'Atenciosamente,'
+  afirmar((await listaDoc(bruno, 'De (quem emite)').txt.inputValue()).includes('GAF – Saúde') && (await listaDoc(bruno, 'De (quem emite)').txt.inputValue()).includes(BRUNO.nome) && (await listaDoc(bruno, 'Fecho').txt.inputValue()) === 'Atenciosamente,'
     && (await campoDoc(bruno, 'Tipo').locator('option').count()) === 2, 'a CI nasce com “De” (setor e nome) e o fecho padrão; o tipo só oferece CI e ofício');
-  await campoDoc(bruno, 'Para (destinatário)').fill('Setor de Contabilidade');
+  await escreverNaLista(bruno, 'Para (destinatário)', 'Setor de Contabilidade');
   await campoDoc(bruno, 'Texto (separe').fill('Solicitamos a conferência dos lançamentos de retenção da competência anterior.');
   await salvo(bruno);
   await foto(bruno, '22-ci-rascunho');
@@ -1060,15 +1068,15 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   await escolherDestino(bruno, 'Contab', 'Contabilidade');
   // cada setor numera do seu jeito: quem envia escreve o número (aqui, no formato do setor e continuando a numeração de fora)
   await d.locator('input[name=numeroTexto]').fill('sem número');
-  await assinar(bruno, BRUNO.senha, 'Assinar e enviar');
+  await assinar(bruno, BRUNO.senha, 'Assinar com a senha e enviar');
   await d.locator('.dlg-erro', { hasText: 'precisa ter algarismos' }).waitFor();
   await d.locator('input[name=numeroTexto]').fill('0');
-  await assinar(bruno, BRUNO.senha, 'Assinar e enviar');
+  await assinar(bruno, BRUNO.senha, 'Assinar com a senha e enviar');
   await d.locator('.dlg-erro', { hasText: 'entre 1 e 999999' }).waitFor();
   await d.locator('input[name=numeroTexto]').fill(`015/${ANO} – GAF/SAÚDE`);
   await d.locator('.num-doc-ordem', { hasText: 'Número de ordem no setor: 15' }).waitFor();
   await foto(bruno, '22b-numero-editavel');
-  await assinar(bruno, BRUNO.senha, 'Assinar e enviar');
+  await assinar(bruno, BRUNO.senha, 'Assinar com a senha e enviar');
   await toast(bruno, `Comunicação enviada com o número 015/${ANO} – GAF/SAÚDE`);
   f = await aguardarSeq(ID5, 1);
   afirmar(f.docNumero === 15 && f.docTexto === `015/${ANO} – GAF/SAÚDE` && f.docTipo === 'ci' && (await ler(`/comNum/gafsaude_ci_${ANO}`)).ultimo === 15 && (await ler(`/comNum/gafsaude_ci_${ANO}`)).texto === `015/${ANO} – GAF/SAÚDE` && (await ler(`/comNum/gafsaude_oficio_${ANO}`)).ultimo === 1, 'a CI recebe o número escrito por quem envia (no formato do setor); a sequência de CI registra o maior e a do ofício não muda');
@@ -1092,7 +1100,7 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   await d.locator('.previa-doc .papel .pc-titulo', { hasText: 'DESPACHO' }).waitFor();
   afirmar((await d.locator('.previa-doc .pc-campo', { hasText: `Referência: Ofício nº 001/${ANO}/GAF-S` }).count()) === 1 && (await d.locator('.previa-doc .papel-cab-t').count()) === 1, 'a prévia do despacho mostra o papel timbrado e a referência ao ofício');
   await foto(ana, '23-despacho-dialogo');
-  await assinar(ana, ANA.senha, 'Assinar e responder');
+  await assinar(ana, ANA.senha, 'Assinar com a senha e responder');
   await toast(ana, 'Resposta registrada');
   f = await aguardarSeq(ID4, 3);
   afirmar((await ler(`/fluxos/${ID4}/tramites/t-2`)).tipo === 'recebimento', 'a contadora registrou o recebimento do ofício ao abri-lo (trâmite 2)');
@@ -1124,7 +1132,7 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   await menu(diego, 'Despacho', 'Juntar despacho ao processo (sem encaminhar)…');
   d = dialogo(diego);
   await d.locator('textarea[name=texto]').fill('Recebido. Encaminhe-se cópia às escolas da rede municipal.');
-  await assinar(diego, DIEGO.senha, 'Assinar e registrar');
+  await assinar(diego, DIEGO.senha, 'Assinar com a senha e juntar ao processo');
   await toast(diego, 'Despacho juntado ao processo');
   f = await aguardarSeq(ID3, 3);
   afirmar((await ler(`/fluxos/${ID3}/tramites/t-2`)).tipo === 'recebimento' && !(await ler(`/fluxos/${ID3}/tramites/t-2`)).deSetor, 'o destinatário pessoal registrou o recebimento ao abrir o processo (trâmite 2)');
@@ -1154,7 +1162,7 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   await d.locator('button[type=submit]').click();
   await bruno.locator('h1', { hasText: 'CI feita em papel' }).waitFor();
   const ID6 = decodeURIComponent(bruno.url().split('#/fluxos/')[1]);
-  await campoDoc(bruno, 'Para (destinatário)').fill('Setor de Contabilidade');
+  await escreverNaLista(bruno, 'Para (destinatário)', 'Setor de Contabilidade');
   await campoDoc(bruno, 'Texto (separe').fill('Encaminhamos a relação pedida.');
   await salvo(bruno);
   await barra(bruno, 'Enviar').click();
@@ -1163,11 +1171,11 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   afirmar((await d.locator('input[name=numeroTexto]').inputValue()) === `016/${ANO} – GAF/SAÚDE`, 'a sugestão segue o formato do último número do setor (016, com o mesmo complemento)');
   await escolherDestino(bruno, 'Contab', 'Contabilidade');
   await d.locator('input[name=numeroTexto]').fill(`15/${ANO}`);
-  await assinar(bruno, BRUNO.senha, 'Assinar e enviar');
+  await assinar(bruno, BRUNO.senha, 'Assinar com a senha e enviar');
   await d.locator('.dlg-erro', { hasText: 'O número 15 já foi usado pelo setor GAF – Saúde' }).waitFor();
   ok('o mesmo número de ordem não se repete no setor, mesmo escrito de outro jeito');
   await d.locator('input[name=numeroTexto]').fill(`007/${ANO}/GAF-S`);
-  await assinar(bruno, BRUNO.senha, 'Assinar e enviar');
+  await assinar(bruno, BRUNO.senha, 'Assinar com a senha e enviar');
   await toast(bruno, `Comunicação enviada com o número 007/${ANO}/GAF-S`);
   f = await aguardarSeq(ID6, 1);
   afirmar(f.docNumero === 7 && (await ler(`/comNum/gafsaude_ci_${ANO}`)).ultimo === 15 && (await ler(`/comNum/gafsaude_ci_${ANO}/usados/7`)).fluxoId === ID6, 'um número menor que o último (ainda não usado) é aceito, e o maior do setor continua sendo o 15');
@@ -2484,7 +2492,7 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
     SIM.titular = 1;
     const pedidosAntes = SIM.pedidos.length;
     await btnIcp.click();
-    await toast(ana, 'Balancete assinado com certificado digital');
+    await toast(ana, 'Documento assinado com certificado digital');
     afirmar(SIM.pedidos.length === pedidosAntes + 1 && SIM.pedidos[SIM.pedidos.length - 1].type === 'hash', 'o Assinador recebe um só pedido de assinatura (um PIN) para as quatro folhas');
     await aguardarSeq(IDI, 1);
     const t1 = (await tramitesDe(IDI)).find((t) => t.seq === 1);
@@ -2587,7 +2595,7 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
     const painelV = visE.locator('.vis-painel');
     await painelV.locator('h3', { hasText: 'Assinaturas com certificado digital neste arquivo' }).waitFor();
     afirmar(await painelV.locator('.vis-lista li', { hasText: 'Ana Contadora' }).count() === 1 && await painelV.locator('.vis-lista li', { hasText: 'Elisa Ordenadora' }).count() === 1
-      && await painelV.getByText('Ninguém assinou').count() === 0 && await painelV.locator('button', { hasText: 'Abrir o balancete (original)' }).count() === 1,
+      && await painelV.getByText('Ninguém assinou').count() === 0 && await painelV.locator('button', { hasText: 'Abrir o documento original' }).count() === 1,
       'a aba Assinaturas da versão assinada lista as duas assinaturas com certificado (as marcas ficam no original)');
     await visE.locator('.vis-folha').nth(aI.montagem.folhas - 1).waitFor();
     await visE.locator('.vis-folha').nth(aI.montagem.folhas - 1).scrollIntoViewIfNeeded();
@@ -2777,6 +2785,371 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   await ana.locator('input[aria-label=Competência]').fill('2026-12');
   await ana.locator('table.tab-painel tr', { hasText: 'FME – Fundo Municipal de Educação' }).locator('td', { hasText: `${MARCOS.nome} (assina à mão)` }).waitFor();
   ok('o acompanhamento mensal mostra que o ordenador da FME assina à mão');
+
+  // ===== 17. Comunicações: listas suspensas e assinatura com certificado digital ICP-Brasil (Assinador simulado) =====
+  console.log('Comunicações: listas suspensas, CI, ofício e despacho assinados com certificado digital ou por outra pessoa');
+  await bruno.goto(BASE + '#/fluxos');
+  await bruno.click('button:has-text("+ Nova comunicação")');
+  d = dialogo(bruno);
+  await d.locator('input[name=assunto]').fill('Conferência das retenções');
+  await d.locator('button[type=submit]').click();
+  await bruno.locator('h1', { hasText: 'Conferência das retenções' }).waitFor();
+  const IDK = decodeURIComponent(bruno.url().split('#/fluxos/')[1]);
+  const grupos = (page, rotulo) => listaDoc(page, rotulo).sel.evaluate((s) => [...s.querySelectorAll('optgroup')].map((g) => g.label).join());
+  afirmar((await grupos(bruno, 'De (quem emite)')).startsWith('Meus setores') && (await grupos(bruno, 'Para (destinatário)')) === 'Setores,Pessoas'
+    && (await grupos(bruno, 'Quem assina')).startsWith('Eu,') && (await listaDoc(bruno, 'Fecho').sel.locator('option').allTextContents()).join('|') === '(sem fecho)|Atenciosamente, (mesma hierarquia ou inferior)|Respeitosamente, (autoridade superior)|Outro (escrever)…',
+    'De, Para, Fecho e Quem assina são listas suspensas com os setores e as pessoas cadastradas, e todas aceitam outro texto');
+  afirmar(!(await listaDoc(bruno, 'Para (destinatário)').txt.isVisible()), 'o campo de texto só aparece em “Outro (escrever)…”');
+  await escreverNaLista(bruno, 'Para (destinatário)', 'Arquivo Geral');
+  await salvo(bruno);
+  dc = JSON.parse((await fluxo(IDK)).dadosJSON);
+  afirmar(dc.para === 'Arquivo Geral' && !dc.paraId && (await listaDoc(bruno, 'Para (destinatário)').txt.isVisible()), '“Outro (escrever)…” abre o campo e grava o texto escrito');
+  await listaDoc(bruno, 'Para (destinatário)').sel.selectOption({ label: 'Contabilidade' });
+  await campoDoc(bruno, 'Texto (separe').fill('Encaminhamos, para conferência, a relação das retenções da competência de novembro.\n\nPermanecemos à disposição para os esclarecimentos necessários.');
+  await campoDoc(bruno, 'Portaria, CRC ou matrícula').fill('Matrícula nº 000-0');
+  await campoDoc(bruno, 'Portaria, CRC ou matrícula').blur();
+  await salvo(bruno);
+  dc = JSON.parse((await fluxo(IDK)).dadosJSON);
+  afirmar(dc.para === 'Contabilidade' && dc.paraTipo === 'setor' && dc.paraId === CONT, 'o setor escolhido em Para fica ligado ao cadastro (serve de destinatário no envio)');
+  await foto(bruno, '53-ci-listas');
+  await bruno.setViewportSize({ width: 390, height: 844 });
+  await bruno.locator('.lista-texto').first().scrollIntoViewIfNeeded();
+  await foto(bruno, '53b-ci-listas-celular');
+  await bruno.setViewportSize({ width: 1280, height: 900 });
+
+  await barra(bruno, 'Enviar').click();
+  d = dialogo(bruno);
+  await d.locator('.bloco-ass-doc', { hasText: 'Você assina a CI.' }).waitFor();
+  await d.locator('.sel-destinos').first().locator('.chip-dest', { hasText: 'Contabilidade' }).waitFor();
+  const botIcp = (dl) => dl.locator('.dialog-actions button', { hasText: 'Assinar com certificado digital (ICP-Brasil)' });
+  afirmar((await botIcp(d).count()) === 1 && (await d.locator('.dialog-actions button', { hasText: 'Assinar com a senha e enviar' }).count()) === 1, 'no envio, o destinatário já vem do “Para” e quem assina escolhe entre o certificado digital e a senha');
+  await foto(bruno, '54-ci-enviar');
+  await d.locator('.bloco-numero p', { hasText: /sugerimos o seguinte|É a primeira CI/ }).waitFor();
+  await d.locator('input[name=numeroTexto]').fill(`101/${ANO}/GAF-S`);
+  await d.locator('input[name=senha]').fill(BRUNO.senha);
+  await botIcp(d).click();
+  await d.locator('.dlg-erro', { hasText: 'O Assinador SERPRO não respondeu neste computador' }).waitFor({ timeout: 30000 });
+  afirmar((await arquivosDe(IDK)).length === 0 && (await fluxo(IDK)).status === 'rascunho', 'sem o Assinador SERPRO aberto, o diálogo explica o que fazer e nada é enviado');
+
+  const SIM3 = await Simulado.iniciar({ titulares: [`${BRUNO.nome.toUpperCase()}:00000000000`, `${ANA.nome.toUpperCase()}:00000000000`] });
+  const conferirPdf = (bytes, nome, campoAss) => {
+    const arq = path.join(SAIDA, nome);
+    fs.writeFileSync(arq, bytes);
+    const c = conferirAssinaturasPdf(bytes, path.join(SIM3.pasta, 'ca.crt'));
+    afirmar(c.brs.length === 1 && c.brs[0][2] + c.brs[0][3] === bytes.length && (!c.openssl || c.openssl[0]), `${nome}: a assinatura digital cobre o arquivo inteiro` + (c.openssl ? ' e o openssl a confirma' : ''));
+    if (temComando('pdfsig')) {
+      let sig = '';
+      try { sig = execFileSync('pdfsig', [arq], { encoding: 'utf8' }); } catch (e) { sig = (e.stdout || '') + ''; }
+      afirmar(/Signature is Valid/.test(sig), `${nome}: pdfsig (poppler) dá a assinatura como válida`);
+    }
+    if (process.env.PYHANKO) {
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pyhanko-'));
+      fs.writeFileSync(path.join(tmp, 'v.py'), PYHANKO_SCRIPT);
+      const out = execFileSync(process.env.PYHANKO, ['-I', path.join(tmp, 'v.py'), path.join(SIM3.pasta, 'ca.crt'), arq], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+      fs.rmSync(tmp, { recursive: true, force: true });
+      afirmar(new RegExp(`^${campoAss} True True True ENTIRE_FILE NONE True$`).test(out.trim()), `${nome}: pyHanko, válida e cobrindo o arquivo inteiro: ` + out.trim());
+    }
+    if (temComando('pdftoppm')) execFileSync('pdftoppm', ['-r', '70', '-png', arq, path.join(SAIDA, 'fluxos-55-' + nome.replace(/\.pdf$/, ''))]);
+    return arq;
+  };
+  let codCI = '', shaCI = '';
+  try {
+    // cancelado na janela do Assinador e certificado de outra pessoa: nada é gravado
+    SIM3.modo = 'cancelar';
+    await botIcp(d).click();
+    await d.locator('.dlg-erro', { hasText: 'Você cancelou na janela do Assinador' }).waitFor({ timeout: 30000 });
+    SIM3.modo = ''; SIM3.titular = 2;
+    await botIcp(d).click();
+    const confC = bruno.locator('dialog[open]', { hasText: 'Conferir o certificado' });
+    await confC.waitFor({ timeout: 30000 });
+    await confC.locator('button', { hasText: 'Descartar' }).click();
+    await bruno.locator('.dlg-erro', { hasText: 'A assinatura foi descartada, e nada foi enviado' }).waitFor();
+    await esperar(async () => (await arquivosDe(IDK)).length === 0);
+    afirmar((await fluxo(IDK)).seq === 0 && !(await listar(`/comNum/gafsaude_ci_${ANO}/usados`)).some((x) => x.name.endsWith('/101')), 'cancelar no Assinador ou descartar o certificado de outra pessoa não envia nem gasta o número');
+
+    // assinatura com o certificado e envio, num clique
+    SIM3.titular = 1;
+    const pedAntes = SIM3.pedidos.length;
+    d = dialogo(bruno);
+    await botIcp(d).click();
+    await toast(bruno, `Comunicação enviada com o número 101/${ANO}/GAF-S`);
+    f = await aguardarSeq(IDK, 2);
+    const tk = await tramitesDe(IDK);
+    const ak = await arquivosDe(IDK);
+    const docK = ak.find((x) => x.documento), verK = ak.find((x) => x.delta);
+    const exK = JSON.parse(tk[1].extraJSON).assina;
+    codCI = exK.codigo; shaCI = verK.sha256;
+    afirmar(SIM3.pedidos.length === pedAntes + 1 && tk.map((t) => t.tipo).join() === 'abertura,assinatura,envio' && f.status === 'tramitando' && f.comSetores.join() === CONT && f.docNumero === 101,
+      'um só PIN: a CI é assinada (trâmite 1) e enviada ao setor (trâmite 2) com o número escolhido');
+    afirmar(docK.documento.numero === `101/${ANO}/GAF-S` && docK.documento.origem === 'comunicacao' && docK.reservas[0].compacto === true && verK.versaoDe === docK.id && exK.icp.titular === BRUNO.nome.toUpperCase() && exK.codigo === docK.reservas[0].codigo,
+      'o PDF assinado já traz o número da CI e o código de conferência reservado, e a versão assinada fica guardada no processo');
+    await bruno.locator('.sit-doc .n-ok', { hasText: 'com certificado digital (ICP-Brasil)' }).waitFor();
+    await bruno.locator('.previa-doc .pc-carimbo svg.carimbo-svg').waitFor();
+    afirmar(!(await bruno.locator('.previa-doc .pc-selo').textContent()).includes('não é assinatura digital'), 'a página e a pré-visualização mostram o documento assinado, com o carimbo sobre a linha');
+    await bruno.locator('.previa-doc').scrollIntoViewIfNeeded();
+    await foto(bruno, '55-ci-assinada');
+    const pdfK = await baixar(bruno, () => bruno.locator('.doc-barra button', { hasText: 'Baixar PDF' }).click());
+    afirmar(sha(pdfK.bytes) === verK.sha256 && /-assinado-icp-1\.pdf$/.test(pdfK.nome), '“Baixar PDF” entrega o arquivo assinado com o certificado: ' + pdfK.nome);
+    const arqK = conferirPdf(pdfK.bytes, 'ci-assinada-icp.pdf', 'Assinatura1');
+    const txK = await pdfTexto(pdfK.bytes, 'ci-assinada-icp.pdf');
+    if (txK) afirmar(txK.includes(`101/${ANO}/GAF-S`) && txK.includes('Encaminhamos, para conferência') && txK.includes('Matrícula nº 000-0') && txK.includes('SECRETARIA MUNICIPAL DE TESTE') && txK.includes('Assinado digitalmente (ICP-Brasil)'),
+      'o PDF assinado traz o papel timbrado, o número, o texto, a matrícula e o carimbo da assinatura');
+    const qrK = lerQRs(arqK, docK.reservas[0].pos);
+    if (qrK) afirmar(qrK.length === 1 && qrK[0] === BASE + '#/c/' + codCI, 'o QR code impresso na CI é lido e leva à conferência da assinatura');
+    else ok('(LEITOR_QR não definido: leitura do QR code da CI dispensada)');
+
+    // PDF completo do processo: a CI assinada nas primeiras folhas, sem repeti-la nos anexos
+    const compK = await baixar(bruno, async () => { await bruno.locator('.barra-processo .menu-susp > button', { hasText: 'Mais' }).click(); await bruno.locator('.menu-susp-lista:not([hidden]) button', { hasText: 'Baixar PDF do processo' }).click(); });
+    const txC2 = await pdfTexto(compK.bytes, 'ci-processo-completo.pdf');
+    if (txC2) afirmar((txC2.match(/Encaminhamos, para conferência/g) || []).length === 1 && (txC2.match(/É o documento das/g) || []).length === 2 && !txC2.includes('Os documentos anexos seguem') && txC2.indexOf('Assinado digitalmente (ICP-Brasil)') < txC2.indexOf('Registro de tramitação')
+      && /Assinatura ICP-/.test(txC2), 'o PDF do processo abre com a CI assinada (uma vez só) e registra a assinatura ICP-Brasil');
+    execFileSync('sh', ['-c', `command -v pdftoppm >/dev/null && pdftoppm -r 60 -png '${path.join(SAIDA, 'ci-processo-completo.pdf')}' '${path.join(SAIDA, 'fluxos-56-ci-processo')}' || true`]);
+
+    // conferência pública do arquivo assinado
+    const pubK = await novaPagina(browser, 'publico-ci');
+    await pubK.goto(BASE + '#/c/' + codCI);
+    await pubK.locator('.conf-ok', { hasText: 'Assinatura com certificado digital ICP-Brasil registrada' }).waitFor();
+    afirmar((await pubK.locator('body').innerText()).includes(`CI nº 101/${ANO}/GAF-S`), 'a página do QR code identifica a CI pelo número');
+    await pubK.locator('input[type=file]').setInputFiles({ name: 'ci.pdf', mimeType: 'application/pdf', buffer: pdfK.bytes });
+    await pubK.locator('.notice', { hasText: 'é exatamente o PDF assinado por esta pessoa' }).waitFor();
+    ok('a conferência pública reconhece o PDF assinado baixado do processo');
+    await foto(pubK, '57-conferencia-ci');
+    await pubK.close();
+
+    // despacho com certificado: a contadora devolve ao remetente
+    await ana.goto(BASE + '#/fluxos/' + IDK);
+    await toast(ana, 'Recebimento registrado na tramitação em nome do setor Contabilidade (trâmite 3)');
+    await menu(ana, 'Despacho', 'Despachar e devolver ao remetente…');
+    d = dialogo(ana);
+    await d.locator('.bloco-ass-doc', { hasText: 'Você assina o despacho.' }).waitFor();
+    afirmar((await d.locator('.lista-texto[aria-label="Assina (nome)"] select').inputValue()) !== '' && (await d.locator('.lista-texto[aria-label="Interessado (opcional)"] select optgroup').count()) === 3, 'o despacho também tem as listas de interessado, local, assinante e cargo');
+    await d.locator('textarea[name=texto]').fill('Conferido. Restitua-se ao setor de origem para arquivamento.');
+    await foto(ana, '58-despacho-icp');
+    await d.locator('input[name=senha]').fill(ANA.senha);
+    SIM3.titular = 2;
+    await botIcp(d).click();
+    await toast(ana, 'Resposta registrada');
+    // a página do remetente está aberta: o recebimento dele (trâmite 6) pode vir em seguida
+    const tk2 = await esperar(async () => { const l = await tramitesDe(IDK); return l.length >= 6 && l; });
+    f = await fluxo(IDK);
+    const xk = JSON.parse(tk2[5].extraJSON).despacho;
+    const docD = (await arquivosDe(IDK)).find((x) => x.id === xk.assinado);
+    afirmar(tk2[4].tipo === 'assinatura' && tk2[5].tipo === 'resposta' && docD && docD.documento.origem === 'despacho' && f.emCaixaDe.join() === BRUNO.uid, 'o despacho é assinado com o certificado e devolvido ao remetente no mesmo clique');
+    const linD = ana.locator('.tramite-doc', { hasText: 'assinado por' });
+    await linD.locator('.n-ok', { hasText: 'com certificado digital (ICP-Brasil)' }).waitFor();
+    const pdfD2 = await baixar(ana, () => linD.locator('button', { hasText: 'PDF' }).click());
+    conferirPdf(pdfD2.bytes, 'despacho-assinado-icp.pdf', 'Assinatura1');
+    const compD = await baixar(ana, async () => { await ana.locator('.barra-processo .menu-susp > button', { hasText: 'Mais' }).click(); await ana.locator('.menu-susp-lista:not([hidden]) button', { hasText: 'Baixar PDF do processo' }).click(); });
+    const txD2 = await pdfTexto(compD.bytes, 'ci-despacho-processo-completo.pdf');
+    // o texto do despacho aparece no registro do trâmite e na folha do despacho
+    if (txD2) afirmar((txD2.match(/Assinado digitalmente \(ICP-Brasil\)/g) || []).length === 2 && /É o despacho do/.test(txD2) && (txD2.match(/DESPACHO/g) || []).length === 1, 'no PDF do processo, a CI e o despacho assinados entram uma vez cada, com os carimbos');
+
+    // ofício que outra pessoa assina: o pedido vai no envio, ela assina na seção Assinar e encaminha
+    await bruno.goto(BASE + '#/fluxos');
+    await bruno.click('button:has-text("+ Nova comunicação")');
+    d = dialogo(bruno);
+    await d.locator('select[name=tipo]').selectOption('oficio');
+    await d.locator('input[name=assunto]').fill('Solicitação de prazo');
+    await d.locator('button[type=submit]').click();
+    await bruno.locator('h1', { hasText: 'Solicitação de prazo' }).waitFor();
+    const IDO = decodeURIComponent(bruno.url().split('#/fluxos/')[1]);
+    const opDest = await listaDoc(bruno, 'Nome do destinatário').sel.locator('option', { hasText: DIEGO.nome }).first().textContent();
+    await listaDoc(bruno, 'Nome do destinatário').sel.selectOption({ label: opDest });
+    afirmar((await listaDoc(bruno, 'Cargo do destinatário').txt.inputValue()) === 'Gerente de GAF' && !!(await listaDoc(bruno, 'Órgão').txt.inputValue()), 'escolher o destinatário na lista preenche o cargo e o órgão');
+    await listaDoc(bruno, 'Tratamento').sel.selectOption({ label: 'Ao Senhor' });
+    await listaDoc(bruno, 'Vocativo').sel.selectOption({ label: 'Senhor Secretário,' });
+    await campoDoc(bruno, 'Texto (separe').fill('Solicitamos a prorrogação, por dez dias, do prazo de entrega dos documentos fiscais.');
+    const opAss = await listaDoc(bruno, 'Quem assina').sel.locator('option', { hasText: ANA.nome }).first().textContent();
+    await listaDoc(bruno, 'Quem assina').sel.selectOption({ label: opAss });
+    const cargoAna = await listaDoc(bruno, 'Cargo de quem assina').txt.inputValue();
+    afirmar(!!cargoAna && opAss.includes(cargoAna), 'escolher quem assina preenche o cargo cadastrado: ' + cargoAna);
+    await salvo(bruno);
+    dc = JSON.parse((await fluxo(IDO)).dadosJSON);
+    afirmar(dc.assUid === ANA.uid && dc.destNome === DIEGO.nome && dc.paraId === DIEGO.uid, 'o documento guarda o login de quem assina e o do destinatário');
+    await barra(bruno, 'Enviar').click();
+    d = dialogo(bruno);
+    await d.locator('.bloco-ass-doc input[name=pedirDoc]:checked').waitFor();
+    afirmar((await botIcp(d).count()) === 0 && (await d.locator('.sel-destinos').first().locator('.chip-dest', { hasText: ANA.nome }).count()) === 1 && (await d.locator('.caminho-assinatura').textContent()).includes(DIEGO.nome),
+      'o ofício vai primeiro a quem assina, com o pedido de assinatura, e o diálogo diz a quem ela o encaminha depois');
+    await d.locator('.bloco-numero p', { hasText: /sugerimos o seguinte|É o primeiro ofício/ }).waitFor();
+    await d.locator('input[name=numeroTexto]').fill(`201/${ANO}/GAF-S`);
+    await foto(bruno, '59-oficio-pedido');
+    await assinar(bruno, BRUNO.senha, 'Assinar e enviar');
+    await toast(bruno, `Comunicação enviada com o número 201/${ANO}/GAF-S`);
+    f = await aguardarSeq(IDO, 1);
+    const docO = (await arquivosDe(IDO)).find((x) => x.documento);
+    afirmar(f.assinar.join() === ANA.uid && docO.tramite === 1 && docO.reservas[0].uid === ANA.uid && docO.documento.numero === `201/${ANO}/GAF-S`, 'o PDF numerado segue no trâmite do envio, com o lugar da contadora reservado');
+    await bruno.locator('.sit-doc', { hasText: `Aguardando a assinatura de ${ANA.nome}` }).waitFor();
+
+    await ana.goto(BASE + '#/fluxos/' + IDO);
+    const secO = ana.locator('#secao-assinar');
+    await secO.locator('.sa-btn-senha').waitFor();
+    afirmar((await secO.locator('.secao-assinar-onde').innerText()).includes('vai sobre a linha de assinatura') && (await secO.locator('input[name=papel]').inputValue()) === 'Signatário(a)' && (await secO.locator('button', { hasText: /meu carimbo/ }).count()) === 0,
+      'a seção Assinar mostra o ofício à contadora, com o carimbo sobre a linha de assinatura');
+    await foto(ana, '60-oficio-assinar');
+    await secO.locator('input[name=senha]').fill(ANA.senha);
+    await secO.locator('.sa-btn-senha').click();
+    await ana.locator('.sit-doc .n-ok', { hasText: 'com a senha do sistema' }).waitFor();
+    await esperar(async () => !(await fluxo(IDO)).assinar.length);
+    const pdfO = await baixar(ana, () => ana.locator('.doc-barra button', { hasText: 'Baixar PDF' }).click());
+    const txO = await pdfTexto(pdfO.bytes, 'oficio-assinado-senha.pdf');
+    if (temComando('pdftoppm')) execFileSync('pdftoppm', ['-r', '70', '-png', path.join(SAIDA, 'oficio-assinado-senha.pdf'), path.join(SAIDA, 'fluxos-61-oficio-senha')]);
+    if (txO) afirmar(/-assinado\.pdf$/.test(pdfO.nome) && txO.includes('Assinado eletronicamente') && !txO.includes('Assinado digitalmente') && txO.includes(`201/${ANO}/GAF-S`), 'assinado com a senha, o PDF baixado traz o carimbo “Assinado eletronicamente”: ' + pdfO.nome);
+    await barra(ana, 'Encaminhar').click();
+    d = dialogo(ana);
+    await d.locator('.sel-destinos').first().locator('.chip-dest', { hasText: DIEGO.nome }).waitFor();
+    ok('depois de assinar, o encaminhamento já sugere o destinatário do ofício');
+    await d.locator('button', { hasText: 'Cancelar' }).click();
+
+    // comunicação já enviada só com a senha: assinada depois com o certificado; cancelada, alterada e assinada de novo
+    await bruno.goto(BASE + '#/fluxos');
+    await bruno.click('button:has-text("+ Nova comunicação")');
+    d = dialogo(bruno);
+    await d.locator('input[name=assunto]').fill('Remessa de notas fiscais');
+    await d.locator('button[type=submit]').click();
+    await bruno.locator('h1', { hasText: 'Remessa de notas fiscais' }).waitFor();
+    const IDR = decodeURIComponent(bruno.url().split('#/fluxos/')[1]);
+    await listaDoc(bruno, 'Para (destinatário)').sel.selectOption({ label: 'Contabilidade' });
+    await campoDoc(bruno, 'Texto (separe').fill('Remetemos as notas fiscais liquidadas na semana.');
+    await salvo(bruno);
+    afirmar((await campoDoc(bruno, 'Portaria, CRC ou matrícula').inputValue()) === 'Matrícula nº 000-0', 'a matrícula de quem assina volta preenchida na comunicação seguinte');
+    await barra(bruno, 'Enviar').click();
+    d = dialogo(bruno);
+    await d.locator('.bloco-numero p', { hasText: 'sugerimos o seguinte' }).waitFor();
+    await d.locator('input[name=numeroTexto]').fill(`102/${ANO}/GAF-S`);
+    await assinar(bruno, BRUNO.senha, 'Assinar com a senha e enviar');
+    await toast(bruno, `Comunicação enviada com o número 102/${ANO}/GAF-S`);
+    await aguardarSeq(IDR, 1);
+    await bruno.locator('.sit-doc button', { hasText: 'Assinar com certificado digital (ICP-Brasil)…' }).click();
+    d = dialogo(bruno);
+    await d.locator('input[name=senha]').fill(BRUNO.senha);
+    SIM3.titular = 1;
+    await botIcp(d).click();
+    await toast(bruno, 'Documento assinado com certificado digital');
+    f = await aguardarSeq(IDR, 2);
+    let docsR = (await arquivosDe(IDR)).filter((x) => x.documento);
+    afirmar(docsR.length === 1 && docsR[0].documento.numero === `102/${ANO}/GAF-S` && f.status === 'tramitando', 'a comunicação já enviada também pode ser assinada depois com o certificado');
+
+    // assinada, mas o envio falha: ao repetir, a assinatura é aproveitada (sem novo PIN); cancelado o envio e mudado o
+    // texto, o PDF assinado passa a ser da versão anterior, e o documento é assinado de novo com o mesmo número
+    const novaCI = async (assunto, texto) => {
+      await bruno.goto(BASE + '#/fluxos');
+      await bruno.click('button:has-text("+ Nova comunicação")');
+      const dl = dialogo(bruno);
+      await dl.locator('input[name=assunto]').fill(assunto);
+      await dl.locator('button[type=submit]').click();
+      await bruno.locator('h1', { hasText: assunto }).waitFor();
+      await listaDoc(bruno, 'Para (destinatário)').sel.selectOption({ label: 'Contabilidade' });
+      await campoDoc(bruno, 'Texto (separe').fill(texto);
+      return decodeURIComponent(bruno.url().split('#/fluxos/')[1]);
+    };
+    const IDX = await novaCI('Relação de empenhos', 'Enviamos a relação dos empenhos do mês, na primeira redação.');
+    await salvo(bruno);
+    await bruno.evaluate(() => {
+      const real = RG.fluxos.tramitar;
+      RG.fluxos.tramitar = (fl, tipo, o) => { if (tipo !== 'envio') return real(fl, tipo, o); RG.fluxos.tramitar = real; return Promise.reject(new Error('falha de conexão simulada no teste')); };
+    });
+    await barra(bruno, 'Enviar').click();
+    d = dialogo(bruno);
+    await d.locator('.bloco-numero p', { hasText: 'sugerimos o seguinte' }).waitFor();
+    await d.locator('input[name=numeroTexto]').fill(`103/${ANO}/GAF-S`);
+    await d.locator('input[name=senha]').fill(BRUNO.senha);
+    const pinAntes = SIM3.pedidos.length;
+    await botIcp(d).click();
+    await d.locator('.dlg-erro', { hasText: 'falha de conexão simulada' }).waitFor({ timeout: 30000 });
+    f = await fluxo(IDX);
+    afirmar(f.status === 'rascunho' && f.seq === 1 && (await arquivosDe(IDX)).length === 2, 'se o envio falha depois da assinatura, a CI continua como rascunho, já assinada');
+    await d.locator('button', { hasText: 'Cancelar' }).click();
+    await barra(bruno, 'Enviar').click();
+    d = dialogo(bruno);
+    await d.locator('.ja-assinado', { hasText: `com o nº 103/${ANO}/GAF-S` }).waitFor();
+    await esperar(async () => (await d.locator('input[name=numeroTexto]').inputValue()) === `103/${ANO}/GAF-S`);
+    await d.locator('input[name=senha]').fill(BRUNO.senha);
+    await botIcp(d).click();
+    await toast(bruno, `Comunicação enviada com o número 103/${ANO}/GAF-S`);
+    await aguardarSeq(IDX, 2);
+    afirmar(SIM3.pedidos.length === pinAntes + 1 && (await arquivosDe(IDX)).length === 2, 'ao repetir o envio, a assinatura já feita é aproveitada, sem pedir o PIN de novo');
+    await menu(bruno, 'Mais', 'Cancelar o último trâmite');
+    await assinar(bruno, BRUNO.senha, 'Assinar e cancelar');
+    await aguardarSeq(IDX, 3);
+    await campoDoc(bruno, 'Texto (separe').fill('Enviamos a relação dos empenhos do mês, na redação final.');
+    await salvo(bruno);
+    await bruno.locator('.sit-doc .notice', { hasText: 'O documento mudou depois de assinado' }).waitFor();
+    await bruno.locator('.lista-anexos', { hasText: 'versão anterior: o documento mudou depois' }).waitFor();
+    afirmar((await bruno.locator('#secao-assinar:visible .secao-assinar-doc').count()) === 0, 'alterado o texto depois da assinatura, a página avisa que o PDF assinado é da versão anterior');
+    await barra(bruno, 'Enviar').click();
+    d = dialogo(bruno);
+    afirmar((await d.locator('.bloco-numero:visible').count()) === 0 && (await d.locator('.ja-assinado').count()) === 0, 'no reenvio o número não muda, e o texto novo pede nova assinatura');
+    await d.locator('input[name=senha]').fill(BRUNO.senha);
+    await botIcp(d).click();
+    await toast(bruno, 'Comunicação enviada');
+    await aguardarSeq(IDX, 5);
+    const pdfX = await baixar(bruno, () => bruno.locator('.doc-barra button', { hasText: 'Baixar PDF' }).click());
+    const txX = await pdfTexto(pdfX.bytes, 'ci-reassinada.pdf');
+    afirmar((await arquivosDe(IDX)).filter((x) => x.documento).length === 2 && (!txX || (txX.includes('na redação final') && txX.includes(`103/${ANO}/GAF-S`) && txX.includes('Assinado digitalmente'))), 'a CI reassinada traz o texto novo e o mesmo número; a anterior fica guardada nos anexos');
+    const compX = await baixar(bruno, async () => { await bruno.locator('.barra-processo .menu-susp > button', { hasText: 'Mais' }).click(); await bruno.locator('.menu-susp-lista:not([hidden]) button', { hasText: 'Baixar PDF do processo' }).click(); });
+    const txCX = await pdfTexto(compX.bytes, 'ci-reassinada-processo.pdf');
+    if (txCX) afirmar(txCX.indexOf('na redação final') < txCX.indexOf('Registro de tramitação') && txCX.lastIndexOf('na primeira redação') > txCX.indexOf('Registro de tramitação'), 'no PDF do processo, a versão atual vem primeiro e a anterior, entre os anexos');
+
+    // enviada sem o pedido de assinatura: quem está com o processo o faz depois, e a pessoa assina em lote
+    const IDY = await novaCI('Quadro de detalhamento', 'Encaminhamos o quadro de detalhamento da despesa.');
+    await listaDoc(bruno, 'Quem assina').sel.selectOption({ label: await listaDoc(bruno, 'Quem assina').sel.locator('option', { hasText: DIEGO.nome }).first().textContent() });
+    await salvo(bruno);
+    await barra(bruno, 'Enviar').click();
+    d = dialogo(bruno);
+    await d.locator('.bloco-ass-doc input[name=pedirDoc]').uncheck();
+    await d.locator('.sel-destinos').first().locator('.chip-dest', { hasText: 'Contabilidade' }).waitFor();
+    await d.locator('.bloco-numero p', { hasText: 'sugerimos o seguinte' }).waitFor();
+    await d.locator('input[name=numeroTexto]').fill(`104/${ANO}/GAF-S`);
+    await assinar(bruno, BRUNO.senha, 'Assinar e enviar');
+    await toast(bruno, `Comunicação enviada com o número 104/${ANO}/GAF-S`);
+    f = await aguardarSeq(IDY, 1);
+    afirmar((await arquivosDe(IDY)).length === 0 && !(f.assinar || []).length, 'sem marcar o pedido, a CI é enviada só com o selo, sem PDF para assinar');
+    await bruno.locator('.sit-doc', { hasText: `Sem a assinatura de ${DIEGO.nome} na plataforma: quem está com o processo pode pedi-la aqui` }).waitFor();
+    await ana.goto(BASE + '#/fluxos/' + IDY);
+    await esperar(async () => (await fluxo(IDY)).seq === 2); // recebimento em nome do setor
+    await ana.locator('.sit-doc button', { hasText: `Pedir a assinatura de ${DIEGO.nome}…` }).click();
+    await assinar(ana, ANA.senha, 'Assinar e pedir');
+    await toast(ana, 'Pedido de assinatura registrado');
+    f = await esperar(async () => { const x = await fluxo(IDY); return (x.assinar || []).includes(DIEGO.uid) && x; });
+    await diego.goto(BASE + '#/fluxos');
+    await diego.locator('.caixa-aba').first().click();
+    await diego.locator('.pasta', { hasText: 'Para assinar' }).click();
+    const linY = diego.locator(`tr.linha-fluxo:has(a[href="#/fluxos/${IDY}"])`);
+    await linY.locator('td.col-sel input').check();
+    await diego.locator('.lote button.assinar-lote').click();
+    d = dialogo(diego);
+    await d.locator('h2', { hasText: 'Assinar 1 documento(s)' }).waitFor();
+    await d.locator('.lote-carimbo svg', { hasText: 'Assinado eletronicamente' }).first().waitFor();
+    await d.locator('input[name=devolver]').uncheck();
+    await d.locator('input[name=senha]').fill(DIEGO.senha);
+    await d.locator('button[type=submit]').click();
+    await dialogo(diego).locator('h2', { hasText: 'Assinatura em lote' }).waitFor({ timeout: 30000 });
+    await dialogo(diego).locator('button', { hasText: 'Fechar' }).click();
+    const docY = (await arquivosDe(IDY)).find((x) => x.documento);
+    const exY = JSON.parse((await tramitesDe(IDY)).find((t) => t.tipo === 'assinatura').extraJSON).assina;
+    const rY = docY.reservas[0].pos[0];
+    afirmar(exY.papel === 'Signatário(a)' && exY.codigo === docY.reservas[0].codigo && exY.pos.p === rY.p && exY.pos.x >= rY.x - 0.2 && exY.pos.y >= rY.y - 0.2 && exY.pos.x + exY.pos.w <= rY.x + rY.w + 0.2 && exY.pos.y + exY.pos.h <= rY.y + rY.h + 0.2,
+      'a assinatura em lote põe o carimbo no lugar reservado sobre a linha de assinatura');
+
+    // despachar e arquivar com o certificado, numa CI devolvida ao remetente
+    await bruno.goto(BASE + '#/fluxos/' + IDK);
+    await bruno.locator('.tramite-doc', { hasText: 'assinado por' }).waitFor();
+    await menu(bruno, 'Despacho', 'Despachar e arquivar…');
+    d = dialogo(bruno);
+    await d.locator('.bloco-ass-doc', { hasText: 'Você assina o despacho.' }).waitFor();
+    await d.locator('textarea[name=texto]').fill('Ciente da conferência. Arquive-se.');
+    await d.locator('input[name=senha]').fill(BRUNO.senha);
+    await botIcp(d).click();
+    await toast(bruno, 'Processo arquivado');
+    f = await esperar(async () => { const x = await fluxo(IDK); return x.status === 'arquivado' && x; });
+    const tkF = await tramitesDe(IDK);
+    afirmar(tkF[tkF.length - 1].tipo === 'arquivamento' && tkF[tkF.length - 2].tipo === 'assinatura' && !!JSON.parse(tkF[tkF.length - 1].extraJSON).despacho.assinado, 'o despacho de arquivamento também é assinado com o certificado, antes de encerrar o processo');
+    await menu(bruno, 'Mais', 'Conferir selos');
+    await dialogo(bruno).locator('.notice.info', { hasText: 'Cadeia íntegra' }).waitFor();
+    afirmar((await dialogo(bruno).locator('.notice.warn').count()) === 0, 'a cadeia de selos continua íntegra com as assinaturas dos documentos');
+    await dialogo(bruno).locator('button', { hasText: 'Fechar' }).click();
+  } finally { await SIM3.parar(); }
 
   const inesperados = toastsErro.filter((t) => !/Senha incorreta/.test(t));
   afirmar(!inesperados.length, 'nenhum aviso de erro inesperado durante o roteiro' + (inesperados.length ? ': ' + inesperados.join(' | ') : ''));

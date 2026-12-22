@@ -709,7 +709,7 @@
         const k = ef.conferencia;
         w.set(db.doc('conferencias/' + k.codigo), {
           codigo: k.codigo, tipo: k.tipo, uid: usuario.uid, nome: usuario.nome, fluxoId: f.id, seq, selo: t.hash, sha256: k.sha256,
-          documento: String(k.documento || '').slice(0, 200), processo: identificacao(f).slice(0, 120), cargo: String(cargo || '').slice(0, 120),
+          documento: String(k.documento || '').slice(0, 200), processo: String(o.identificacao || identificacao(f)).slice(0, 120), cargo: String(cargo || '').slice(0, 120),
           papel: String(k.papel || '').slice(0, 80), entidade: String(f.ugNome || '').slice(0, 200), em: ST(),
           ...(k.icp ? { icp: k.icp } : {}),
           // balancete montado: quem mais assina o documento (a página de conferência mostra a situação de cada um)
@@ -805,7 +805,8 @@
   /**
    * Assina um documento PDF do processo com a senha. O anexo ainda não selado é selado neste mesmo trâmite.
    * o = { arquivo (anexo), papel, cargo, carimbo (carimbo de assinatura da pessoa), pos, mais (as demais folhas: [{ p, x, y,
-   *   w, h }], como as reservadas na montagem do balancete), senha | senhaConfirmada, setores }
+   *   w, h }], como as reservadas na montagem do balancete), senha | senhaConfirmada, setores, identificacao (como o
+   *   processo aparece na conferência pública; a CI assinada antes do envio ainda não tem o número no processo) }
    */
   async function assinarDocumento(fluxo, o) {
     const a = o.arquivo;
@@ -815,7 +816,7 @@
     const carimbo = o.carimbo && RG.balancete ? RG.balancete.carimboNoDocumento(a, uid, o.carimbo) : o.carimbo || null;
     const anexos = (a.tramite == null ? [a] : []).concat(o.versao ? [o.versao] : []);
     return tramitar(fluxo, 'assinatura', {
-      senha: o.senha, senhaConfirmada: o.senhaConfirmada, setores: o.setores || [], cargo: o.cargo,
+      senha: o.senha, senhaConfirmada: o.senhaConfirmada, setores: o.setores || [], cargo: o.cargo, identificacao: o.identificacao || '',
       assina: { arquivo: a, papel: o.papel, pos: o.pos, mais: o.mais || [], carimbo, codigo, icp: o.icp || null }, anexos,
       texto: o.icp
         ? `Assinou o documento “${a.arquivo}”${o.papel ? ` como ${String(o.papel).trim()}` : ''} com certificado digital ICP-Brasil${o.icp.titular ? ` (${o.icp.titular})` : ''}.`
@@ -1333,7 +1334,8 @@
 
   /**
    * Anexa o arquivo. extras = { versaoDe (id do documento de que é a versão assinada fora), icp { assinantes, integra },
-   * limite (bytes; padrão 3 MB), reservas e montagem (balancete montado na plataforma) }.
+   * limite (bytes; padrão 3 MB), reservas e montagem (balancete montado na plataforma), documento (comunicação ou despacho
+   * gerado para a assinatura, js/comunicacao-icp.js) }.
    * As partes vão em lotes de até 5 (o primeiro lote leva também o registro do anexo); se um lote falhar, o que já foi
    * gravado é apagado.
    */
@@ -1350,6 +1352,7 @@
     if (extras && extras.icp) dados.icp = { assinantes: String(extras.icp.assinantes || '').slice(0, 400), integra: !!extras.icp.integra };
     if (extras && Array.isArray(extras.reservas) && extras.reservas.length) dados.reservas = extras.reservas;
     if (extras && extras.montagem) dados.montagem = extras.montagem;
+    if (extras && extras.documento) dados.documento = extras.documento;
     const POR_LOTE = 5;
     let gravadas = 0;
     try {

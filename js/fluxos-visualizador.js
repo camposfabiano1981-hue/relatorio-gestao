@@ -166,7 +166,7 @@
           por($aviso, h('div', { class: 'notice info' },
             `Versão assinada com certificado digital (ICP-Brasil)${n ? ` nº ${n} de ${cadeia.length}` : ''}${(a.icp && a.icp.assinantes) ? `: ${a.icp.assinantes}` : ''}. `,
             'Os carimbos desta versão estão dentro do PDF. Para conferir as assinaturas, baixe o arquivo e valide-o no ', h('a', { href: 'https://validar.iti.gov.br/', target: '_blank', rel: 'noopener' }, 'validar.iti.gov.br'), '.',
-            raiz ? h('div', { class: 'vis-li-acoes' }, botao('Voltar ao balancete (original)', () => { st.aid = raiz.id; carregar(); })) : null));
+            raiz ? h('div', { class: 'vis-li-acoes' }, botao('Voltar ao documento original', () => { st.aid = raiz.id; carregar(); })) : null));
         }
         $paginas.innerHTML = '';
         if (ehPdf(a)) await abrirPdf(new Uint8Array(await r.blob.arrayBuffer()), vez);
@@ -376,7 +376,7 @@
       if (!$local) return;
       if (st.fantasma && st.fantasma.tipo === 'assinatura' && st.extras.length) {
         const fls = [st.fantasma.pos.p].concat(st.extras.map((e) => e.pos.p)).map((p) => p + 1);
-        $local.textContent = `${fls.length} folhas (${fls.join(', ')}), nos lugares reservados na montagem do balancete. Arraste uma marca para ajustá-la.`;
+        $local.textContent = `${fls.length} folhas (${fls.join(', ')}), nos lugares reservados na montagem. Arraste uma marca para ajustá-la.`;
       } else if (st.fantasma) $local.textContent = `Folha ${st.fantasma.pos.p + 1} de ${st.paginas.length}. Arraste a marca para ajustar ou clique em outra folha para levá-la até lá.`;
       else if (!st.paginas.length) $local.textContent = 'Abrindo o documento…';
     }
@@ -418,8 +418,8 @@
           h('div', { class: 'help' }, `${A.dh(m.instante)} · ${(m.folhas || []).length > 1 ? `carimbo em ${m.folhas.length} folhas` : `folha ${m.pos.p + 1}`} · trâmite ${m.seq}`, m.codigo ? ` · código ${A.formatarCodigo(m.codigo)}` : ''),
           h('div', { class: 'vis-li-acoes' }, botao('Ver na folha', () => { irPara(m.pos.p); })))))
           : h('p', { class: 'help' }, `${ate.length} assinatura(s) com certificado: ${ate.map((v) => (v.icp && v.icp.assinantes) || v.nome).join('; ')}.`),
-        h('p', { class: 'help' }, 'Os carimbos desta versão estão dentro do PDF, e cada assinatura foi acrescentada ao fim do arquivo sem alterar as anteriores. Os pedidos de assinatura, a assinatura com a senha e os carimbos do processo ficam no balancete original.'),
-        raiz ? h('div', { class: 'vis-li-acoes' }, botao('Abrir o balancete (original)', () => { st.aid = raiz.id; carregar(); })) : null,
+        h('p', { class: 'help' }, 'Os carimbos desta versão estão dentro do PDF, e cada assinatura foi acrescentada ao fim do arquivo sem alterar as anteriores. Os pedidos de assinatura, a assinatura com a senha e os carimbos do processo ficam no documento original.'),
+        raiz ? h('div', { class: 'vis-li-acoes' }, botao('Abrir o documento original', () => { st.aid = raiz.id; carregar(); })) : null,
         h('p', { class: 'help vis-juridico' }, 'A assinatura com certificado digital ICP-Brasil é assinatura eletrônica qualificada (Lei 14.063/2020, art. 4º, III). A plataforma confere a integridade de cada assinatura, mas não a cadeia nem a revogação do certificado: a validação oficial é a do validar.iti.gov.br.'));
     }
 
@@ -483,6 +483,8 @@
     function papelPadrao(d) {
       const pend = A.pendentesDe(d.tramites, u.uid).find((x) => x.arquivo === st.aid);
       if (pend && pend.papel) return pend.papel;
+      const res = RG.balancete ? RG.balancete.reservasDoAnexo((d.arquivos || []).find((x) => x.id === st.aid)).find((r) => r.uid === u.uid) : null;
+      if (res && res.papel) return res.papel;
       const ug = (d.ugs || []).find((g) => g.id === d.f.ugId);
       if (ug && ug.ordenadorUid === u.uid) return 'Ordenador de despesa';
       if (ug && ug.contadorUid === u.uid) return 'Contador responsável';
@@ -501,8 +503,8 @@
       if (!ehPdf(a)) { por($painel, h('p', { class: 'help' }, 'Só documentos em PDF podem ser assinados aqui. Abra um PDF na aba Arquivos.')); return; }
       if (a.delta) {
         const raiz = (d.arquivos || []).find((x) => x.id === a.versaoDe);
-        por($painel, h('div', { class: 'notice info' }, 'Esta é uma versão já assinada com certificado digital. Para assinar, abra o balancete (o original): a plataforma continua a partir desta versão.'),
-          raiz ? botao('Abrir o balancete para assinar', () => { st.aid = raiz.id; carregar(); }) : null);
+        por($painel, h('div', { class: 'notice info' }, 'Esta é uma versão já assinada com certificado digital. Para assinar, abra o documento original: a plataforma continua a partir desta versão.'),
+          raiz ? botao('Abrir o original para assinar', () => { st.aid = raiz.id; carregar(); }) : null);
         return;
       }
       const ja = A.assinou(d.tramites, a.id, u.uid);
@@ -529,7 +531,7 @@
         const usar = h('input', { type: 'checkbox', checked: st.usarReservas });
         usar.addEventListener('change', () => { st.usarReservas = usar.checked; novoFantasma(fantasmaAss(), A.tamCarimboPessoal(carimbo())); atualizarLocal(); });
         const blocoReservas = reservas.length ? h('div', { class: 'notice info vis-reservas' },
-          h('p', {}, `Na montagem do balancete foram reservados ${reservas.length} lugar(es) para o seu carimbo, na última folha de cada relatório (folhas ${reservas.map((q) => q.p + 1).join(', ')}). Uma só assinatura vale para todas essas folhas.`),
+          h('p', {}, a.documento ? `O documento tem o lugar da sua assinatura reservado, sobre a linha (folha ${reservas[0].p + 1}).` : `Na montagem do balancete foram reservados ${reservas.length} lugar(es) para o seu carimbo, na última folha de cada relatório (folhas ${reservas.map((q) => q.p + 1).join(', ')}). Uma só assinatura vale para todas essas folhas.`),
           h('label', { class: 'check' }, usar, ` Assinar em todas as folhas reservadas (${reservas.length})`)) : null;
         const meu = D().meuCarimbo || null;
         // no balancete montado, o carimbo leva o código e o QR code de conferência
@@ -598,9 +600,9 @@
               carimbo: carimbo(), senha: sb.senha.value, setores: D().setores, competencia: D().f.competencia || '', progresso: prog,
               confirmar: (corpo, op) => UI.confirmar(corpo, op),
             });
-            if (!r) { $icpMsg.innerHTML = ''; por($icpMsg, h('div', { class: 'notice info' }, 'A assinatura foi descartada. O balancete continua como antes.')); btn.disabled = false; btnIcp.disabled = false; st.ocupado = false; return; }
+            if (!r) { $icpMsg.innerHTML = ''; por($icpMsg, h('div', { class: 'notice info' }, 'A assinatura foi descartada. O documento continua como antes.')); btn.disabled = false; btnIcp.disabled = false; st.ocupado = false; return; }
             st.fantasma = null; st.extras = []; st.papel = null; st.cargo = null; st.ocupado = false;
-            RG.toast(`Balancete assinado com certificado digital (${r.assinatura.nome || u.nome}). Código de conferência ${A.formatarCodigo(r.codigo)}; selo ${Sel.codigo(r.hash)}.`);
+            RG.toast(`Documento assinado com certificado digital (${r.assinatura.nome || u.nome}). Código de conferência ${A.formatarCodigo(r.codigo)}; selo ${Sel.codigo(r.hash)}.`);
             st.aba = 'assinaturas';
             if (o.aoAgir) o.aoAgir('assinatura');
             desenharPainel();

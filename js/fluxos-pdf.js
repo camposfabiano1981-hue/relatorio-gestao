@@ -108,20 +108,20 @@
     conteudo.push({ text: 'Anexos', style: 'sub' });
     conteudo.push(anexos.length
       ? tabela([18, '*', 40, 52, 232], [cab('Nº', 'center'), cab('Arquivo'), cab('Tamanho', 'right'), cab('Selado em'), cab('SHA-256 do arquivo')],
-        anexos.map((a, i) => [celula(i + 1, { alignment: 'center' }), celula(a.arquivo), celula(`${(a.tamanho / 1024).toFixed(0)} KB`, { alignment: 'right' }),
+        anexos.map((a, i) => [celula(i + 1, { alignment: 'center' }), ctx.nasFolhas && ctx.nasFolhas.has(a.id) ? { stack: [celula(a.arquivo), celula(ctx.nasFolhas.get(a.id), { fontSize: 7.5, color: '#5d6677' })] } : celula(a.arquivo), celula(`${(a.tamanho / 1024).toFixed(0)} KB`, { alignment: 'right' }),
           celula(a.tramite != null ? `trâmite ${a.tramite}` : 'aguardando selo', { fontSize: 7.5 }), celula(a.sha256, { fontSize: 6.3 })]))
       : { text: 'Nenhum anexo.', fontSize: 9, margin: [0, 2, 0, 8] });
-    if (anexos.length && ctx.incorporar) conteudo.push({ text: 'Os documentos anexos seguem nas folhas seguintes, cada página com o carimbo do selo.', fontSize: 8.5, color: '#5d6677', margin: [0, 0, 0, 4] });
+    if (ctx.incorporar && anexos.some((a) => !ctx.nasFolhas || !ctx.nasFolhas.has(a.id))) conteudo.push({ text: 'Os documentos anexos seguem nas folhas seguintes, cada página com o carimbo do selo.', fontSize: 8.5, color: '#5d6677', margin: [0, 0, 0, 4] });
 
     // assinaturas e carimbos aplicados nos documentos (desenhados nas folhas dos anexos)
     const marcas = [].concat(...anexos.map((a, i) => RG.assinaturas.marcasDoArquivo(tramites, a.id).filter((m) => !m.repeticao).map((m) => Object.assign({ n: i + 1, doc: a.arquivo }, m))));
     if (marcas.length) {
       conteudo.push({ text: 'Assinaturas e carimbos nos documentos', style: 'sub' });
       conteudo.push(tabela([18, '*', 60, 110, 62, 70], [cab('Doc.', 'center'), cab('Documento'), cab('Marca'), cab('Por'), cab('Data'), cab('Código')],
-        marcas.map((m) => [celula(m.n, { alignment: 'center' }), celula(m.doc), celula(m.tipo === 'assinatura' ? ((m.folhas || []).length > 1 ? `Assinatura (${m.folhas.length} folhas)` : 'Assinatura') : `Carimbo ${m.titulo}`),
+        marcas.map((m) => [celula(m.n, { alignment: 'center' }), celula(m.doc), celula(m.tipo === 'assinatura' ? `Assinatura${m.icp ? ' ICP-Brasil' : ''}${(m.folhas || []).length > 1 ? ` (${m.folhas.length} folhas)` : ''}` : `Carimbo ${m.titulo}`),
           celula(`${m.nome}${m.papel && m.tipo === 'assinatura' ? ' – ' + m.papel : m.cargo ? ' – ' + m.cargo : ''}`), celula(dh(m.instante), { fontSize: 7.5 }),
           celula(m.codigo ? RG.assinaturas.formatarCodigo(m.codigo) : '—', { fontSize: 7.5 })])));
-      conteudo.push({ text: `A assinatura com a senha do sistema e o carimbo são registrados no selo do trâmite e podem ser conferidos pelo código em ${RG.assinaturas.baseSite()}#/conferir. Não são assinatura digital ICP-Brasil.`, fontSize: 8, color: '#5d6677', margin: [0, 0, 0, 4] });
+      conteudo.push({ text: `A assinatura com a senha do sistema e o carimbo são registrados no selo do trâmite e podem ser conferidos pelo código em ${RG.assinaturas.baseSite()}#/conferir; não são assinatura digital ICP-Brasil.${marcas.some((m) => m.icp) ? ' A assinatura ICP-Brasil, feita com certificado digital, está no arquivo em PDF assinado, guardado nos anexos do processo: confira-o em https://validar.iti.gov.br (este PDF do processo é uma cópia e não traz a assinatura digital).' : ''}`, fontSize: 8, color: '#5d6677', margin: [0, 0, 0, 4] });
     }
 
     conteudo.push({ text: 'Registro de tramitação e selos', style: 'sub', pageBreak: 'before' });
@@ -294,6 +294,35 @@
     return new Blob([await doc.save()], { type: 'application/pdf' });
   }
 
+  /**
+   * Folhas da comunicação ou do despacho gerado para a assinatura (js/comunicacao-icp.js), copiadas para doc como são no
+   * original, sem a faixa do selo. Devolve { paginas, marcar }: depois de pôr as folhas em doc, marcar() desenha nelas os
+   * carimbos das assinaturas e os demais carimbos do processo.
+   */
+  async function folhasDoDocumento(doc, c, f, a, tramites) {
+    const { PDFDocument, PDFName } = window.PDFLib;
+    const r = await RG.fluxos.lerAnexo(f.id, a);
+    if (!r.confere) throw new Error('o arquivo guardado não confere com o hash registrado; avise o contador.');
+    const origem = await PDFDocument.load(await r.blob.arrayBuffer(), { updateMetadata: false });
+    const paginas = await doc.copyPages(origem, origem.getPageIndices());
+    paginas.forEach((pg) => pg.node.delete(PDFName.of('Annots'))); // o campo da assinatura, vazio no original
+    const marcas = RG.assinaturas.marcasDoArquivo(tramites, a.id);
+    return { paginas, marcar: () => paginas.forEach((pg, i) => RG.assinaturas.desenharMarcas(pg, marcas.filter((m) => m.pos && m.pos.p === i), { fonte: c.fonte, negrito: c.negrito, base: 0, altura: pg.getHeight() })) };
+  }
+
+  /** O documento gerado para a assinatura com os carimbos desenhados (o arquivo a entregar de quem assinou com a senha). */
+  async function documentoAssinado(f, a, tramites) {
+    if (!window.PDFLib) throw new Error('Biblioteca PDF não carregada.');
+    const { PDFDocument, StandardFonts } = window.PDFLib;
+    const doc = await PDFDocument.create();
+    const c = { fonte: await doc.embedFont(StandardFonts.Helvetica), negrito: await doc.embedFont(StandardFonts.HelveticaBold) };
+    const x = await folhasDoDocumento(doc, c, f, a, tramites);
+    x.paginas.forEach((pg) => doc.addPage(pg));
+    x.marcar();
+    doc.setTitle(seguro(String(a.arquivo || '').replace(/\.pdf$/i, '')));
+    return new Blob([await doc.save()], { type: 'application/pdf' });
+  }
+
   async function incorporarImagem(doc, ctx, info, bytes, tipo) {
     const img = tipo === 'png' ? await doc.embedPng(bytes) : await doc.embedJpg(bytes);
     const paisagem = img.width > img.height * 1.15;
@@ -317,6 +346,19 @@
     const comDoc = f.layout === 'comunicacao' && !!window.PDFLib && !!RG.comunicacao;
     // despachos em papel timbrado: entram entre os anexos, na ordem dos trâmites
     const despachos = tramites.filter(temDespacho);
+    // documentos gerados para a assinatura: a comunicação como está agora e os despachos entram no lugar deles (com as
+    // assinaturas), e não de novo entre os anexos
+    const D = RG.comunicacaoIcp;
+    const envios = tramites.filter((t) => t.dadosJSON != null);
+    const selado = envios.length ? envios[envios.length - 1] : null;
+    const dadosCom = comDoc ? JSON.parse((selado && selado.dadosJSON) || f.dadosJSON) : null;
+    const estado = { f, tramites, arquivos: lista };
+    const docCom = D && comDoc ? D.daComunicacao(estado, dadosCom) : null;
+    const nasFolhas = new Map();
+    const repetido = (a, texto) => { if (a) lista.forEach((x) => { if (x.id === a.id || (x.delta && x.versaoDe === a.id)) nasFolhas.set(x.id, texto); }); };
+    repetido(docCom, 'É o documento das primeiras folhas deste PDF.');
+    if (D) despachos.forEach((t) => repetido(D.doDespacho(estado, t), `É o despacho do trâmite ${t.seq}, nas folhas adiante.`));
+    ctx.nasFolhas = nasFolhas;
     if (!window.PDFLib || (!lista.length && !comDoc && !despachos.length)) return gerar(f, tramites, arquivos, ctx);
     const { PDFDocument, StandardFonts } = window.PDFLib;
     ctx.incorporar = true;
@@ -324,24 +366,28 @@
     const base = await gerar(f, tramites, arquivos, ctx);
     const doc = await PDFDocument.load(await base.arrayBuffer());
     let nDoc = 0;
+    const c = { fonte: await doc.embedFont(StandardFonts.Helvetica), negrito: await doc.embedFont(StandardFonts.HelveticaBold), f, tramites };
+    const problemas = [];
     if (comDoc) {
       if (aoProgresso) aoProgresso('Montando o documento em papel timbrado…');
-      const envios = tramites.filter((t) => t.dadosJSON != null);
-      const selado = envios.length ? envios[envios.length - 1] : null;
-      const dados = JSON.parse((selado && selado.dadosJSON) || f.dadosJSON);
+      const dados = dadosCom;
+      let assinado = null;
+      if (docCom && D.marcaDe(tramites, docCom)) { try { assinado = await folhasDoDocumento(doc, c, f, docCom, tramites); } catch (e) { problemas.push(docCom.arquivo); } }
       const timbrado = dados.timbradoId ? (ctx.timbrados || []).find((x) => x.id === dados.timbradoId) || null : null;
-      const docPdf = await RG.comunicacao.pdf(dados, timbrado, ctxComunicacao(f, selado));
-      const origem = await PDFDocument.load(await docPdf.arrayBuffer());
-      const paginas = await doc.copyPages(origem, origem.getPageIndices());
+      let paginas = assinado && assinado.paginas;
+      if (!paginas) {
+        const docPdf = await RG.comunicacao.pdf(dados, timbrado, ctxComunicacao(f, selado));
+        const origem = await PDFDocument.load(await docPdf.arrayBuffer());
+        paginas = await doc.copyPages(origem, origem.getPageIndices());
+      }
       paginas.forEach((pg, i) => doc.insertPage(i, pg));
+      if (assinado) assinado.marcar();
       nDoc = paginas.length;
     }
     // folhas em papel timbrado (documento e despachos): a numeração vai no canto superior direito
     const timbradas = new Set(Array.from({ length: nDoc }, (x, i) => i));
-    const c = { fonte: await doc.embedFont(StandardFonts.Helvetica), negrito: await doc.embedFont(StandardFonts.HelveticaBold), f, tramites };
-    const problemas = [];
     // anexos e despachos na ordem dos trâmites (no mesmo trâmite, o despacho vem antes dos anexos)
-    const itens = lista.map((a, i) => ({ a, n: i + 1, ordem: (a.tramite == null ? 1e9 : a.tramite) + 0.5 }))
+    const itens = lista.map((a, i) => ({ a, n: i + 1, ordem: (a.tramite == null ? 1e9 : a.tramite) + 0.5 })).filter((x) => !nasFolhas.has(x.a.id))
       .concat(despachos.map((t) => ({ t, ordem: t.seq })))
       .sort((x, y) => x.ordem - y.ordem);
     for (const item of itens) {
@@ -350,6 +396,13 @@
         if (aoProgresso) aoProgresso(`Montando o despacho do trâmite ${t.seq}…`);
         try {
           const dd = RG.comunicacao.dadosDespacho(t);
+          const arq = D ? D.doDespacho(estado, t) : null;
+          if (arq) {
+            const x = await folhasDoDocumento(doc, c, f, arq, tramites);
+            x.paginas.forEach((pg) => { timbradas.add(doc.getPageCount()); doc.addPage(pg); });
+            x.marcar();
+            continue;
+          }
           const tb = dd.timbradoId ? (ctx.timbrados || []).find((x) => x.id === dd.timbradoId) || null : null;
           const pdfD = await RG.comunicacao.pdf(dd, tb, { processo: RG.fluxos.avulsa(f) ? '' : RG.fluxos.rotuloNumero(f), selo: RG.comunicacao.seloDe(t) });
           const origemD = await PDFDocument.load(await pdfD.arrayBuffer());
@@ -400,5 +453,5 @@
     return blob;
   }
 
-  RG.fluxosPDF = { gerar, gerarCompleto, documentoComMarcas, tipoDe, ordenar: ordenarAnexos };
+  RG.fluxosPDF = { gerar, gerarCompleto, documentoComMarcas, documentoAssinado, tipoDe, ordenar: ordenarAnexos };
 })(window.RG = window.RG || {});

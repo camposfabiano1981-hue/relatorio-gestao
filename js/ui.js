@@ -91,7 +91,8 @@
       const dlg = h('dialog', { class: 'dialog' + (o.largo ? ' largo' : '') + (o.classe ? ' ' + o.classe : '') }, form);
       form.append(h('h2', {}, o.titulo));
       [].concat(o.corpo || []).flat(Infinity).filter(Boolean).forEach((el) => form.append(el));
-      const erroEl = h('p', { class: 'dlg-erro', role: 'alert', hidden: true });
+      const erroEl = h('div', { class: 'dlg-erro', role: 'alert', hidden: true });
+      let validando = false;
       form.append(erroEl);
       const acoes = h('div', { class: 'dialog-actions' });
       let resultado = null;
@@ -113,14 +114,19 @@
           const btns = acoes.querySelectorAll('button');
           btns.forEach((x) => { x.disabled = true; });
           erroEl.hidden = true;
+          validando = true;
           let msg;
           try { msg = await o.validar(dados, form, valor); } catch (err) { console.error(err); msg = err.message || String(err); }
+          validando = false;
           btns.forEach((x) => { x.disabled = false; });
-          if (msg) { erroEl.textContent = msg; erroEl.hidden = false; return; }
+          // a mensagem é um texto ou um elemento (por exemplo, o aviso com os passos para abrir o Assinador)
+          if (msg) { erroEl.replaceChildren(msg); erroEl.classList.toggle('com-aviso', msg instanceof Node); erroEl.hidden = false; return; }
         }
         resultado = { valor, dados, form };
         dlg.close();
       });
+      // Esc não fecha o diálogo no meio de uma gravação ou de uma assinatura (a ação continuaria sem a pessoa ver)
+      dlg.addEventListener('cancel', (e) => { if (validando) e.preventDefault(); });
       dlg.addEventListener('close', () => { dlg.remove(); resolve(resultado); });
       document.body.append(dlg);
       dlg.showModal();

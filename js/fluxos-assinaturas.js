@@ -229,8 +229,16 @@
       cor: /^#[0-9a-fA-F]{6}$/.test(c.cor || '') ? c.cor : CORES_TINTA[0][0],
       fundo: c.fundo !== false,
       linhaAssinatura: c.linhaAssinatura !== false, data: c.data !== false, codigo, qr: codigo && !!c.qr,
+      ...(c.compacto ? { compacto: true } : {}),
     };
   }
+
+  /**
+   * Carimbo compacto, para o documento que já traz impressos a linha de assinatura, o nome e o cargo (CI, ofício e
+   * despacho em papel timbrado): só diz como e quando foi assinado, com o código e o QR code. Usa a cor da tinta do
+   * carimbo da pessoa.
+   */
+  const carimboCompacto = (c) => normalizarCarimbo({ compacto: true, linhas: [], cor: c && c.cor, letra: 'm', alinhar: 'esquerda', borda: 'nenhuma', fundo: false, linhaAssinatura: false, data: true, codigo: true, qr: true });
 
   /** Carimbo de quem ainda não montou o seu: o nome (em negrito) e o cargo. */
   function carimboPadrao(nome, cargo) {
@@ -243,7 +251,7 @@
   /** O que é gravado (no servidor e no trâmite): só os campos do carimbo. */
   function carimboParaGravar(c) {
     const n = normalizarCarimbo(c);
-    return { versao: n.versao, linhas: n.linhas, letra: n.letra, alinhar: n.alinhar, borda: n.borda, cor: n.cor, fundo: n.fundo, linhaAssinatura: n.linhaAssinatura, data: n.data, codigo: n.codigo, qr: n.qr };
+    return { versao: n.versao, linhas: n.linhas, letra: n.letra, alinhar: n.alinhar, borda: n.borda, cor: n.cor, fundo: n.fundo, linhaAssinatura: n.linhaAssinatura, data: n.data, codigo: n.codigo, qr: n.qr, ...(n.compacto ? { compacto: true } : {}) };
   }
 
   /** Reduz o tamanho da letra até o texto caber na largura; se ainda não couber, corta com reticências (corta = false: devolve null). */
@@ -262,6 +270,8 @@
   const ALT_LINHA = 1.25;
   // carimbo impresso para assinar à mão: altura em branco para a assinatura e largura mínima (em pontos)
   const ESPACO_MAO = 34, LARGURA_MAO = 160;
+  // carimbo compacto: largura do texto e lado do QR code fixos, para o tamanho não depender de como a pessoa assina
+  const LARGURA_COMPACTO = 168, QR_COMPACTO = 50;
 
   /**
    * Desenho do carimbo de assinatura em pontos, com a origem no canto superior esquerdo: { w, h, itens }.
@@ -286,15 +296,17 @@
     // assinatura com certificado (ICP-Brasil) × assinatura com a senha do sistema
     const frase = info.icp ? 'Assinado digitalmente (ICP-Brasil)' : 'Assinado eletronicamente';
     const linhas = c.linhas.map((l) => ({ t: l.t, s: Math.round(base * TAM_LINHA[l.tam] * 10) / 10, negrito: l.negrito }));
+    if (c.compacto) linhas.splice(0, linhas.length, { t: frase, s: base, negrito: true }, { t: `em ${quando}`, s: Math.round(base * 0.88 * 10) / 10 });
     if (!linhas.length) linhas.push({ t: 'Nome', s: base, negrito: true });
     const topo = c.linhaAssinatura && !mao ? { t: frase + (c.data ? ` em ${quando}` : ''), ref: frase + (c.data ? ` em ${REF_DATA}` : ''), s: peq } : null;
     const rodape = [];
-    if (!c.linhaAssinatura && c.data) rodape.push({ t: `${frase} em ${quando}`, ref: `${frase} em ${REF_DATA}`, s: peq });
+    if (!c.linhaAssinatura && c.data && !c.compacto) rodape.push({ t: `${frase} em ${quando}`, ref: `${frase} em ${REF_DATA}`, s: peq });
     if (c.codigo) rodape.push({ t: `Código de conferência ${cod}`, ref: `Código de conferência ${REF_COD}`, s: peq, negrito: true });
     // o endereço de conferência não define a largura: entra se couber (com o QR code ele não é preciso)
     if (c.codigo && !c.qr) rodape.push({ t: `Conferir em ${url.replace(/^https?:\/\//, '')}`, s: Math.max(4, peq * 0.85), flex: true });
+    if (c.compacto && info.icp) rodape.push({ t: 'Validação oficial: validar.iti.gov.br', ref: 'Validação oficial: validar.iti.gov.br', s: peq });
 
-    let tw = Math.max(mao ? LARGURA_MAO : 80, ...linhas.map((l) => medir(l.t, l.s, l.negrito)), topo ? medir(topo.ref, topo.s, false) : 0,
+    let tw = Math.max(mao ? LARGURA_MAO : c.compacto ? LARGURA_COMPACTO : 80, ...linhas.map((l) => medir(l.t, l.s, l.negrito)), topo ? medir(topo.ref, topo.s, false) : 0,
       ...rodape.filter((r) => !r.flex).map((r) => medir(r.ref, r.s, !!r.negrito)));
     tw = Math.min(300, Math.ceil(tw + 1));
     let ch = 0;
@@ -302,7 +314,7 @@
     if (mao) ch += ESPACO_MAO + 3.5;
     linhas.forEach((l) => { ch += l.s * ALT_LINHA; });
     if (rodape.length) ch += 1.5 + rodape.reduce((n, r) => n + r.s * ALT_LINHA, 0);
-    const lado = c.qr ? Math.max(34, Math.min(56, ch)) : 0;
+    const lado = c.qr ? (c.compacto ? QR_COMPACTO : Math.max(34, Math.min(56, ch))) : 0;
     const corpoH = Math.max(ch, lado);
     const w = Math.ceil(pad * 2 + tw + (lado ? lado + 5 : 0));
     const hh = Math.ceil(pad * 2 + corpoH);
@@ -360,7 +372,7 @@
     const el = (tag, at) => { const e = document.createElementNS(ns, tag); Object.entries(at).forEach(([k, v]) => e.setAttribute(k, String(v))); return e; };
     const svg = el('svg', {
       viewBox: `0 0 ${L.w} ${L.h}`, width: larguraPx || L.w, height: alturaPx || L.h, preserveAspectRatio: 'xMidYMid meet',
-      class: 'carimbo-svg', role: 'img', 'aria-label': 'Carimbo de assinatura: ' + c.linhas.map((l) => l.t).join(', '),
+      class: 'carimbo-svg', role: 'img', 'aria-label': c.compacto ? 'Marca da assinatura' : 'Carimbo de assinatura: ' + c.linhas.map((l) => l.t).join(', '),
     });
     const raio = c.borda === 'arredondada' ? 6 : 0;
     if (c.fundo) svg.appendChild(el('rect', { x: 0, y: 0, width: L.w, height: L.h, rx: raio, fill: '#fff', 'fill-opacity': 0.82 }));
@@ -565,7 +577,7 @@
     cancelados, pedidos, listaAssinar, pendentesDe, assinou, marcasDoArquivo, posicoesExtras, compactarMais, MAX_MAIS, retiradas,
     PAPEIS, VARIAVEIS, MODELOS_PADRAO, resolver, TAM_ASSINATURA, tamCarimbo, posicaoPadrao, limitar,
     qrModulos, qrSVG, desenharMarcas, dh, extraDe,
-    CORES_TINTA, LETRAS, TAM_LINHA, BORDAS, MAX_LINHAS_CARIMBO, normalizarCarimbo, carimboPadrao, carimboParaGravar, comQr,
+    CORES_TINTA, LETRAS, TAM_LINHA, BORDAS, MAX_LINHAS_CARIMBO, normalizarCarimbo, carimboPadrao, carimboParaGravar, carimboCompacto, comQr,
     layoutCarimbo, tamCarimboPessoal, carimboSVG, medirTela,
   };
 })(window.RG = window.RG || {});

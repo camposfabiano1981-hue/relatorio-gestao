@@ -248,7 +248,7 @@
         // quem redige já aparece como assinante (nome e cargo no setor escolhido) e, na CI, como remetente
         const membro = (setor.membros || []).find((m) => m.uid === u.uid);
         const extra = {
-          tipo: d.tipo, assunto: d.assunto, autor: { nome: u.nome, cargo: membro ? membro.cargo : '', setor: setor.nome },
+          tipo: d.tipo, assunto: d.assunto, autor: { uid: u.uid, nome: u.nome, cargo: membro ? membro.cargo : '', setor: setor.nome, complemento: (RG.storage.getPref('assinante-complemento', null) || {})[RG.icp.chaveNome(u.nome)] || '' },
           timbradoId: RG.timbrado.sugerido(est.timbrados || [], N.ehMaster() ? [] : F.minhasUGs(est.ugs)),
         };
         return abrindo(() => F.criarProcesso({ assunto, deSetor: setor.id, extra }), (id) => { criado = id; }, 'Criando a comunicação no servidor…');
@@ -564,7 +564,7 @@
       // o carimbo de assinatura da pessoa (quem não montou o seu assina com o nome e o cargo)
       const meu = await F.lerCarimboPessoal(u.uid);
       const carimbo = () => meu || A.carimboPadrao(u.nome, cargo.value.trim());
-      // no balancete montado, o carimbo leva o código e o QR code de conferência
+      // no balancete montado e no documento em papel timbrado, o carimbo leva o código e o QR code de conferência
       const carimboEm = (a) => (RG.balancete ? RG.balancete.carimboNoDocumento(a, u.uid, carimbo()) : carimbo());
       const primeiro = itens.find((x) => x.pend.length).pend[0].a;
       const $carimbo = h('div', { class: 'lote-carimbo' });
@@ -586,7 +586,7 @@
           h('div', { class: 'field full' }, h('span', { class: 'lbl' }, 'Seu carimbo de assinatura'), $carimbo,
             meu ? null : h('p', { class: 'help' }, 'Você ainda não montou o seu carimbo: vai o nome e o cargo. Monte-o na página ', h('a', { href: '#/carimbos' }, 'Carimbos'), '.')),
           h('label', { class: 'check' }, devolver, 'Depois de assinar, devolver cada processo a quem pediu a assinatura (quando ele estiver com você)'),
-          h('div', { class: 'notice info' }, 'O seu carimbo, com a data e a hora e o código de conferência, vai para a última folha de cada documento, sem sobrepor as marcas que já estão lá; no balancete montado na plataforma, vai em todos os lugares reservados para você na montagem. Cada assinatura é um trâmite selado por hash. Não é assinatura digital ICP-Brasil: para isso, use o gov.br no visualizador.'),
+          h('div', { class: 'notice info' }, 'O seu carimbo, com a data e a hora e o código de conferência, vai para a última folha de cada documento, sem sobrepor as marcas que já estão lá; no balancete montado na plataforma, vai em todos os lugares reservados para você na montagem, e na CI, no ofício e no despacho, sobre a linha de assinatura. Cada assinatura é um trâmite selado por hash. Não é assinatura digital ICP-Brasil: para isso, abra cada processo e assine com o certificado na seção “Assinar”.'),
           h('label', { class: 'field full' }, h('span', { class: 'lbl' }, 'Sua senha'), h('input', { type: 'password', name: 'senha', required: true, autocomplete: 'current-password' })),
           $prog],
         botoes: [{ rotulo: 'Cancelar', valor: null }, { rotulo: `Assinar ${total} documento(s)`, valor: 'ok', primario: true, enviar: true }],

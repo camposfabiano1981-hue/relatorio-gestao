@@ -14,6 +14,8 @@
   const Sel = RG.selo;
   const A = RG.assinaturas;
   const X = RG.fluxosUI;
+  const L = RG.comunicacaoListas;
+  const DocICP = RG.comunicacaoIcp;
   const { por, cat, kb, mono, EXTENSOES } = X;
 
   function renderProcesso($app, id) {
@@ -110,6 +112,7 @@
       desenharCab(); desenharAvisos(); desenharBarra(); desenharRoteiro(); desenharPartic(); desenharAnexos(); desenharLinha();
       secaoAss.atualizar();
       if (vis && vis.aberto) vis.atualizar();
+      if ($previa) { desenharSitDoc(); atualizarPrevia(); }
       registrarRecebimentos();
       const ed = av().editar === null;
       const remoto = est.f.dadosJSON !== salvoJSON && !meus.has(est.f.dadosJSON);
@@ -329,32 +332,48 @@
 
     /**
      * Abre o diálogo de uma ação assinada e executa o trâmite quando confirmado.
-     * o = { titulo, corpo, botao, pronto, conferir(d, form) → mensagem, extra(d, form) → opções do trâmite, semAnexos, perigo, largo }
+     * o = { titulo, corpo, botao, pronto, conferir(d, form) → mensagem, extra(d, form, botão, base) → opções do trâmite,
+     *   semAnexos, perigo, largo, docAss (bloco da assinatura do documento em papel timbrado: acrescenta o botão do
+     *   certificado digital quando quem está usando a plataforma é quem assina o documento) }
+     * extra pode devolver também: reler (o processo ganhou a assinatura do documento: relê o servidor antes do trâmite) e
+     * desfazer (retira o que foi preparado, se o trâmite falhar).
      */
     async function acaoAssinada(tipo, o) {
       const base = est.f; // se o processo mudar enquanto o diálogo está aberto, o servidor recusa por numeração
       let selo = null;
       const r = await UI.dialogo({
         titulo: o.titulo, largo: !!o.largo,
-        corpo: [].concat(o.corpo || [], blocoSenha()),
-        botoes: [{ rotulo: 'Cancelar', valor: null }, { rotulo: o.botao, valor: 'ok', primario: !o.perigo, perigo: o.perigo, enviar: true }],
-        aoAbrir: o.aoAbrir,
-        validar: async (d, form) => {
+        corpo: [].concat(o.corpo || [], blocoSenha(), o.docAss ? o.docAss.progresso : []),
+        botoes: [{ rotulo: 'Cancelar', valor: null }].concat(o.docAss ? [{ rotulo: o.docAss.rotulo('icp'), valor: 'icp', primario: !o.perigo, perigo: o.perigo, enviar: true }] : [],
+          [{ rotulo: o.botao, valor: 'ok', primario: !o.perigo, perigo: o.perigo, enviar: true }]),
+        aoAbrir: (form, dlg) => { if (o.docAss) o.docAss.abrir(form, o.botao); if (o.aoAbrir) o.aoAbrir(form, dlg); },
+        validar: async (d, form, botao) => {
+          let extra = {};
           try {
             const msg = o.conferir ? await o.conferir(d, form) : null;
             if (msg) return msg;
             // Com preparo antes do trâmite (anexos), confirma a senha primeiro para não deixar anexos soltos.
             if (o.extra) await N.confirmarSenha(d.senha);
-            const extra = o.extra ? await o.extra(d, form) : {};
+            extra = o.extra ? await o.extra(d, form, botao, base) : {};
+            const { reler, desfazer, ...opcoes } = extra;
+            // depois da assinatura do documento, a situação vem do servidor (o ouvinte em tempo real pode estar atrasado)
+            const [fAgora, tAgora, aAgora] = reler ? await Promise.all([F.lerFluxo(base.id), F.lerTramites(base.id), F.lerArquivos(base.id)]) : [null, null, null];
+            const pend = aAgora ? aAgora.filter((a) => a.tramite == null) : pendentes();
             // O anexo novo pode já ter chegado pelo ouvinte em tempo real (então já está em pendentes()): conta uma vez só.
-            const anexos = o.semAnexos ? [] : pendentes().concat((extra.anexosNovos || []).filter((n) => !pendentes().some((p) => p.id === n.id)));
-            // Recebimentos registrados enquanto o diálogo estava aberto não mudam a situação do processo: segue com a
-            // versão atual (qualquer outro trâmite no meio continua sendo recusado como alteração de outra pessoa).
+            const anexos = o.semAnexos ? [] : pend.concat((extra.anexosNovos || []).filter((n) => !pend.some((p) => p.id === n.id)));
+            // Recebimentos registrados enquanto o diálogo estava aberto, e a assinatura do documento feita por esta pessoa
+            // antes do trâmite, não mudam a situação do processo: segue com a versão atual (qualquer outro trâmite no meio
+            // continua sendo recusado como alteração de outra pessoa).
             if (recebendoP) { try { await recebendoP; } catch (e) { /* segue: o servidor confere */ } }
-            const depois = est.tramites.filter((t) => t.seq > base.seq);
-            const alvo = est.f && est.f.seq > base.seq && depois.length === est.f.seq - base.seq && depois.every((t) => t.tipo === 'recebimento') ? est.f : base;
-            selo = await F.tramitar(alvo, tipo, Object.assign({ texto: d.texto, senha: d.senha, senhaConfirmada: !!o.extra, anexos, setores: est.setores }, extra));
-          } catch (e) { return e.message; }
+            const f1 = fAgora || est.f;
+            const depois = (tAgora || est.tramites).filter((t) => t.seq > base.seq);
+            const alvo = f1 && f1.seq > base.seq && depois.length === f1.seq - base.seq && depois.every((t) => t.tipo === 'recebimento' || (t.tipo === 'assinatura' && t.uid === u.uid)) ? f1 : base;
+            selo = await F.tramitar(alvo, tipo, Object.assign({ texto: d.texto, senha: d.senha, senhaConfirmada: !!o.extra, anexos, setores: est.setores }, opcoes));
+          } catch (e) {
+            if (extra.desfazer) await extra.desfazer();
+            if (o.docAss) o.docAss.progresso.replaceChildren();
+            return e.cancelado || e.tipo || e.resposta ? RG.fluxosIcp.avisoErro(e) : e.message;
+          }
           return null;
         },
       });
@@ -370,9 +389,10 @@
 
     /**
      * Campos do despacho em papel timbrado (assunto, interessado, local, assinatura e timbrado). O texto do despacho
-     * é o texto do trâmite. Devolve { el, ler(d) → dados de extra.despacho, conferir(d) → mensagem }.
+     * é o texto do trâmite. o = { verbo (do botão), pedido (o trâmite aceita pedido de assinatura) }. Devolve { el, rodape,
+     * ler(d) → dados de extra.despacho, conferir(d) → mensagem, ass (blocoAssinaturaDoc) }.
      */
-    function blocoDespacho(setorId) {
+    function blocoDespacho(setorId, o) {
       const f = est.f;
       const meus = F.setoresDoUsuario(est.setores || [], u.uid);
       const s0 = meus.find((s) => s.id === setorId) || meus[0];
@@ -381,6 +401,7 @@
       const selT = h('select', { name: 'dTimbrado' }, h('option', { value: '' }, '(sem timbrado)'),
         (est.timbrados || []).filter((t) => t.ativo !== false).map((t) => h('option', { value: t.id, selected: t.id === sug || null }, `${t.padrao ? '★ ' : ''}${t.nome}${t.ugNome ? ' – ' + t.ugNome : ''}`)));
       const inp = (name, value, max, dica) => h('input', { name, value: value || '', maxlength: max, placeholder: dica || null });
+      const lista = (rotulo, name, valor, opcoes, x) => X.listaOuTexto(Object.assign({ rotulo, name, valor, opcoes }, x));
       const ref = F.avulsa(f) ? { refRotulo: 'Referência', processo: F.identificacao(f) } : { refRotulo: 'Processo nº', processo: F.rotuloNumero(f) };
       const t0 = (x) => String(x == null ? '' : x).trim();
       const ler = (d) => ({
@@ -388,38 +409,145 @@
         assNome: t0(d.dAssNome), assCargo: t0(d.dAssCargo), assComplemento: t0(d.dAssComp), timbradoId: d.dTimbrado || '',
         refRotulo: ref.refRotulo, processo: ref.processo,
       });
+      /** Conteúdo do despacho como documento (o mesmo que a linha do trâmite monta depois). */
+      const documento = (d) => RG.comunicacao.dadosDespacho({ extraJSON: JSON.stringify({ despacho: ler(d) }), texto: String(d.texto || '').trim(), instante: new Date() });
       const $prev = h('div', { class: 'previa-doc', hidden: true });
       const prever = (e) => {
         const form = e.currentTarget.closest('form');
         if (!form) return;
         const d = Object.fromEntries(new FormData(form));
         const x = ler(d);
-        const dados = RG.comunicacao.dadosDespacho({ extraJSON: JSON.stringify({ despacho: x }), texto: d.texto || '', instante: new Date() });
+        const dados = documento(d);
         const tb = x.timbradoId ? (est.timbrados || []).find((t) => t.id === x.timbradoId) || null : null;
         $prev.innerHTML = '';
         $prev.hidden = false;
         por($prev, RG.comunicacao.prever(dados, tb, { processo: F.avulsa(f) ? '' : F.rotuloNumero(f) }));
       };
+      // quem assina: escolhido na lista, com o cargo cadastrado; o login serve para assinar o documento na plataforma
+      let assUid = u.uid;
+      const cCargo = lista('Cargo', 'dAssCargo', cargo0, L.cargos(est), { max: 120, dica: 'Ex.: Contador' });
+      const cNome = lista('Assina (nome)', 'dAssNome', u.nome, L.assina(est, u, cargo0), { max: 120, vazio: 'Escolha quem assina…',
+        aoMudar: (t, op) => {
+          assUid = op && op.dados ? op.dados.uid : '';
+          if (op) { if (op.dados && op.dados.cargo) cCargo.definir(op.dados.cargo); iComp.value = complementoDe(op.valor); }
+          ass.atualizar();
+        } });
+      const iComp = inp('dAssComp', complementoDe(u.nome), 120);
+      const nDesp = est.arquivos.filter((a) => (DocICP.documentoDe(a) || {}).origem === 'despacho').length;
+      const ass = blocoAssinaturaDoc({
+        origem: 'despacho', quem: () => ({ uid: assUid, nome: cNome.valor() }), cargo: () => cCargo.valor(), verbo: o.verbo, pedido: !!o.pedido, rotuloDoc: 'o despacho',
+        documento: (d) => ({ dados: documento(d), ctx: {}, titulo: `Despacho – ${F.identificacao(f)}`, nome: `despacho-${F.nomeArquivo(f)}${nDesp ? '-' + (nDesp + 1) : ''}`, identificacao: F.identificacao(f) }),
+      });
       const el = h('div', { class: 'bloco-despacho' },
         h('div', { class: 'notice info' }, 'O despacho sai em papel timbrado com o texto escrito abaixo, entra no selo deste trâmite e no PDF do processo, e pode ser baixado na Tramitação.'),
         h('div', { class: 'grid' },
           campo('Assunto do despacho', inp('dAssunto', f.titulo, 200), 'wide'),
-          campo('Interessado (opcional)', inp('dInteressado', f.ugNome || '', 200), 'cel'),
-          campo('Local', inp('dLocal', RG.storage.getPref('despacho-local', 'Corumbá/MS'), 80), 'cel')),
-        h('div', { class: 'grid' },
-          campo('Assina (nome)', inp('dAssNome', u.nome, 120), 'cel'), campo('Cargo', inp('dAssCargo', cargo0, 120), 'cel'),
-          campo('Portaria, CRC ou matrícula (opcional)', inp('dAssComp', '', 120), 'cel'),
-          campo('Papel timbrado', selT, 'cel')));
+          lista('Interessado (opcional)', 'dInteressado', f.ugNome || '', L.interessado(est), { vazio: '(sem interessado)' }).el,
+          lista('Local', 'dLocal', RG.storage.getPref('despacho-local', 'Corumbá/MS'), L.locais(), { max: 80, vazio: '(sem local)', dica: 'Ex.: Corumbá/MS' }).el),
+        h('div', { class: 'grid' }, cNome.el, cCargo.el,
+          campo('Portaria, CRC ou matrícula (opcional)', iComp, 'cel'),
+          campo('Papel timbrado', selT, 'cel')),
+        ass.el);
       const botaoPrev = h('button', { type: 'button', class: 'btn small', onclick: prever }, 'Pré-visualizar o despacho');
       const conferir = (d) => {
         const x = ler(d);
         if (!x.assNome || !x.assCargo) return 'Informe o nome e o cargo de quem assina o despacho.';
         if (String(d.texto || '').trim().length < 10) return 'Escreva o texto do despacho.';
         if (x.local) RG.storage.setPref('despacho-local', x.local);
+        lembrarComplemento(x.assNome, x.assComplemento);
         if (x.timbradoId) RG.storage.setPref('timbrado-escolhido', x.timbradoId);
         return null;
       };
-      return { el, rodape: [botaoPrev, $prev], ler, conferir };
+      return { el, rodape: [botaoPrev, $prev], ler, conferir, ass };
+    }
+
+    /**
+     * Assinatura do documento em papel timbrado (a comunicação, no envio, ou o despacho), conforme quem assina:
+     *  - quem está usando a plataforma: o botão "Assinar com certificado digital (ICP-Brasil) e …", ao lado do da senha;
+     *  - outra pessoa com login: o PDF vai no mesmo trâmite, com o lugar dela reservado e o pedido de assinatura;
+     *  - quem não tem login: assina à mão, no documento impresso.
+     * o = { origem ('comunicacao' | 'despacho'), quem() → { uid, nome }, cargo(), verbo ('enviar'…), pedido (aceita pedido
+     *   de assinatura), rotuloDoc ('a CI'…), documento(d) → { dados, ctx, titulo, nome, identificacao }, aoMudar(modo, pessoa) }.
+     */
+    function blocoAssinaturaDoc(o) {
+      const $txt = h('div', { class: 'ass-doc-txt' });
+      const $pedir = h('input', { type: 'checkbox', name: 'pedirDoc', checked: true });
+      const progresso = h('div', { class: 'ass-doc-prog', 'aria-live': 'polite' });
+      const prog = (t) => { progresso.replaceChildren(UI.carregando(t)); };
+      let bIcp = null, bSenha = null, rotuloSenha = '', sit = { modo: 'vazio' };
+      const pedindo = () => sit.modo === 'outro' && !!o.pedido && $pedir.checked;
+      $pedir.addEventListener('change', () => { if (o.aoMudar) o.aoMudar(sit, pedindo()); });
+      const testar = () => h('a', { href: '#/certificado', target: '_blank', rel: 'noopener' }, 'Testar meu certificado');
+      function atualizar() {
+        const q = o.quem();
+        const nome = String(q.nome || '').trim();
+        const p = nome ? L.acharPessoa(est, u, q.uid, nome) : null;
+        sit = !nome ? { modo: 'vazio' } : !p ? { modo: 'mao', nome } : p.uid === u.uid ? { modo: 'eu', p, nome } : { modo: 'outro', p, nome };
+        $txt.innerHTML = '';
+        if (sit.modo === 'eu') {
+          por($txt, h('p', {}, h('strong', {}, `Você assina ${o.rotuloDoc}. `),
+            'Com o certificado digital, o PDF sai assinado em ICP-Brasil, com o carimbo e o QR code de conferência sobre a linha de assinatura: abra antes o ',
+            h('a', { href: RG.icp.DOWNLOAD || '#', target: '_blank', rel: 'noopener' }, 'Assinador SERPRO'), ' neste computador (token A3, cartão, A1 ou certificado em nuvem). ', testar(), '.'),
+          h('p', { class: 'help' }, 'Com a senha, o documento leva o selo eletrônico do sistema, que não é assinatura ICP-Brasil.'));
+        } else if (sit.modo === 'outro' && o.pedido) {
+          por($txt, h('label', { class: 'check' }, $pedir, ` Pedir a assinatura de ${sit.p.nome} n${o.rotuloDoc} (com certificado digital ou com a senha)`),
+            h('p', { class: 'help' }, `O PDF vai com o lugar da assinatura reservado, e ${sit.p.nome} assina na seção “Assinar” do processo. Sem o pedido, ${sit.p.nome} assina à mão, no documento impresso.`));
+        } else if (sit.modo === 'outro' || sit.modo === 'mao') {
+          por($txt, h('p', { class: 'help' }, `${sit.nome} ${sit.modo === 'mao' ? 'não tem login na plataforma e ' : ''}assina à mão, no documento impresso. ${sit.modo === 'mao' ? 'Para assinar aqui, com certificado digital ou com a senha, é preciso ter login. ' : 'Para pedir a assinatura na plataforma, despache e encaminhe. '}O selo registra o trâmite em seu nome.`));
+        }
+        $txt.parentNode.hidden = !$txt.childNodes.length;
+        if (bIcp) {
+          // o botão só existe para quem assina o documento (a tecla Enter aciona o primeiro botão de envio do diálogo)
+          bIcp.remove();
+          if (sit.modo === 'eu') { if (RG.storage.getPref('assina-documento', '') === 'icp') bSenha.before(bIcp); else bSenha.after(bIcp); }
+          bSenha.textContent = sit.modo === 'eu' ? rotulo('senha') : rotuloSenha;
+        }
+        if (o.aoMudar) o.aoMudar(sit, pedindo());
+      }
+      const rotulo = (k) => (k === 'icp' ? `Assinar com certificado digital (ICP-Brasil) e ${o.verbo}` : `Assinar com a senha e ${o.verbo}`);
+      function abrir(form, rotuloBotao) {
+        bIcp = form.querySelector('.dialog-actions button[value=icp]');
+        bSenha = form.querySelector('.dialog-actions button[value=ok]');
+        rotuloSenha = rotuloBotao;
+        atualizar();
+      }
+
+      /**
+       * Prepara o documento antes do trâmite (a senha já foi conferida). Devolve { assinado (id do anexo), anexosNovos,
+       * pedidos, reler, desfazer } — vazio quando só há o selo da senha.
+       */
+      async function preparar(d, botao) {
+        if (botao !== 'icp' && !pedindo()) { if (sit.modo === 'eu') RG.storage.setPref('assina-documento', 'senha'); return {}; }
+        const x = o.documento(d);
+        const comum = {
+          fluxo: () => est.f, arquivos: () => est.arquivos, tramites: () => est.tramites, usuario: u, origem: o.origem, dados: x.dados, timbrado: timbradoDe(x.dados),
+          ctx: x.ctx, nome: x.nome, titulo: x.titulo, identificacao: x.identificacao, setores: est.setores, progresso: prog,
+        };
+        if (pedindo()) {
+          const r = await DocICP.prepararPedido(Object.assign(comum, { assinante: { uid: sit.p.uid, nome: sit.nome, cargo: o.cargo() } }));
+          return { assinado: r.anexo.id, anexosNovos: [r.anexo], pedidos: [r.pedido], desfazer: async () => { try { await F.removerAnexo(est.f.id, r.anexo); } catch (e) { /* fica sem selo; o autor pode removê-lo */ } } };
+        }
+        const cargo = o.cargo();
+        const r = await DocICP.assinar(Object.assign(comum, { cargo, carimbo: est.meuCarimbo || A.carimboPadrao(u.nome, cargo), senhaConfirmada: true, confirmar: (corpo, op) => UI.confirmar(corpo, op) }));
+        if (!r) throw new Error('A assinatura foi descartada, e nada foi enviado. Escolha o certificado certo e tente de novo.');
+        RG.storage.setPref('assina-documento', 'icp');
+        prog('Documento assinado. Registrando o trâmite…');
+        return { assinado: r.anexo.id, reler: true };
+      }
+      return { el: h('fieldset', { class: 'bloco-ass-doc' }, h('legend', {}, 'Assinatura do documento'), $txt), progresso, abrir, atualizar, preparar, rotulo, situacao: () => sit, pedindo };
+    }
+
+    // Portaria, CRC ou matrícula de quem assina: fica neste navegador, por nome, e volta quando a pessoa é escolhida de novo
+    function complementoDe(nome) {
+      const m = RG.storage.getPref('assinante-complemento', null);
+      return (m && typeof m === 'object' && m[RG.icp.chaveNome(nome)]) || '';
+    }
+    function lembrarComplemento(nome, texto) {
+      const k = RG.icp.chaveNome(nome);
+      if (!k) return;
+      const m = Object.assign({}, RG.storage.getPref('assinante-complemento', null) || {});
+      if (String(texto || '').trim()) m[k] = String(texto).trim().slice(0, 120); else delete m[k];
+      RG.storage.setPref('assinante-complemento', m);
     }
 
     const textoDespacho = () => campoTexto('Texto do despacho', { obrigatorio: true, min: 10, dica: 'Ex.: Ao Setor de Contabilidade, para os registros cabíveis.' });
@@ -436,7 +564,8 @@
       const pessoas = opcoes.filter((x) => x.tipo === 'usuario');
       const pdfs = est.arquivos.filter(ehPdf);
       // a versão assinada no gov.br/ICP (versaoDe) já tem assinatura: não entra marcada no pedido
-      const originais = pdfs.filter((a) => !a.versaoDe);
+      // (nem a comunicação e o despacho gerados para a assinatura, que têm pedido próprio)
+      const originais = pdfs.filter((a) => !a.versaoDe && !DocICP.documentoDe(a));
       const st = { ativo: !!o.sempre || pre.length > 0, docs: new Set(originais.map((a) => a.id)), lista: pre.map((x) => Object.assign({}, x)), ordem: 'livre' };
       if (o.novo && !originais.length) st.docs.add('__novo__');
       const idDl = `papeis-proc-${++dlPapeis}`;
@@ -534,10 +663,17 @@
         RG.toast('Para enviar a comunicação você precisa ser membro de um setor: o número segue a sequência do setor. Peça ao contador para incluí-lo em um setor.', 'erro');
         return;
       }
-      const desp = o.despacho ? blocoDespacho(padraoSetor) : null;
       const resp = tipo === 'resposta';
+      const verbo = tipo === 'envio' ? 'enviar' : resp ? 'responder' : 'encaminhar';
+      const desp = o.despacho ? blocoDespacho(padraoSetor, { verbo, pedido: true }) : null;
       let sug = resp ? null : sugerir(a, f, ctx, false);
-      const pre = resp ? F.destinosDaResposta(f, est.tramites, u.uid, !!o.todos) : (sug && !sug.sem ? sug.destinos : []);
+      const pre = resp ? F.destinosDaResposta(f, est.tramites, u.uid, !!o.todos) : (sug && !sug.sem ? sug.destinos.slice() : []);
+      // o conteúdo da comunicação (no envio, o que acabou de ser salvo por esta tela)
+      const com = f.layout === 'comunicacao' && !resp ? JSON.parse(tipo === 'envio' && dados ? JSON.stringify(dados) : f.dadosJSON) : null;
+      // o “Para” do documento escolhido na lista já vem como destinatário: no envio e quando quem assinou o encaminha
+      const doDocumento = com && com.paraId && com.paraId !== u.uid ? opcoes.filter((x) => x.tipo === com.paraTipo && x.id === com.paraId) : [];
+      const quemAssinaCom = com ? L.acharPessoa(est, u, com.assUid, com.assNome) : null;
+      if (!pre.length && doDocumento.length && (tipo === 'envio' || (quemAssinaCom && quemAssinaCom.uid === u.uid && f.criadoPor !== u.uid))) pre.push(doDocumento[0]);
       const sdest = X.seletorDestinos(opcoes, pre, { rotulo: 'Destinatários', max: 30, vazio: 'Escolha para quem enviar.' });
       const bped = blocoPedidos(opcoes, assinantesSugeridos(sug), { novo: true });
       const scopia = X.seletorDestinos(opcoes, [], { rotulo: 'Cópia', dica: 'Pessoa ou setor em cópia (só ciência)…', vazio: 'Ninguém em cópia.' });
@@ -551,6 +687,8 @@
       // e só não deixa repetir o número de ordem no setor e no ano.
       const td = F.tipoDoc(f);
       const anoDoc = new Date().getFullYear();
+      const docPronto = tipo === 'envio' && com ? DocICP.daComunicacao(est, com) : null;
+      const jaAssinado = docPronto && (DocICP.marcaDe(est.tramites, docPronto) || {}).icp ? docPronto : null;
       const inNum = h('input', { type: 'text', name: 'numeroTexto', maxlength: 40, required: numerar || null, class: 'num-doc', autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Número da comunicação', placeholder: `Ex.: 045/${anoDoc}` });
       const $ordem = h('p', { class: 'help num-doc-ordem' });
       const $numInfo = h('p', { class: 'help' });
@@ -571,7 +709,8 @@
         $numInfo.textContent = 'Consultando o último número do setor…';
         try {
           const sg = await F.proximoNumeroDoc(s, td.id);
-          inNum.value = sg.texto;
+          // documento já assinado com certificado (o envio não se completou): mantém o número impresso nele
+          inNum.value = jaAssinado ? DocICP.documentoDe(jaAssinado).numero : sg.texto;
           $numInfo.textContent = (sg.ultimo ? `O último número do setor ${s.nome} em ${anoDoc} foi ${sg.ultimoTexto || sg.ultimo}; sugerimos o seguinte. ` : `É ${td.id === 'ci' ? 'a primeira CI' : 'o primeiro ofício'} do setor ${s.nome} em ${anoDoc} no sistema. `)
             + 'Escreva o número como o seu setor numera (pode ser outro, maior ou menor, e em outro formato). O sistema só não deixa repetir um número já usado pelo setor no ano, e o número não muda depois do envio.';
         } catch (e) {
@@ -582,7 +721,8 @@
       selSetor.addEventListener('change', mostrarNumero);
 
       function descreverSugestao() {
-        if (!sug) { $sug.hidden = true; return; }
+        // sem roteiro (comunicações, processo geral) não há o que sugerir
+        if (!sug || (sug.sem && !(a.roteiro || []).length)) { $sug.hidden = true; return; }
         $sug.hidden = false;
         $sug.innerHTML = '';
         if (sug.sem) { por($sug, 'O roteiro deste assunto não tem mais etapas: escolha livremente os destinatários.'); return; }
@@ -598,15 +738,42 @@
         descreverSugestao();
       });
 
+      // assinatura do documento: da comunicação, no envio, ou do despacho
+      const $caminho = h('p', { class: 'help caminho-assinatura', hidden: true });
+      const tipoCom = com ? M.TIPOS_COM[com.tipo] || M.TIPOS_COM.ci : null;
+      const rotCom = tipoCom ? { ci: 'a CI', oficio: 'o ofício', despacho: 'o despacho' }[tipoCom.id] || 'o documento' : '';
+      const numeroEnvio = (d) => (F.avulsa(f) ? (f.docNumero ? M.numeroDoc(f) : M.limparNumeroDoc(d.numeroTexto)) : '');
+      const ass = desp ? desp.ass : tipo === 'envio' && com ? blocoAssinaturaDoc({
+        origem: 'comunicacao', quem: () => ({ uid: com.assUid, nome: com.assNome }), cargo: () => com.assCargo || '', verbo, pedido: true, rotuloDoc: rotCom,
+        documento: (d) => {
+          const numero = numeroEnvio(d);
+          const id = F.avulsa(f) ? `${td.rotulo} nº ${numero}` : F.identificacao(f);
+          return {
+            dados: com, ctx: numero ? { numero } : { processo: F.rotuloNumero(f) }, titulo: F.avulsa(f) ? id : `${tipoCom.rotulo}${com.numero ? ' nº ' + com.numero : ''}`, identificacao: id,
+            nome: RG.comunicacao.nomeBase(com, numero ? { numero } : { processo: String(F.rotuloNumero(f)).replace('/', '-') }),
+          };
+        },
+        aoMudar: (q, pedindo) => {
+          // com pedido de assinatura, o documento vai primeiro a quem assina, que depois o encaminha ao destinatário
+          const deQuem = q.p ? opcoes.filter((x) => x.tipo === 'usuario' && x.id === q.p.uid) : [];
+          $caminho.hidden = !(pedindo && deQuem.length);
+          $caminho.textContent = pedindo && deQuem.length ? `${rotCom.charAt(0).toUpperCase() + rotCom.slice(1)} vai primeiro a ${q.p.nome}, que assina e encaminha${com.para || com.destNome ? ` a ${com.para || com.destNome}` : ' ao destinatário'}. Se preferir, escolha outros destinatários.` : '';
+          if (q.modo === 'outro' && deQuem.length && (!sug || sug.sem || !sug.destinos.length)) sdest.definir(pedindo ? deQuem : doDocumento.slice(0, 1));
+        },
+      }) : null;
+
       const titulos = { envio: F.avulsa(f) ? 'Enviar a comunicação' : 'Enviar o processo', encaminhamento: o.despacho ? 'Despachar e encaminhar' : 'Encaminhar o processo', resposta: o.despacho ? 'Despachar e devolver ao remetente' : o.todos ? 'Responder a todos' : 'Responder' };
       const dadosParaSelar = f.criadoPor === u.uid && !resp && tipo !== 'envio' && f.dadosJSON !== ultimoSelado() ? f.dadosJSON : null;
       await acaoAssinada(tipo, {
         titulo: titulos[tipo], botao: tipo === 'envio' ? 'Assinar e enviar' : resp ? 'Assinar e responder' : 'Assinar e encaminhar', largo: true,
+        docAss: ass,
         pronto: tipo === 'envio' ? (F.avulsa(f) ? 'Comunicação enviada' : 'Processo enviado') : resp ? 'Resposta registrada' : 'Processo encaminhado',
         corpo: [
           $num,
+          jaAssinado ? h('div', { class: 'notice info ja-assinado' }, `O documento já está assinado com certificado digital${numerar ? `, com o nº ${DocICP.documentoDe(jaAssinado).numero}. Mantenha esse número: com outro, ele precisa ser assinado de novo` : ''}.`) : null,
           $sug,
-          h('div', { class: 'field full' }, h('span', { class: 'lbl' }, 'Para'), sdest.el),
+          tipo === 'envio' && ass ? ass.el : null,
+          h('div', { class: 'field full' }, h('span', { class: 'lbl' }, 'Para'), sdest.el, $caminho),
           h('div', { class: 'field full' }, h('span', { class: 'lbl' }, 'Cópia (opcional)'), scopia.el),
           h('div', { class: 'grid' },
             h('label', { class: 'field' }, h('span', { class: 'lbl' }, 'Prazo para esta etapa (opcional)'), prazo),
@@ -642,17 +809,23 @@
           }
           return null;
         },
-        extra: async (d, form) => {
-          const novos = await anexoDoDialogo(form, 'anexoNovo');
+        extra: async (d, form, botao) => {
+          const doc = ass ? await ass.preparar(d, botao) : {};
+          let novos = [];
+          try { novos = await anexoDoDialogo(form, 'anexoNovo'); } catch (e) { if (doc.desfazer) await doc.desfazer(); throw e; }
+          const pedidos = (bped.ler(novos) || []).concat(doc.pedidos || []);
           const nova = resp ? Math.max(0, (f.etapa || 0) - 1) : sug && !sug.sem ? sug.novaEtapa : (f.etapa || 0) + 1 + (pular.checked ? 1 : 0);
           return {
             para: sdest.valor(), copia: scopia.valor(), prazo: d.prazo || null, etapa: nova, deSetor: d.setor || '',
-            dadosJSON: dadosParaSelar, anexosNovos: novos, extra: desp ? { despacho: desp.ler(d) } : null,
-            numeroTexto: numerar ? M.limparNumeroDoc(d.numeroTexto) : null, pedidos: bped.ler(novos),
+            dadosJSON: dadosParaSelar, anexosNovos: novos.concat(doc.anexosNovos || []), extra: desp ? { despacho: despachoDoTramite(desp, d, doc) } : null,
+            numeroTexto: numerar ? M.limparNumeroDoc(d.numeroTexto) : null, pedidos: pedidos.length ? pedidos : null, reler: doc.reler, desfazer: doc.desfazer,
           };
         },
       });
     }
+
+    /** Dados do despacho para o trâmite; o assinado (ou enviado para a assinatura) leva a data e o anexo com o PDF. */
+    const despachoDoTramite = (desp, d, doc) => Object.assign(desp.ler(d), doc.assinado ? { assinado: doc.assinado, data: RG.comunicacao.isoLocal(new Date()) } : {});
 
     async function acaoEnviar() {
       await salvarAgora();
@@ -679,13 +852,17 @@
     async function acaoInformacao(o) {
       o = o || {};
       const aceita = av().anexar === null;
-      const desp = o.despacho ? blocoDespacho(setorDoProcesso()) : null;
+      const desp = o.despacho ? blocoDespacho(setorDoProcesso(), { verbo: 'juntar ao processo' }) : null;
       await acaoAssinada('informacao', {
+        docAss: desp ? desp.ass : null,
         titulo: desp ? 'Juntar despacho ao processo' : 'Adicionar informação', botao: 'Assinar e registrar', pronto: desp ? 'Despacho juntado ao processo' : 'Informação registrada', largo: !!desp,
         corpo: [desp ? desp.el : null, desp ? textoDespacho() : campoTexto('Informação', { obrigatorio: true, min: 1 }), desp ? desp.rodape : null,
           aceita ? campoArquivo('anexoNovo') : null, aceita ? listaPendentes() : null],
         conferir: desp ? (d) => desp.conferir(d) : null,
-        extra: async (d, form) => ({ anexosNovos: aceita ? await anexoDoDialogo(form, 'anexoNovo') : [], extra: desp ? { despacho: desp.ler(d) } : null }),
+        extra: async (d, form, botao) => {
+          const doc = desp ? await desp.ass.preparar(d, botao) : {};
+          return { anexosNovos: aceita ? await anexoDoDialogo(form, 'anexoNovo') : [], extra: desp ? { despacho: despachoDoTramite(desp, d, doc) } : null, reler: doc.reler };
+        },
       });
     }
 
@@ -720,8 +897,9 @@
       o = o || {};
       const reinf = est.f.layout === 'retencoes_reinf';
       const semTransm = reinf && !est.tramites.some((t) => t.extraJSON && t.extraJSON.includes('"transmissao"'));
-      const desp = o.despacho ? blocoDespacho(setorDoProcesso()) : null;
+      const desp = o.despacho ? blocoDespacho(setorDoProcesso(), { verbo: 'arquivar' }) : null;
       return acaoAssinada('arquivamento', {
+        docAss: desp ? desp.ass : null,
         titulo: desp ? 'Despachar e arquivar' : 'Arquivar e finalizar', botao: 'Assinar e arquivar', pronto: 'Processo arquivado', perigo: true, largo: !!desp,
         corpo: [h('p', {}, 'O processo é encerrado para todos e vai para a pasta Arquivados. Só quem estava com ele (ou quem o arquivou) pode desarquivá-lo.'),
           semTransm ? h('div', { class: 'notice warn' }, 'Nenhuma transmissão da EFD-Reinf foi registrada neste processo (menu ⋮ Mais › Registrar transmissão). Arquive somente se isso não se aplica.') : null,
@@ -729,7 +907,7 @@
           listaPendentes(), desp ? textoDespacho() : campoTexto('Motivo do arquivamento', { obrigatorio: true, min: 1, dica: 'Ex.: Concluído; EFD-Reinf transmitida.' }),
           desp ? h('p', { class: 'help' }, 'O início do texto do despacho também aparece como motivo do arquivamento.') : null, desp ? desp.rodape : null],
         conferir: desp ? (d) => desp.conferir(d) : null,
-        extra: desp ? async (d) => ({ extra: { despacho: desp.ler(d) } }) : null,
+        extra: desp ? async (d, form, botao) => { const doc = await desp.ass.preparar(d, botao); return { extra: { despacho: despachoDoTramite(desp, d, doc) }, reler: doc.reler }; } : null,
       });
     }
 
@@ -854,7 +1032,7 @@
 
     // --- Conteúdo ---
 
-    let $verif = null, $previa = null, timerPrevia = null;
+    let $verif = null, $previa = null, $sitDoc = null, timerPrevia = null;
 
     /** Timbrado escolhido no documento (null = sem timbrado ou ainda não encontrado). */
     const timbradoDe = (d) => (d && d.timbradoId ? (est.timbrados || []).find((t) => t.id === d.timbradoId) || null : null);
@@ -867,10 +1045,21 @@
       }
       return null;
     }
+    /** A assinatura feita na plataforma (marca) como o documento a mostra. */
+    const assinaturaDe = (m) => (m ? { nome: (m.icp && m.icp.titular) || m.nome, instante: m.instante, codigo: m.codigo, icp: !!m.icp, carimbo: m.carimbo } : null);
+    /** PDF da comunicação como está agora, gerado para a assinatura, e a assinatura feita nele: { a, m } (ou nulos). */
+    function docAssinado() {
+      const a = est.f.layout === 'comunicacao' ? DocICP.daComunicacao(est, docAtual()) : null;
+      return { a, m: DocICP.marcaDe(est.tramites, a) };
+    }
     /** Contexto do documento: na comunicação avulsa, o número é o do envio (ou "___/AAAA" antes dele), sem processo. */
-    const ctxDoc = () => (F.avulsa(est.f)
-      ? { processo: '', numero: M.numeroDoc(est.f) || `___/${new Date().getFullYear()}`, selo: seloDoc() }
-      : { processo: F.rotuloNumero(est.f), selo: seloDoc() });
+    const ctxDoc = () => {
+      const { a, m } = docAssinado();
+      const x = { selo: seloDoc(), assinatura: assinaturaDe(m) };
+      return F.avulsa(est.f)
+        ? Object.assign(x, { processo: '', numero: M.numeroDoc(est.f) || (m ? DocICP.documentoDe(a).numero : '') || `___/${new Date().getFullYear()}` })
+        : Object.assign(x, { processo: F.rotuloNumero(est.f) });
+    };
     const docAtual = () => (av().editar === null && dados ? dados : JSON.parse(est.f.dadosJSON));
 
     function atualizarPrevia() {
@@ -890,6 +1079,12 @@
       botao.disabled = true;
       try {
         const d = docAtual();
+        const { a, m } = docAssinado();
+        if (fmt === 'pdf' && m) {
+          const como = await DocICP.baixar(est, a);
+          RG.toast(como === 'icp' ? 'PDF assinado com certificado digital. É este o arquivo a enviar e a conferir no validar.iti.gov.br.' : 'PDF assinado gerado.');
+          return;
+        }
         const blob = await RG.comunicacao[fmt](d, timbradoDe(d), ctxDoc());
         const nome = F.avulsa(est.f) ? RG.comunicacao.nomeBase(d, { numero: M.numeroDoc(est.f) || 'rascunho' }) : RG.comunicacao.nomeBase(d, { processo: String(F.rotuloNumero(est.f)).replace('/', '-') });
         RG.download(blob, `${nome}.${fmt}`);
@@ -898,7 +1093,7 @@
     }
 
     function atualizarVerificacao() {
-      if ($previa) atualizarPrevia();
+      if ($previa) { desenharSitDoc(); atualizarPrevia(); }
       if (!$verif || !dados) return;
       const v = layout().validar(dados, nAnexos(), ctxModelo());
       const pct = layout().progresso(dados, nAnexos(), ctxModelo());
@@ -913,7 +1108,7 @@
 
     function desenharConteudo() {
       $conteudo.innerHTML = '';
-      $verif = null; $previa = null;
+      $verif = null; $previa = null; $sitDoc = null;
       const ed = av().editar === null;
       const d = ed ? dados : JSON.parse(est.f.dadosJSON);
       const titulos = { retencoes_reinf: 'Comunicação interna (CI)', comunicacao: 'Comunicação em papel timbrado', balancete: 'Balancete mensal' };
@@ -1005,20 +1200,102 @@
 
     // --- Comunicação (CI, ofício e despacho) ---
 
-    let dlSeq = 0;
-    const listaSugestoes = (opcoes) => { const id = `sug-${id0()}-${++dlSeq}`; return { id, el: h('datalist', { id }, opcoes.map((o) => h('option', { value: o }))) }; };
-    const id0 = () => String(est.f.id).replace(/\W/g, '');
-
     function barraDocumento() {
       const pdf = h('button', { type: 'button', class: 'btn small', onclick: (e) => baixarDocumento('pdf', e.currentTarget) }, 'Baixar PDF');
       const word = h('button', { type: 'button', class: 'btn small', onclick: (e) => baixarDocumento('docx', e.currentTarget) }, 'Baixar Word (.docx)');
       return h('div', { class: 'pag-acoes' }, pdf, word);
     }
 
+    /** Situação da assinatura da comunicação, com o que a pessoa pode fazer (assinar, pedir a assinatura…). */
+    function desenharSitDoc() {
+      if (!$sitDoc || !est.f || est.f.layout !== 'comunicacao' || fechada) return;
+      const d = docAtual();
+      const v = av();
+      const { a, m } = docAssinado();
+      const p = L.acharPessoa(est, u, d.assUid, d.assNome);
+      const botao = (rotulo, fn, cls) => h('button', { type: 'button', class: 'btn small' + (cls ? ' ' + cls : ''), onclick: fn }, rotulo);
+      const antigo = !m && est.arquivos.some((x) => (DocICP.documentoDe(x) || {}).origem === 'comunicacao' && DocICP.marcaDe(est.tramites, x));
+      const ped = a && !m ? A.pedidos(est.tramites).find((x) => x.arquivo === a.id && !x.concluido) : null;
+      const selo = seloDoc();
+      $sitDoc.innerHTML = '';
+      if (m) {
+        por($sitDoc, h('span', { class: 'n-ok' }, `✔ Assinado por ${m.nome} ${m.icp ? 'com certificado digital (ICP-Brasil)' : 'com a senha do sistema'} em ${A.dh(m.instante)}`), h('span', { class: 'help' }, ` · código ${A.formatarCodigo(m.codigo)}`), ' ',
+          botao('Ver assinatura', () => abrirVisualizador(a.id, 'assinaturas')));
+        return;
+      }
+      if (antigo) por($sitDoc, h('div', { class: 'notice warn' }, 'O documento mudou depois de assinado: o PDF assinado, em Anexos, é da versão anterior. Para valer o texto atual, é preciso assinar de novo.'));
+      if (ped) {
+        const eu = ped.agora.includes(u.uid);
+        por($sitDoc, h('span', { class: 'aviso-inline' }, `⏳ Aguardando a assinatura de ${ped.itens.filter((i) => !i.feita).map((i) => i.nome).join(', ')}`), ' ', eu && v.assinatura === null ? botao('Assinar agora', () => irParaSecao(a.id, true), 'primary') : null);
+        return;
+      }
+      if (est.f.status === 'rascunho') {
+        por($sitDoc, h('span', { class: 'help' }, !p ? 'Quem assina não tem login na plataforma: o documento é assinado à mão, depois de impresso.'
+          : p.uid === u.uid ? 'A assinatura, com certificado digital (ICP-Brasil) ou com a senha, é feita ao clicar em “Enviar”.' : `Ao enviar, você pode pedir a assinatura de ${p.nome}, com certificado digital (ICP-Brasil) ou com a senha.`));
+        return;
+      }
+      if (selo) por($sitDoc, h('span', { class: 'help' }, `Selado com a senha por ${selo.nome} em ${A.dh(selo.instante)} (o selo não é assinatura ICP-Brasil). `));
+      if (!p) return;
+      if (p.uid === u.uid) { if (v.assinatura === null && v.anexar === null) por($sitDoc, botao('Assinar com certificado digital (ICP-Brasil)…', acaoAssinarDoc, 'primary')); return; }
+      if (v.pedido === null && v.anexar === null) por($sitDoc, botao(`Pedir a assinatura de ${p.nome}…`, () => acaoPedirDoc(p), 'primary'));
+      else if (est.f.status === 'tramitando') por($sitDoc, h('span', { class: 'help' }, `Sem a assinatura de ${p.nome} na plataforma: quem está com o processo pode pedi-la aqui, ou o documento é assinado à mão.`));
+    }
+
+    /** Dados da comunicação já enviada para o PDF de assinatura. */
+    function documentoCom() {
+      const d = docAtual();
+      const numero = F.avulsa(est.f) ? M.numeroDoc(est.f) : '';
+      const t = M.TIPOS_COM[d.tipo] || M.TIPOS_COM.ci;
+      const id = F.identificacao(est.f);
+      return {
+        fluxo: () => est.f, arquivos: () => est.arquivos, tramites: () => est.tramites, usuario: u, origem: 'comunicacao', dados: d, timbrado: timbradoDe(d), setores: est.setores,
+        ctx: numero ? { numero } : { processo: F.rotuloNumero(est.f) }, titulo: numero ? id : `${t.rotulo}${d.numero ? ' nº ' + d.numero : ''}`, identificacao: id,
+        nome: RG.comunicacao.nomeBase(d, numero ? { numero } : { processo: String(F.rotuloNumero(est.f)).replace('/', '-') }),
+      };
+    }
+
+    /** Assina com o certificado digital a comunicação já enviada (por quem a assina). */
+    async function acaoAssinarDoc() {
+      const x = documentoCom();
+      const $prog = h('div', { class: 'ass-doc-prog', 'aria-live': 'polite' });
+      let feito = null;
+      const r = await UI.dialogo({
+        titulo: 'Assinar com certificado digital (ICP-Brasil)', largo: true,
+        corpo: [
+          h('p', {}, h('strong', {}, x.titulo), ` – o PDF é gerado com o carimbo e o QR code de conferência sobre a linha de assinatura e assinado com o seu certificado. Abra antes o `,
+            h('a', { href: RG.icp.DOWNLOAD, target: '_blank', rel: 'noopener' }, 'Assinador SERPRO'), ' neste computador. ', h('a', { href: '#/certificado', target: '_blank', rel: 'noopener' }, 'Testar meu certificado'), '.'),
+          h('label', { class: 'field full' }, h('span', { class: 'lbl' }, 'Sua senha do sistema (registra a assinatura no processo)'), h('input', { type: 'password', name: 'senha', required: true, autocomplete: 'current-password' })), $prog],
+        botoes: [{ rotulo: 'Cancelar', valor: null }, { rotulo: 'Assinar com certificado digital (ICP-Brasil)', valor: 'icp', primario: true, enviar: true }],
+        validar: async (d) => {
+          try {
+            feito = await DocICP.assinar(Object.assign(x, {
+              cargo: x.dados.assCargo || '', carimbo: est.meuCarimbo || A.carimboPadrao(u.nome, x.dados.assCargo || ''), senha: d.senha,
+              progresso: (t) => $prog.replaceChildren(UI.carregando(t)), confirmar: (corpo, op) => UI.confirmar(corpo, op),
+            }));
+            if (!feito) { $prog.replaceChildren(); return 'A assinatura foi descartada. O documento continua como antes.'; }
+          } catch (e) { $prog.replaceChildren(); return e.cancelado || e.tipo || e.resposta ? RG.fluxosIcp.avisoErro(e) : e.message; }
+          return null;
+        },
+      });
+      if (r && feito) RG.toast(`Documento assinado com certificado digital (${feito.nome}). Código de conferência ${A.formatarCodigo(feito.codigo)}.`);
+    }
+
+    /** Pede a assinatura da comunicação já enviada a quem a assina (p = { uid, nome }). */
+    function acaoPedirDoc(p) {
+      const x = documentoCom();
+      return acaoAssinada('pedido', {
+        titulo: `Pedir a assinatura de ${p.nome}`, botao: 'Assinar e pedir', pronto: 'Pedido de assinatura registrado', semAnexos: true,
+        corpo: [h('p', {}, h('strong', {}, x.titulo), `: o PDF vai com o lugar da assinatura reservado. ${p.nome} recebe o processo na aba “Para assinar” e assina com o certificado digital ou com a senha.`), campoTexto('Mensagem (opcional)')],
+        extra: async () => {
+          const r = await DocICP.prepararPedido(Object.assign(x, { assinante: { uid: p.uid, nome: x.dados.assNome, cargo: x.dados.assCargo || '' } }));
+          return { pedidos: [r.pedido], anexos: [r.anexo], desfazer: async () => { try { await F.removerAnexo(est.f.id, r.anexo); } catch (e) { /* fica sem selo */ } } };
+        },
+      });
+    }
+
     function formComunicacao(d) {
       const tipo = M.TIPOS_COM[d.tipo] || M.TIPOS_COM.ci;
       const sug = M.SUGESTOES_COM;
-      const dlFecho = listaSugestoes(sug.fecho), dlVoc = listaSugestoes(sug.vocativo), dlTrat = listaSugestoes(sug.tratamento);
       const avulsa = F.avulsa(est.f);
       // comunicação avulsa: só CI e ofício (o despacho é feito no processo); depois de numerada, o tipo não muda
       const tiposForm = avulsa ? Object.values(M.TIPOS_COM).filter((x) => M.TIPOS_AVULSA.includes(x.id) || x.id === d.tipo) : Object.values(M.TIPOS_COM);
@@ -1041,27 +1318,52 @@
         lista.filter((t) => t.ativo !== false || t.id === d.timbradoId).map((t) => h('option', { value: t.id, selected: t.id === d.timbradoId || null }, `${t.padrao ? '★ ' : ''}${t.nome}${t.ugNome ? ' – ' + t.ugNome : ''}${t.ativo === false ? ' (inativo)' : ''}`)));
       selTimbrado.addEventListener('change', () => { d.timbradoId = selTimbrado.value; if (selTimbrado.value) RG.storage.setPref('timbrado-escolhido', selTimbrado.value); agendar(); atualizarVerificacao(); });
       const rotNumero = { ci: 'Nº da CI (ex.: 045/2026)', oficio: 'Nº do ofício (ex.: 012/2026)', despacho: 'Nº do despacho (opcional)' }[tipo.id];
-      const T = (rotulo, chave, o) => campo(rotulo, liga(h('input', { value: d[chave] || '', maxlength: (o && o.max) || 200, placeholder: (o && o.dica) || null, list: (o && o.lista) || null }), d, chave), (o && o.cls) || 'cel');
-      const numeroAuto = () => campo('Número', h('input', { value: M.numeroDoc(est.f) ? `${tipo.rotulo} nº ${M.numeroDoc(est.f)}` : 'Definido no envio: você escreve o número como o setor numera (o sistema sugere o seguinte ao último)', readonly: true, class: 'valor-fixo', 'aria-readonly': 'true' }), 'wide');
+      const T = (rotulo, chave, o) => campo(rotulo, liga(h('input', { value: d[chave] || '', maxlength: (o && o.max) || 200, placeholder: (o && o.dica) || null }), d, chave), (o && o.cls) || 'cel');
+      // lista suspensa com a opção de escrever; aoMudar(texto, opção) completa outros campos
+      const listas = {};
+      const Ls = (rotulo, chave, opcoes, o) => {
+        o = o || {};
+        listas[chave] = X.listaOuTexto({ rotulo, valor: d[chave] || '', opcoes, max: o.max, dica: o.dica, vazio: o.vazio, classe: o.cls || 'cel',
+          aoMudar: (t, op) => { d[chave] = t; if (o.aoMudar) o.aoMudar(t, op); agendar(); atualizarVerificacao(); } });
+        return listas[chave].el;
+      };
+      const preencher = (chave, texto) => { d[chave] = texto || ''; if (listas[chave]) listas[chave].definir(d[chave]); };
+      // o destinatário escolhido na lista já vem como “Para” ao enviar (digitado, a pessoa o escolhe no envio)
+      const destinatario = (op) => { const x = op && op.dados; d.paraTipo = x ? x.tipo : ''; d.paraId = x ? x.id : ''; };
+      const setorDoc = (est.tramites[0] || {}).deSetor || '';
+      const cargoMeu = (((est.setores || []).find((s) => s.id === setorDoc) || {}).membros || []).filter((m) => m.uid === u.uid).map((m) => m.cargo)[0] || '';
+      const iComp = liga(h('input', { value: d.assComplemento || '', maxlength: 200 }), d, 'assComplemento');
+      iComp.addEventListener('change', () => lembrarComplemento(d.assNome, d.assComplemento));
+      const numeroAuto = () => campo('Número', h('input', { value: M.numeroDoc(est.f) ? `${tipo.rotulo} nº ${M.numeroDoc(est.f)}` : 'Definido no envio (você o escreve ao enviar)', readonly: true, class: 'valor-fixo', 'aria-readonly': 'true' }), 'wide');
       por($conteudo,
-        h('div', { class: 'doc-barra' }, h('p', { class: 'help' }, 'Redija o documento; o papel timbrado é aplicado ao gerar o PDF e o Word.'), barraDocumento()),
-        dlFecho.el, dlVoc.el, dlTrat.el,
+        h('div', { class: 'doc-barra' }, h('p', { class: 'help' }, 'Redija o documento; o papel timbrado é aplicado ao gerar o PDF e o Word. Nas listas, escolha uma opção ou “Outro (escrever)…”.'), barraDocumento()),
+        ($sitDoc = h('div', { class: 'sit-doc' })),
         h('div', { class: 'grid' },
           campo('Tipo', selTipo, 'wide'),
           avulsa ? numeroAuto() : T(rotNumero, 'numero', { max: 40, cls: 'wide' }),
           campo('Data do documento', liga(h('input', { type: 'date', value: d.data || '' }), d, 'data'), 'cel'),
-          tipo.id !== 'ci' ? T('Local', 'local', { max: 80, dica: 'Corumbá/MS' }) : null),
-        tipo.id === 'ci' ? h('div', { class: 'grid' }, T('De (quem emite)', 'de', { cls: 'wide', dica: 'Ex.: Setor de Contabilidade – Nome' }), T('Para (destinatário)', 'para', { cls: 'wide', dica: 'Ex.: Gerência de Administração e Finanças – Nome' })) : null,
+          tipo.id !== 'ci' ? Ls('Local', 'local', L.locais(), { max: 80, dica: 'Ex.: Corumbá/MS' }) : null),
+        tipo.id === 'ci' ? h('div', { class: 'grid' },
+          Ls('De (quem emite)', 'de', L.de(est, u), { cls: 'wide', dica: 'Ex.: Setor de Contabilidade – Nome' }),
+          Ls('Para (destinatário)', 'para', L.para(est, u), { cls: 'wide', dica: 'Ex.: Gerência de Administração e Finanças – Nome', aoMudar: (t, op) => destinatario(op) })) : null,
         tipo.id === 'oficio' ? h('div', { class: 'grid' },
-          T('Tratamento', 'tratamento', { lista: dlTrat.id, dica: 'Ex.: A Sua Excelência o Senhor' }), T('Nome do destinatário', 'destNome'),
-          T('Cargo', 'destCargo'), T('Órgão', 'destOrgao'), T('Endereço (opcional)', 'destEndereco', { cls: 'wide' }),
-          T('Vocativo', 'vocativo', { lista: dlVoc.id, dica: 'Ex.: Senhor Secretário,' }), T('Referência (opcional)', 'referencia', { dica: 'Ex.: Ofício nº 10/2026 da origem' })) : null,
-        tipo.id === 'despacho' ? h('div', { class: 'grid' }, T('Processo nº a que se refere', 'processo', { dica: 'Ex.: 2026-12 ou o nº do processo administrativo' }), T('Interessado (opcional)', 'interessado')) : null,
+          Ls('Tratamento', 'tratamento', L.simples(sug.tratamento), { dica: 'Ex.: A Sua Excelência o Senhor' }),
+          Ls('Nome do destinatário', 'destNome', L.destinatario(est, u), { dica: 'Nome de quem recebe o ofício',
+            aoMudar: (t, op) => { destinatario(op); if (op) { preencher('destCargo', op.dados.cargo); preencher('destOrgao', op.dados.orgao); } } }),
+          Ls('Cargo do destinatário', 'destCargo', L.cargos(est), { dica: 'Ex.: Secretário Municipal de Saúde' }), Ls('Órgão', 'destOrgao', L.orgaos(est), { dica: 'Ex.: Câmara Municipal de Corumbá' }),
+          T('Endereço (opcional)', 'destEndereco', { cls: 'wide' }),
+          Ls('Vocativo', 'vocativo', L.simples(sug.vocativo), { dica: 'Ex.: Senhor Secretário,' }), T('Referência (opcional)', 'referencia', { dica: 'Ex.: Ofício nº 10/2026 da origem' })) : null,
+        tipo.id === 'despacho' ? h('div', { class: 'grid' }, T('Processo nº a que se refere', 'processo', { dica: 'Ex.: 2026-12 ou o nº do processo administrativo' }), Ls('Interessado (opcional)', 'interessado', L.interessado(est), { vazio: '(sem interessado)' })) : null,
         T('Assunto', 'assunto', { cls: 'full' }),
         campo('Texto (separe os parágrafos com uma linha em branco)', liga(h('textarea', { rows: 10, value: d.texto || '', maxlength: 20000, placeholder: tipo.id === 'despacho' ? 'Ex.: Encaminhe-se ao Setor de Contabilidade para os registros cabíveis.' : 'Parágrafo de abertura: finalidade. Desenvolvimento: informações e fundamentos. Encerramento: providências esperadas.' }), d, 'texto')),
-        T('Fecho', 'fecho', { cls: 'full', lista: dlFecho.id, max: 80, dica: 'Atenciosamente, (mesma hierarquia ou inferior) · Respeitosamente, (autoridade superior)' }),
+        Ls('Fecho', 'fecho', sug.fecho.map((x) => ({ valor: x, rotulo: x + (/^Respeitosamente/.test(x) ? ' (autoridade superior)' : /^Atenciosamente/.test(x) ? ' (mesma hierarquia ou inferior)' : '') })), { cls: 'full', max: 80, vazio: '(sem fecho)' }),
         h('div', { class: 'lbl' }, 'Assinatura'),
-        h('div', { class: 'grid' }, T('Nome', 'assNome'), T('Cargo', 'assCargo'), T('Portaria, CRC ou matrícula (opcional)', 'assComplemento', { cls: 'wide' })),
+        h('div', { class: 'grid' },
+          Ls('Quem assina', 'assNome', L.assina(est, u, cargoMeu), { dica: 'Nome completo', vazio: 'Escolha quem assina…', aoMudar: (t, op) => {
+            d.assUid = op && op.dados ? op.dados.uid : '';
+            if (op) { if (op.dados && op.dados.cargo) preencher('assCargo', op.dados.cargo); d.assComplemento = complementoDe(op.valor); iComp.value = d.assComplemento; }
+          } }),
+          Ls('Cargo de quem assina', 'assCargo', L.cargos(est), { dica: 'Ex.: Contador' }), campo('Portaria, CRC ou matrícula (opcional)', iComp, 'wide')),
         h('div', { class: 'lbl' }, 'Papel timbrado'),
         campo('Timbrado deste documento', selTimbrado),
         h('p', { class: 'help' }, lista.length ? '' : (est.tbErro ? 'Não foi possível ler os timbrados (as regras do Firestore precisam ser republicadas). ' : 'Nenhum timbrado cadastrado ainda. '),
@@ -1073,7 +1375,9 @@
     function visaoComunicacao(d) {
       por($conteudo,
         h('div', { class: 'doc-barra' }, h('p', { class: 'help' }, F.avulsa(est.f) ? F.identificacao(est.f) : `${(M.TIPOS_COM[d.tipo] || M.TIPOS_COM.ci).nome}${d.numero ? ' nº ' + d.numero : ''}`), barraDocumento()),
+        ($sitDoc = h('div', { class: 'sit-doc' })),
         ($previa = h('div', { class: 'previa-doc' })));
+      desenharSitDoc();
       atualizarPrevia();
     }
 
@@ -1186,6 +1490,12 @@
     /** Resumo das assinaturas e carimbos do documento (e da versão assinada fora da plataforma). */
     function situacaoAssinaturas(a) {
       const itens = [];
+      const doc = DocICP.documentoDe(a);
+      if (doc) {
+        const s = DocICP.situacao(est, a);
+        itens.push(h('div', { class: 'help' }, `PDF de “${doc.titulo || 'comunicação'}” para a assinatura (${doc.folhas} folha${doc.folhas === 1 ? '' : 's'})`,
+          s === 'antigo' ? h('span', { class: 'aviso-inline' }, doc.origem === 'despacho' ? ' · não faz parte de um trâmite' : ' · versão anterior: o documento mudou depois') : ''));
+      }
       if (a.delta) {
         const i = a.icp || {};
         const cadeia = F.cadeiaIcp(est.arquivos, a.versaoDe);
@@ -1246,13 +1556,17 @@
       const dd = RG.comunicacao.dadosDespacho(t);
       if (!dd) return null;
       const tb = dd.timbradoId ? (est.timbrados || []).find((x) => x.id === dd.timbradoId) || null : null;
-      const ctx = { processo: F.avulsa(est.f) ? '' : F.rotuloNumero(est.f), selo: RG.comunicacao.seloDe(t) };
+      const arq = DocICP.doDespacho(est, t), m = DocICP.marcaDe(est.tramites, arq);
+      const ctx = { processo: F.avulsa(est.f) ? '' : F.rotuloNumero(est.f), selo: RG.comunicacao.seloDe(t), assinatura: assinaturaDe(m) };
+      const ped = arq && !m ? A.pedidos(est.tramites).find((x) => x.arquivo === arq.id && !x.concluido) : null;
       const nome = `despacho-${F.nomeArquivo(est.f)}-tramite-${t.seq}`;
       const baixar = (fmt) => async (e) => {
         const b = e.currentTarget; b.disabled = true;
-        try { RG.download(await RG.comunicacao[fmt](dd, tb, ctx), `${nome}.${fmt}`); } catch (er) { RG.toast('Não foi possível gerar o despacho: ' + er.message, 'erro'); } finally { b.disabled = false; }
+        try { if (fmt === 'pdf' && m) await DocICP.baixar(est, arq); else RG.download(await RG.comunicacao[fmt](dd, tb, ctx), `${nome}.${fmt}`); } catch (er) { RG.toast('Não foi possível gerar o despacho: ' + er.message, 'erro'); } finally { b.disabled = false; }
       };
-      return h('div', { class: 'tramite-doc' }, h('span', {}, '📄 Despacho em papel timbrado'),
+      return h('div', { class: 'tramite-doc' }, h('span', {}, '📄 Despacho em papel timbrado',
+        m ? h('span', { class: 'n-ok' }, ` · ✔ assinado por ${m.nome} ${m.icp ? 'com certificado digital (ICP-Brasil)' : 'com a senha'}`) : null,
+        ped ? h('span', { class: 'aviso-inline' }, ` · ⏳ aguardando a assinatura de ${ped.itens.filter((i) => !i.feita).map((i) => i.nome).join(', ')}`) : null),
         h('button', { type: 'button', class: 'btn small', onclick: () => UI.dialogo({ titulo: `Despacho – trâmite ${t.seq}`, largo: true, corpo: [RG.comunicacao.prever(dd, tb, ctx)] }) }, 'Ver'),
         h('button', { type: 'button', class: 'btn small', onclick: baixar('pdf') }, 'PDF'),
         h('button', { type: 'button', class: 'btn small', onclick: baixar('docx') }, 'Word'));

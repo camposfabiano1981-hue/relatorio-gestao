@@ -32,6 +32,8 @@
   /**
    * Blocos do documento. ctx = { selo: { nome, cargo, instante, hash } | null, processo: 'AAAA-N', numero }.
    * ctx.numero (comunicação avulsa) substitui o número digitado: é o número dado no envio, ou "___/AAAA" antes dele.
+   * ctx.assinatura: o documento já foi assinado na plataforma ({ nome, instante, codigo, icp, carimbo }, a marca da
+   * assinatura): a prévia mostra o carimbo sobre a linha, e o texto do fim diz como foi assinado.
    * Tipos: titulo, numero (tipo e número à esquerda), dir (à direita), campo, linhas, vocativo, par, fecho, assinatura, selo.
    */
   function blocos(d, ctx) {
@@ -70,7 +72,13 @@
     if (v('fecho')) b.push({ k: 'fecho', texto: v('fecho') });
     if (t.id === 'despacho') b.push({ k: 'dir', texto: dataLocal(), junto: true });
     b.push({ k: 'assinatura', linhas: [v('assNome').toLocaleUpperCase('pt-BR'), v('assCargo'), v('assComplemento')].filter(Boolean) });
-    if (ctx.selo) {
+    if (ctx.assinatura) {
+      const a = ctx.assinatura;
+      const cod = a.codigo ? ` Código de conferência ${RG.assinaturas.formatarCodigo(a.codigo)}, em ${RG.assinaturas.urlConferencia(a.codigo).replace(/^https?:\/\//, '')}.` : '';
+      b.push({ k: 'selo', texto: a.icp
+        ? `Documento assinado com certificado digital ICP-Brasil por ${a.nome} em ${dh(a.instante)}.${cod} O original assinado é o arquivo em PDF; confira a assinatura digital em validar.iti.gov.br.`
+        : `Documento assinado eletronicamente, com a senha do sistema, por ${a.nome} em ${dh(a.instante)}.${cod}` });
+    } else if (ctx.selo) {
       b.push({
         k: 'selo',
         texto: `Documento selado eletronicamente em ${dh(ctx.selo.instante)} por ${ctx.selo.nome}${ctx.selo.cargo ? ' (' + ctx.selo.cargo + ')' : ''}` +
@@ -83,6 +91,13 @@
   // ---------- Pré-visualização (HTML) ----------
 
   const PX = 96 / 72; // pontos para pixels de tela
+
+  /** Carimbo da assinatura feita na plataforma, sobre a linha de assinatura (como sai no PDF). */
+  function carimboNaTela(a) {
+    const A = RG.assinaturas;
+    const t = A.tamCarimboPessoal(a.carimbo, { icp: !!a.icp });
+    return h('div', { class: 'pc-carimbo' }, A.carimboSVG(a.carimbo, { instante: a.instante, codigo: a.codigo, icp: !!a.icp }, t.w * PX, t.h * PX));
+  }
 
   /** Folha em HTML com o timbrado (texto sempre como texto; imagens só PNG/JPEG em data URL). */
   function prever(d, timbradoRaw, ctx) {
@@ -107,7 +122,8 @@
         case 'vocativo': corpo.append(h('p', { class: 'pc-vocativo' }, x.texto)); break;
         case 'par': corpo.append(h('p', { class: 'pc-par' }, x.texto)); break;
         case 'fecho': corpo.append(h('p', { class: 'pc-fecho' }, x.texto)); break;
-        case 'assinatura': corpo.append(h('div', { class: 'pc-assinatura' }, h('div', { class: 'linha' }, '_________________________________'), x.linhas.map((l, i) => h('div', i === 0 ? { class: 'neg' } : {}, l)))); break;
+        case 'assinatura': corpo.append(h('div', { class: 'pc-assinatura' },
+          ctx && ctx.assinatura && ctx.assinatura.carimbo ? carimboNaTela(ctx.assinatura) : null, h('div', { class: 'linha' }, '_________________________________'), x.linhas.map((l, i) => h('div', i === 0 ? { class: 'neg' } : {}, l)))); break;
         case 'selo': corpo.append(h('p', { class: 'pc-selo' }, x.texto)); break;
         case 'espaco': corpo.append(h('div', { class: 'pc-esp' })); break;
         default: break;
@@ -167,7 +183,8 @@
 
   /**
    * Despacho feito dentro de um processo: o texto é o do trâmite e os demais dados (assunto, interessado, local,
-   * assinatura, timbrado e referência ao processo) ficam em extraJSON.despacho; tudo entra no selo do trâmite.
+   * assinatura, timbrado e referência ao processo) ficam em extraJSON.despacho; tudo entra no selo do trâmite. O despacho
+   * assinado na plataforma leva também a data do documento e o anexo com o PDF assinado (assinado).
    * Devolve os dados no formato da comunicação (tipo despacho), ou null se o trâmite não tem despacho.
    */
   function dadosDespacho(t) {
@@ -176,11 +193,11 @@
     if (!x || typeof x !== 'object') return null;
     const s = (k) => String(x[k] == null ? '' : x[k]);
     return {
-      versao: 1, tipo: 'despacho', numero: '', data: isoLocal(t.instante), local: s('local'), assunto: s('assunto'),
+      versao: 1, tipo: 'despacho', numero: '', data: /^\d{4}-\d{2}-\d{2}$/.test(s('data')) ? s('data') : isoLocal(t.instante), local: s('local'), assunto: s('assunto'),
       processo: s('processo'), refRotulo: s('refRotulo'), interessado: s('interessado'),
       de: '', para: '', tratamento: '', destNome: '', destCargo: '', destOrgao: '', destEndereco: '', vocativo: '', referencia: '',
       texto: String(t.texto || ''), fecho: '', assNome: s('assNome'), assCargo: s('assCargo'), assComplemento: s('assComplemento'),
-      timbradoId: s('timbradoId'),
+      timbradoId: s('timbradoId'), assinado: s('assinado'),
     };
   }
 
@@ -205,9 +222,14 @@
     return { topo, base, cab: !!cab, rod: !!rod };
   }
 
+  /**
+   * ctx.lugar = { w, h }: versão para assinar na plataforma, com espaço para o carimbo sobre a linha de assinatura; a
+   * posição da linha fica em ctx.lugar.linha ({ pageNumber, left, top }) depois de gerado o PDF.
+   */
   function definicaoPDF(d, p, ctx) {
     const content = [];
     const bl = blocos(d, ctx);
+    const lugar = ctx && ctx.lugar;
     // o fecho, a data do despacho e a assinatura ficam juntos na mesma página
     const iniGrupo = bl.findIndex((x) => x.k === 'fecho' || x.k === 'assinatura' || (x.k === 'dir' && x.junto));
     const grupo = [];
@@ -223,7 +245,7 @@
         case 'par': nodo = { text: semQuebraNoHifen(x.texto), alignment: 'justify', leadingIndent: 34, margin: [0, 0, 0, 8] }; break;
         case 'fecho': nodo = { text: x.texto, leadingIndent: 34, margin: [0, 8, 0, 0] }; break;
         case 'assinatura': nodo = {
-          stack: [{ text: '_________________________________', margin: [0, 36, 0, 0] }].concat(x.linhas.map((l, j) => ({ text: l, bold: j === 0 }))),
+          stack: [Object.assign({ text: '_________________________________', margin: [0, lugar ? lugar.h + 6 : 36, 0, 0] }, lugar ? { id: 'com-linha' } : {})].concat(x.linhas.map((l, j) => ({ text: l, bold: j === 0 }))),
           margin: [0, 0, 0, 6],
         }; break;
         case 'selo': nodo = { text: x.texto, fontSize: 7.5, color: '#5d6677', margin: [0, 10, 0, 0] }; break;
@@ -234,11 +256,22 @@
       if (x.k !== 'selo' && iniGrupo >= 0 && i >= iniGrupo) grupo.push(nodo);
       else if (x.k !== 'selo') content.push(nodo);
     });
-    if (grupo.length) content.push({ unbreakable: true, stack: grupo });
+    // num bloco "inquebrável" o pdfmake informa a posição do bloco, e não a da linha: na versão para assinar, o bloco leva
+    // um id e passa inteiro para a folha seguinte se fosse dividido (pageBreakBefore, como no relatório de gestão)
+    if (grupo.length) content.push(lugar ? { id: 'com-bloco', stack: grupo } : { unbreakable: true, stack: grupo });
     const selo = bl.find((x) => x.k === 'selo');
     if (selo) content.push({ text: selo.texto, fontSize: 7.5, color: '#5d6677', margin: [0, 10, 0, 0] });
     if (!content.length) content.push({ text: '' });
-    return moldura(p, content, { title: `${(M.TIPOS_COM[d.tipo] || M.TIPOS_COM.ci).nome}${d.numero ? ' ' + d.numero : ''}` });
+    const numero = (ctx && ctx.numero) || d.numero;
+    const dd = moldura(p, content, { title: `${(M.TIPOS_COM[d.tipo] || M.TIPOS_COM.ci).nome}${numero ? ' ' + numero : ''}` });
+    if (lugar) {
+      dd.pageBreakBefore = (no) => {
+        if (!no.id || !no.startPosition) return false;
+        if (no.id === 'com-linha') lugar.linha = Object.assign({}, no.startPosition);
+        return no.id === 'com-bloco' && no.pageNumbers.length > 1 && no.startPosition.verticalRatio > 0.02;
+      };
+    }
+    return dd;
   }
 
   /**
@@ -292,6 +325,24 @@
     return new Promise((resolve, reject) => {
       try { window.pdfMake.createPdf(def).getBlob(resolve); } catch (e) { reject(e); }
     });
+  }
+
+  /**
+   * PDF para assinar na plataforma: o mesmo documento, com o lugar do carimbo (tam = { w, h }, em pontos) reservado sobre
+   * a linha de assinatura. Devolve { bytes, pos: { p, x, y, w, h } (folha e posição a partir do canto superior esquerdo),
+   * folhas }.
+   */
+  async function pdfParaAssinar(d, timbradoRaw, ctx, tam) {
+    if (!window.pdfMake) throw new Error('Biblioteca PDF não carregada.');
+    const p = await prepararTimbrado(timbradoRaw ? T.normalizar(timbradoRaw) : null);
+    const lugar = { w: tam.w, h: tam.h, linha: null };
+    const def = definicaoPDF(d, p, Object.assign({}, ctx, { lugar, selo: null, assinatura: null }));
+    const bytes = await new Promise((ok, falha) => {
+      try { window.pdfMake.createPdf(def).getBuffer((b) => ok(new Uint8Array(b))); } catch (e) { falha(e); }
+    });
+    if (!lugar.linha) throw new Error('Não foi possível achar o lugar da assinatura no documento.');
+    const r1 = (n) => Math.round(n * 10) / 10;
+    return { bytes, pos: { p: lugar.linha.pageNumber - 1, x: r1(lugar.linha.left), y: r1(lugar.linha.top + 8 - tam.h), w: tam.w, h: tam.h } };
   }
 
   // ---------- Word (docx) ----------
@@ -394,5 +445,5 @@
     return Packer.toBlob(doc);
   }
 
-  RG.comunicacao = { blocos, prever, pdf, docx, dataExtenso, nomeBase, medidas, definicaoPDF, moldura, prepararTimbrado, dadosDespacho, seloDe, isoLocal };
+  RG.comunicacao = { blocos, prever, pdf, pdfParaAssinar, docx, dataExtenso, nomeBase, medidas, definicaoPDF, moldura, prepararTimbrado, dadosDespacho, seloDe, isoLocal };
 })(window.RG = window.RG || {});
