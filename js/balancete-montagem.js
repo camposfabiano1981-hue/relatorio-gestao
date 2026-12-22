@@ -120,31 +120,71 @@
   }
 
   /**
-   * Número da conta bancária (ex.: "12345-6"): o primeiro número com dígito verificador logo depois de "C/C",
-   * "CONTA CORRENTE" ou "CONTA" (até 45 caracteres adiante); vence o que mais aparece na folha.
+   * Números com jeito de conta bancária ("12.345-6", "12345-X", "006.00012345-6") no texto já passado por plano(), na
+   * ordem em que aparecem: [{ k: '12345-6', i: posição }]. O número pode vir colado num ponto ou barra depois de letra
+   * ("S/A-CC.12.345-6"), mas não é lido pela metade ("1.12.345-6"). O número da agência e o ano de "11/2026" não contam.
+   */
+  function numerosDeConta(s) {
+    const re = /(?<!\d)(?<!\d[.,])(\d[\d.]{2,16})\s?-\s?(\d(?!\d)|X(?![A-Z0-9]))/g;
+    const l = [];
+    let m;
+    while ((m = re.exec(s))) {
+      const antes = s.slice(Math.max(0, m.index - 14), m.index);
+      if (/\bAG(?:ENCIA)?\b[\s.:]*(?:N[O.]*\s*)?$/.test(antes) || (/\d\/$/.test(antes) && /^20\d\d$/.test(m[1]))) continue;
+      const k = normalizarConta(`${m[1]}-${m[2]}`);
+      if (k) l.push({ k, i: m.index });
+    }
+    return l;
+  }
+  /** O mais votado de um Map (valor → votos); no empate, o primeiro que apareceu. */
+  const maisVotado = (votos) => { let k = '', n = 0; votos.forEach((v, c) => { if (v > n) { k = c; n = v; } }); return k; };
+
+  /**
+   * Número da conta bancária (ex.: "12345-6"): o primeiro número com dígito verificador logo depois de "C/C", "CC", "C.C.",
+   * "CONTA CORRENTE", "CTA. CORRENTE" ou "CONTA" (até 45 caracteres adiante; 12 depois de "CC", que pode ser outra coisa);
+   * vence o que mais aparece na folha.
    */
   function contaDoTexto(t) {
     const s = plano(t);
-    const cont = new Map();
-    const re = /C\/C|CONTA CORRENTE|CONTA/g;
+    const nums = numerosDeConta(s);
+    const votos = new Map();
+    const re = /\bC[/.]?C\b|\b(?:CONTA|CTA\.?|C\/) ?CORRENTE\b|\bCONTA\b/g;
     let m;
-    while ((m = re.exec(s))) {
-      const janela = s.slice(m.index + m[0].length, m.index + m[0].length + 45);
-      const n = /(\d[\d.]{2,14})\s?-\s?([0-9X])(?![0-9])/.exec(janela);
-      if (!n) continue;
-      const k = normalizarConta(`${n[1]}-${n[2]}`);
-      if (k) cont.set(k, (cont.get(k) || 0) + 1);
+    while (nums.length && (m = re.exec(s))) {
+      const fim = m.index + m[0].length, lim = /^C\.?C$/.test(m[0]) ? 12 : 45;
+      const n = nums.find((x) => x.i >= fim);
+      if (n && n.i - fim <= lim) votos.set(n.k, (votos.get(n.k) || 0) + 1);
     }
-    let melhor = '', vezes = 0;
-    cont.forEach((v, k) => { if (v > vezes) { melhor = k; vezes = v; } });
-    return melhor;
+    return maisVotado(votos);
   }
 
-  /** Conta no formato "12345-6" (sem pontos e zeros à esquerda); '' se não parece uma conta. */
+  /**
+   * Conta no nome que o SCPI dá a ela, quando esse nome não traz "C/C" nem "Conta": na folha de conciliação, entre
+   * "Recurso" e "Banco 001" ("Recurso BANCO FICTICIO S/A - 12.345-6 Banco 001 Conta 099990000"); no extrato bancário do
+   * período, na "Descrição" de cada detalhe.
+   */
+  function contaDoNome(t) {
+    const s = plano(t);
+    const votos = new Map();
+    const votar = (trecho) => { const n = numerosDeConta(trecho)[0]; if (n) votos.set(n.k, (votos.get(n.k) || 0) + 1); };
+    let m;
+    const reRec = /\bRECURSO\b(.{0,140}?)\bBANCO \d{3}\b/g;
+    while ((m = reRec.exec(s))) votar(m[1]);
+    const reDes = /\bDESCRICAO\s*:?\s*(.{0,70})/g;
+    if (/\bDETALHE\b/.test(s)) while ((m = reDes.exec(s))) votar(m[1]);
+    return maisVotado(votos);
+  }
+
+  /**
+   * Conta no formato "12345-6" (sem pontos e zeros à esquerda); '' se não parece uma conta. Quando o último grupo tem 5
+   * algarismos ou mais, o que vem antes do ponto é a operação, e não milhar ("006.00012345-6" → "12345-6").
+   */
   function normalizarConta(c) {
     const m = /^\s*([\d.]+)\s*-?\s*([0-9Xx])\s*$/.exec(String(c || ''));
     if (!m) return '';
-    const n = m[1].replace(/\./g, '').replace(/^0+(?=\d)/, '');
+    const grupos = m[1].split('.').filter(Boolean);
+    const ult = grupos[grupos.length - 1] || '';
+    const n = (grupos.length > 1 && ult.length >= 5 ? ult : grupos.join('')).replace(/^0+(?=\d)/, '');
     return n.length >= 1 && n.length <= 14 ? `${n}-${m[2].toUpperCase()}` : '';
   }
   const numeroConta = (c) => { const n = parseInt(String(c || '').replace(/\D/g, ''), 10); return Number.isFinite(n) ? n : Infinity; };
@@ -205,6 +245,7 @@
       it.tipoAuto = r.id;
       it.empate = r.empate;
       it.contaAuto = contaDoTexto(it.textos[0] || '') || contaDoTexto(it.textos.join(' '));
+      it.contaPor = it.contaAuto ? 'texto' : '';
       if (!it.tipoManual) it.tipo = it.tipoAuto;
     });
     contasPorReferencia(itens, modelo);
@@ -212,41 +253,73 @@
   }
 
   /**
-   * Conta dos documentos por conta em que ela não aparece depois de "C/C" ou "CONTA" (a folha de conciliação do SCPI
-   * traz "Recurso BANCO DO BRASIL S/A - 12.345-6 … Conta 012340000"), pelos outros documentos escolhidos:
-   * 1) o código interno da conta no SCPI ("Conta 012340000"), quando o extrato do SCPI de uma só conta o cita;
-   * 2) o número de uma conta já achada noutro documento, citado em qualquer lugar da folha (o que mais aparece).
+   * Conta dos documentos por conta em que ela não aparece depois de "C/C" ou "CONTA", pelos outros documentos escolhidos:
+   * 1) o código interno da conta no SCPI ("Conta 099990000"), quando os documentos de uma só conta o citam;
+   * 2) o número de uma conta já achada noutro documento, citado em qualquer lugar da folha (o que mais aparece);
+   * 3) o número no nome da conta no SCPI (contaDoNome).
+   * Cada conta achada entra na procura seguinte: a do extrato do SCPI, achada pelo extrato do banco, liga o código dela
+   * à folha de conciliação. (Antes era uma passada só, e a conciliação ficava sem conta, no fim da sequência.)
    */
   function contasPorReferencia(itens, modelo) {
-    const porConta = (it) => !it.erro && docDoModelo(modelo, it.tipo).porConta;
-    const comConta = itens.filter((it) => porConta(it) && (it.contaManual ? it.conta : it.contaAuto));
-    const contaDe = (it) => (it.contaManual ? it.conta : it.contaAuto);
-    const conhecidas = new Set(comConta.map(contaDe));
-    if (!conhecidas.size) return;
-    const codigos = new Map(); // código de 6 a 12 algarismos → contas em cujos documentos ele aparece
-    comConta.forEach((it) => {
-      const vistos = new Set(plano(it.textos.join(' ')).match(/(?<![\d.,/-])\d{6,12}(?![\d.,/-])/g) || []);
-      vistos.forEach((c) => { if (!codigos.has(c)) codigos.set(c, new Set()); codigos.get(c).add(contaDe(it)); });
-    });
-    itens.filter((it) => porConta(it) && !it.contaAuto).forEach((it) => {
-      const t = plano(it.textos.join(' '));
+    const alvo = itens.filter((it) => !it.erro && docDoModelo(modelo, it.tipo).porConta)
+      .map((it) => { const s = plano(it.textos.join(' ')); return { it, s, codigos: new Set(s.match(/(?<![\d.,/-])\d{6,12}(?![\d.,/-])/g) || []) }; });
+    const contaDe = (x) => (x.it.contaManual ? x.it.conta : x.it.contaAuto);
+    const procurar = (x, codigos, conhecidas) => {
+      const reCod = /\bCONTA\s*:?\s*(\d{6,12})(?![\d.,/-])|(?<![\d.,/-])(\d{6,12}) CONTA:/g; // no extrato do SCPI o rótulo vem depois
       let m;
-      const reCod = /\bCONTA\s*:?\s*(\d{6,12})(?![\d.,/-])/g;
-      while ((m = reCod.exec(t))) {
-        const l = codigos.get(m[1]);
-        if (l && l.size === 1) { it.contaAuto = Array.from(l)[0]; it.contaPor = 'codigo'; return; }
+      while ((m = reCod.exec(x.s))) {
+        const l = codigos.get(m[1] || m[2]);
+        if (l && l.size === 1) return [Array.from(l)[0], 'codigo'];
       }
-      const cont = new Map();
-      const reNum = /(?<![\d.])(\d[\d.]{2,14})\s?-\s?([0-9X])(?![0-9])/g;
-      while ((m = reNum.exec(t))) {
-        const k = normalizarConta(`${m[1]}-${m[2]}`);
-        if (k && conhecidas.has(k)) cont.set(k, (cont.get(k) || 0) + 1);
-      }
-      let melhor = '', vezes = 0, empate = false;
-      cont.forEach((v, k) => { if (v > vezes) { melhor = k; vezes = v; empate = false; } else if (v === vezes) empate = true; });
-      if (melhor && !empate) { it.contaAuto = melhor; it.contaPor = 'citada'; }
+      const votos = new Map();
+      numerosDeConta(x.s).forEach((n) => { if (conhecidas.has(n.k)) votos.set(n.k, (votos.get(n.k) || 0) + 1); });
+      const c = maisVotado(votos);
+      if (c && Array.from(votos.values()).filter((v) => v === votos.get(c)).length === 1) return [c, 'citada'];
+      return null;
+    };
+    for (;;) {
+      const falta = alvo.filter((x) => !x.it.contaManual && !x.it.contaAuto);
+      if (!falta.length) return;
+      const codigos = new Map(); // código de 6 a 12 algarismos → contas em cujos documentos ele aparece
+      const conhecidas = new Set();
+      alvo.filter(contaDe).forEach((x) => {
+        conhecidas.add(contaDe(x));
+        x.codigos.forEach((c) => { if (!codigos.has(c)) codigos.set(c, new Set()); codigos.get(c).add(contaDe(x)); });
+      });
+      let achou = null, quem = null;
+      for (const x of falta) { achou = procurar(x, codigos, conhecidas); if (achou) { quem = x; break; } }
+      if (!achou) for (const x of falta) { const c = contaDoNome(x.s); if (c) { achou = [c, 'nome']; quem = x; break; } }
+      if (!achou) return;
+      quem.it.contaAuto = achou[0];
+      quem.it.contaPor = achou[1];
+    }
+  }
+
+  /**
+   * Último recurso, por eliminação: o único documento do seu tipo sem conta fica com a única conta a que falta esse
+   * documento (numa UG de uma conta só, a conta dela). Se a folha traz outro número com jeito de conta, não deduz: pergunta.
+   */
+  function contasPorEliminacao(itens, modelo) {
+    const usados = itens.filter((it) => !it.erro && it.incluir && docDoModelo(modelo, it.tipo).porConta);
+    const contas = Array.from(new Set(usados.map((it) => it.conta).filter(Boolean)));
+    semConta(itens, modelo).forEach((it) => {
+      const doTipo = usados.filter((x) => x.tipo === it.tipo);
+      const livres = contas.filter((c) => !doTipo.some((x) => x.conta === c));
+      if (it.contaManual || livres.length !== 1 || doTipo.filter((x) => !x.conta).length !== 1 || numerosDeConta(plano(it.textos.join(' '))).length) return;
+      it.conta = it.contaAuto = livres[0];
+      it.contaPor = 'eliminacao';
     });
   }
+
+  /** Reconhecimento completo da lista: tipos, contas e repetidos. Refeito a cada arquivo, tipo ou conta que muda. */
+  function analisar(itens, modelo) {
+    reconhecerTodos(itens, modelo);
+    marcarRepetidos(itens);
+    contasPorEliminacao(itens, modelo);
+  }
+
+  /** Documentos por conta, incluídos, que ficaram sem o número da conta (sem ele não há como pô-los na sequência). */
+  const semConta = (itens, modelo) => itens.filter((it) => !it.erro && it.incluir && docDoModelo(modelo, it.tipo).porConta && !it.conta);
 
   /** Marca os arquivos idênticos (mesmo SHA-256) e os repetidos (mesmo texto em todas as folhas). */
   function marcarRepetidos(itens) {
@@ -348,8 +421,10 @@
       const deste = ok.filter((it) => it.tipo === d.id);
       if (d.obrigatorio && !deste.length) av.push({ nivel: 'alerta', texto: `Falta: ${d.nome}.` });
       if (d.porConta) {
-        deste.filter((it) => !it.conta).forEach((it) => av.push({ nivel: 'alerta', texto: `Não achei o número da conta em “${it.nome}” (${d.nome}): informe-o na tabela.` }));
-        if (d.obrigatorio && deste.length) contas.forEach((c) => { if (!deste.some((it) => it.conta === c)) av.push({ nivel: 'alerta', texto: `Conta ${c}: falta ${d.nome}.` }); });
+        const sem = deste.filter((it) => !it.conta);
+        sem.forEach((it) => av.push({ nivel: 'erro', texto: `Não achei o número da conta em “${it.nome}” (${d.nome}). Informe-o na tabela: sem ele o documento sai da sequência da conta.` }));
+        deste.filter((it) => it.contaPor === 'eliminacao' && !it.contaManual).forEach((it) => av.push({ nivel: 'alerta', texto: `“${it.nome}” (${d.nome}) não traz o número da conta; usei a ${it.conta}, a única a que faltava esse documento. Confira.` }));
+        if (d.obrigatorio && deste.length && !sem.length) contas.forEach((c) => { if (!deste.some((it) => it.conta === c)) av.push({ nivel: 'alerta', texto: `Conta ${c}: falta ${d.nome}.` }); });
       } else if (deste.length > 1) av.push({ nivel: 'alerta', texto: `Há ${deste.length} documentos do tipo “${d.nome}”: confira se algum está sobrando.` });
     });
     ok.filter((it) => it.empate && it.empate.length && !it.tipoManual).forEach((it) => av.push({ nivel: 'alerta', texto: `“${it.nome}” combina com mais de um tipo do modelo; confira o tipo escolhido.` }));
@@ -544,6 +619,8 @@
     const prog = ctx.progresso || (() => {});
     const lista = organizar(itens, modelo);
     if (!lista.length) throw new Error('Nenhum documento para montar.');
+    const sem = semConta(itens, modelo);
+    if (sem.length) throw new Error(`Informe na tabela o número da conta de ${sem.map((it) => `“${it.nome}” (${docDoModelo(modelo, it.tipo).nome})`).join(', ')}: sem ele o documento sai da sequência da conta.`);
     const assinantes = (ctx.assinantes || []).filter((a) => a && (a.uid || a.mao));
     const A = RG.assinaturas;
     // o espaço cabe o carimbo da assinatura com a senha e o da assinatura com o certificado digital (outra 1ª linha),
@@ -754,8 +831,8 @@
 
   RG.balancete = {
     MODELO_PADRAO, OUTROS, CARIMBOS, ORDENS_CONTAS, MAX_ARQUIVOS, MAX_BYTES_MONTADO, MAX_POSICOES,
-    normalizarModelo, chave, plano, termos, reconhecer, contaDoTexto, normalizarConta, contasPorReferencia,
-    lerArquivo, reconhecerTodos, marcarRepetidos, organizar, conferir, docDoModelo, mesesCitados, deOutroMes,
+    normalizarModelo, chave, plano, termos, reconhecer, contaDoTexto, contaDoNome, numerosDeConta, normalizarConta, contasPorReferencia,
+    lerArquivo, analisar, reconhecerTodos, marcarRepetidos, contasPorEliminacao, semConta, organizar, conferir, docDoModelo, mesesCitados, deOutroMes,
     mapaDeTinta, posicionar, definicaoCapa, montar, previa, reservasDoAnexo, reservasDe, camposIcpDe, encaixar, compExtenso,
     carimboNoDocumento, codigoReservado, assinamDe, aMaoDe, ordenadorAMao, processoAMao,
   };

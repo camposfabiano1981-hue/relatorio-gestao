@@ -2119,6 +2119,32 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
     return [B.organizar(l, B.normalizarModelo({ contas: 'tipo' })), B.organizar(l, B.normalizarModelo(null))].map((o) => o.map((x) => x.nome).join(''));
   });
   afirmar(porTipo[0] === 'dbcefa' && porTipo[1] === 'dcfabe', 'na ordem "agrupado por tipo" vêm todas as conciliações, depois os extratos do SCPI e depois os do banco; na ordem "conta a conta", os de cada conta juntos: ' + porTipo.join(' / '));
+  // a conta escrita de outros jeitos e achada em cadeia pelos outros documentos (2026-12-22: numa UG real, a conciliação trazia
+  // "S/A-CC.55.555-5", ficou sem conta e foi parar depois dos extratos). Conferido no motor da página, com textos fictícios
+  const lidas = await ana.evaluate(() => {
+    const B = RG.balancete, m = B.normalizarModelo(null);
+    let k = 0;
+    const doc = (nome, texto, o) => { const c = B.chave(texto); return Object.assign({ id: 'z' + (++k), nome, sha256: 'h' + k, textos: [texto], folhas: [{}], chave1: c, chaveTudo: c + k, semTexto: !texto, tipo: 'outros', conta: '', incluir: true }, o || {}); };
+    const conc = (r, cod) => `Plano Contas 311201 Recurso ${r} Banco 001 Conta ${cod} Saldo em 30/11/2026 conforme extrato bancario 1,00 FOLHA DE CONCILIAÇÃO BANCÁRIA 00.000.000/0001-00`;
+    const scpi = (cod, meio, desc) => `Extrato Bancário do Periodo de 01/11/2026 ate 30/11/2026 ${cod} ${cod} Conta: BANCOS CONTA MOVIMENTO - DEMAIS CONTAS ${meio} Detalhe 1500 Descrição: ${desc} Fr.STN: 1.500`;
+    const inv = (c) => `Investimentos - Investimentos Fundos - Mensal Cliente Agência 14-0 Conta ${c} FUNDO FICTICIO NOVEMBRO/2026`;
+    const cc = (c) => `Extrato de Conta Corrente Cliente - Conta atual Agência 14-0 Conta corrente ${c} FUNDO FICTICIO extrato 11/2026`;
+    const ver = (l) => { B.analisar(l, m); return B.organizar(l, m).map((x) => `${x.nome}:${x.conta || '?'}`).join(' '); };
+    return {
+      cc: ver([doc('cc', cc('55555-5')), doc('inv', inv('55555-5')), doc('scpi', scpi('099990003', '55555-5 BB', 'BANCO FICTICIO S/A-CC.55.555-5 - FUNDO')), doc('conc', conc('BANCO FICTICIO S/A-CC.55.555-5 - FUNDO', '099990003'))]),
+      cadeia: ver([doc('conc', conc('BANCO FICTICIO MOVIMENTO', '099990003')), doc('cc', cc('55555-5')), doc('scpi', scpi('099990003', '55555-5 BB', 'BANCO FICTICIO MOVIMENTO'))]),
+      nome: ver([doc('conc', conc('BANCO FICTICIO S/A - 22.222-2', '099990004')), doc('scpi', scpi('099990004', '', 'BANCO FICTICIO MOVIMENTO'))]),
+      eliminacao: ver([doc('scpiA', scpi('099990003', 'C/C 55.555-5', '')), doc('concA', conc('BANCO C/C 55.555-5', '099990003')), doc('scpiB', scpi('099990005', 'C/C 66.666-6', '')), doc('concB', '', { tipo: 'conciliacao', tipoManual: true })]),
+      ambigua: ver([doc('scpiA', scpi('099990003', 'C/C 55.555-5', '')), doc('scpiB', scpi('099990005', 'C/C 66.666-6', '')), doc('concX', conc('BANCO FICTICIO', '099990009'))]),
+      formatos: ['C/C 12.345-6', 'CC 12.345-6', 'S/A-CC.12.345-6', 'C.C. 12345-6', 'Cta. Corrente: 12345-6', 'Conta corrente 0012345-6', 'Agência 0014-0 Conta 12345-6', 'CONTA CORRENTE AG. 0014-0 12.345-6', 'C/C 006.00012345-6', 'C/C 1234-X BB', 'Conta 099990003 em 11/2026 - 5', 'CNPJ da conta 00.000.000/0001-00'].map((x) => B.contaDoTexto(x)).join(' '),
+    };
+  });
+  afirmar(lidas.cc === 'conc:55555-5 scpi:55555-5 inv:55555-5 cc:55555-5', 'a conciliação com a conta escrita "S/A-CC.55.555-5" é reconhecida e abre a sequência da conta: ' + lidas.cc);
+  afirmar(lidas.cadeia === 'conc:55555-5 scpi:55555-5 cc:55555-5', 'a conta passa em cadeia: do extrato do banco para o do SCPI e, pelo código do SCPI, para a conciliação que não traz o número: ' + lidas.cadeia);
+  afirmar(lidas.nome === 'conc:22222-2 scpi:22222-2', 'sem extrato do banco, a conta vem do nome do recurso na conciliação: ' + lidas.nome);
+  afirmar(lidas.eliminacao === 'concA:55555-5 scpiA:55555-5 concB:66666-6 scpiB:66666-6', 'a conciliação digitalizada fica com a única conta a que falta conciliação: ' + lidas.eliminacao);
+  afirmar(lidas.ambigua === 'scpiA:55555-5 scpiB:66666-6 concX:?', 'com duas contas possíveis, a rotina não adivinha: a conciliação fica sem conta, para a pessoa informar: ' + lidas.ambigua);
+  afirmar(lidas.formatos === '12345-6 12345-6 12345-6 12345-6 12345-6 12345-6 12345-6 12345-6 12345-6 1234-X  ', 'os jeitos de escrever a conta são lidos, sem confundir com agência, data ou CNPJ: ' + lidas.formatos);
   // os saldos não são lidos nem comparados (retirado em 2026-12-22, a pedido do usuário: a diferença por valores retidos na
   // conciliação geraria questionamento). Aqui eles não batem de propósito na 7890-1, e nada pode aparecer sobre isso
   const RE_SALDO = /correspond[êe]ncia das contas|saldo|n[ãa]o confere|\bconfere\b(?! o ordenador)|pend[êe]ncia|4\.800,00|5\.000,00|10\.150,75|10\.250,75/i;
@@ -2285,6 +2311,33 @@ const aguardarSeq = (id, seq) => esperar(async () => { const f = await fluxo(id)
   await cardAnexos.locator('button', { hasText: 'Montar o balancete…' }).click();
   d = dialogo(ana);
   await d.locator('.bal-carimbos figure', { hasText: `Ordenador de despesa: ${ELISA.nome}` }).waitFor();
+  // documento bancário sem conta: a montagem para e aponta o campo; informada a conta, ele vai para a sequência certa
+  {
+    const extrato = (c) => ({ titulo: 'cc', cabecalho: ['Extrato de Conta Corrente', `Conta corrente ${c} FUNDO FICTICIO`, 'Período do extrato 11/2026'] });
+    const scpi = (c, cod) => ({ titulo: 'scpi', cabecalho: ['Extrato Bancário do Período de 01/11/2026 até 30/11/2026', `Conta: ${cod} - ${c} BANCO`] });
+    const pdfs = {
+      'z1.pdf': extrato('55555-5'), 'z2.pdf': extrato('66666-6'), 'y1.pdf': scpi('55555-5', '099990003'), 'y2.pdf': scpi('66666-6', '099990005'),
+      'x9.pdf': { titulo: 'conc', cabecalho: ['FOLHA DE CONCILIAÇÃO BANCÁRIA', 'Recurso BANCO FICTICIO MOVIMENTO Banco 001 Conta 099990009'] },
+    };
+    const arqs = [];
+    for (const [name, o] of Object.entries(pdfs)) arqs.push({ name, mimeType: 'application/pdf', buffer: (await pdfBalancete(o)).buffer });
+    await d.locator('input[type=file]').setInputFiles(arqs);
+    await d.locator('table.bal tbody tr').nth(4).waitFor();
+    const nomes = () => d.locator('table.bal tbody .bal-arq').allTextContents().then((l) => l.join());
+    const campo = d.locator('input.bal-conta.falta');
+    afirmar((await campo.count()) === 1 && (await campo.getAttribute('aria-label')) === 'Conta de x9.pdf', 'a conciliação cuja conta não foi achada fica com o campo da conta em destaque');
+    await d.locator('.bal-avisos li.n-erro', { hasText: 'Não achei o número da conta em “x9.pdf”' }).waitFor();
+    await foto(ana, '44-balancete-sem-conta');
+    await d.locator('button[type=submit]', { hasText: 'Montar e juntar ao processo' }).click();
+    await d.locator('.dlg-erro', { hasText: 'Informe na tabela o número da conta de “x9.pdf”' }).waitFor();
+    afirmar((await arquivosDe(IDI)).length === 0 && await campo.evaluate((e) => e === document.activeElement), 'sem a conta o balancete não é montado, a mensagem diz qual documento falta e o cursor vai ao campo');
+    await campo.fill('66.666-6');
+    await campo.press('Enter');
+    await esperar(async () => (await nomes()) === 'y1.pdf,z1.pdf,x9.pdf,y2.pdf,z2.pdf');
+    afirmar((await campo.count()) === 0 && (await d.locator('input[aria-label="Conta de x9.pdf"]').inputValue()) === '66666-6', 'informada a conta, a conciliação passa para o começo da sequência dela: ' + (await nomes()));
+    for (const { name } of arqs) await d.locator(`button[aria-label="Tirar ${name} da lista"]`).click();
+    await d.locator('.bal-tabela', { hasText: 'Nenhum PDF escolhido ainda' }).waitFor();
+  }
   const escolhidos = ['scan-0007.pdf', 'scan-0003.pdf', 'scan-0012.pdf', 'scan-0016.pdf'];
   await d.locator('input[type=file]').setInputFiles(escolhidos.map((name) => ({ name, mimeType: 'application/pdf', buffer: pdfsBal[name].buffer })));
   await d.locator('table.bal tbody tr').nth(3).waitFor();

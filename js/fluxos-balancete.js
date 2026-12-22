@@ -90,8 +90,7 @@
           $prog.textContent = `Lendo ${i + 1} de ${pdfs.length}: ${pdfs[i].name}…`;
           try { itens.push(await B.lerArquivo(pdfs[i])); } catch (e) { itens.push({ id: 'x' + Date.now() + i, nome: pdfs[i].name, tamanho: pdfs[i].size, erro: e.message || 'não foi possível ler', incluir: false, folhas: [], textos: [] }); }
         }
-        B.reconhecerTodos(itens, modelo);
-        B.marcarRepetidos(itens);
+        B.analisar(itens, modelo);
       } finally { ocupado = false; $prog.textContent = ''; }
       desenhar();
     }
@@ -102,6 +101,9 @@
 
     const opcoesTipo = (it) => [h('option', { value: B.OUTROS.id, selected: it.tipo === B.OUTROS.id || null }, `${B.OUTROS.nome} (sem carimbo)`)]
       .concat(modelo.documentos.map((d) => h('option', { value: d.id, selected: it.tipo === d.id || null }, d.nome)));
+
+    /** Depois de mudar um tipo, uma conta ou o que entra: refaz o reconhecimento (uma conta informada ajuda a achar as outras). */
+    function refazer() { B.analisar(itens, modelo); mudou(); desenhar(); }
 
     function desenhar() {
       const ordem = B.organizar(itens, modelo);
@@ -114,21 +116,21 @@
         const nFl = it.folhas.length;
         const folhas = n ? (nFl > 1 ? `${fl} a ${fl + nFl - 1}` : String(fl)) : String(nFl || '–');
         if (n) fl += nFl;
-        const sel = h('select', { 'aria-label': `Documento: ${it.nome}`, disabled: it.erro ? true : null, onchange: (e) => { it.tipo = e.target.value; it.tipoManual = true; mudou(); desenhar(); } }, opcoesTipo(it));
+        const sel = h('select', { 'aria-label': `Documento: ${it.nome}`, disabled: it.erro ? true : null, onchange: (e) => { it.tipo = e.target.value; it.tipoManual = true; refazer(); } }, opcoesTipo(it));
         const conta = d.porConta ? h('input', {
-          class: 'bal-conta', value: it.conta || '', placeholder: '00000-0', maxlength: 20, 'aria-label': `Conta de ${it.nome}`,
-          onchange: (e) => { it.conta = B.normalizarConta(e.target.value) || e.target.value.trim(); it.contaManual = true; mudou(); desenhar(); },
+          class: 'bal-conta' + (n && !it.conta ? ' falta' : ''), value: it.conta || '', placeholder: '00000-0', title: n && !it.conta ? 'Informe o número da conta: sem ele o documento sai da sequência' : null, maxlength: 20, 'aria-label': `Conta de ${it.nome}`,
+          onchange: (e) => { it.conta = B.normalizarConta(e.target.value) || e.target.value.trim(); it.contaManual = !!it.conta; refazer(); },
           onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); e.target.blur(); } }, // Enter não envia o diálogo
         }) : h('span', { class: 'help' }, '–');
-        const incl = h('input', { type: 'checkbox', checked: it.incluir || null, disabled: it.erro ? true : null, 'aria-label': `Incluir ${it.nome}`, onchange: (e) => { it.incluir = e.target.checked; it.incluirManual = true; mudou(); desenhar(); } });
+        const incl = h('input', { type: 'checkbox', checked: it.incluir || null, disabled: it.erro ? true : null, 'aria-label': `Incluir ${it.nome}`, onchange: (e) => { it.incluir = e.target.checked; it.incluirManual = true; refazer(); } });
         const situacao = it.erro ? `não entra: ${it.erro}` : it.identico ? 'arquivo idêntico a outro' : it.repetido ? 'repetido (mesmo texto de outro)' : !it.incluir ? 'deixado de fora' : '';
         return h('tr', { class: n ? '' : 'bal-fora' },
           h('td', { class: 'num' }, n ? String(n) : '–'),
-          h('td', {}, h('div', { class: 'bal-arq' }, it.nome), h('div', { class: 'help' }, kb(it.tamanho || 0), situacao ? ` · ${situacao}` : '', !it.erro && it.tipoAuto === B.OUTROS.id && !it.tipoManual ? ' · não reconhecido' : '', it.tipoManual ? ' · escolhido à mão' : '')),
+          h('td', {}, h('div', { class: 'bal-arq' }, it.nome), h('div', { class: 'help' }, kb(it.tamanho || 0), situacao ? ` · ${situacao}` : '', !it.erro && it.tipoAuto === B.OUTROS.id && !it.tipoManual ? ' · não reconhecido' : '', it.tipoManual ? ' · escolhido à mão' : '', n && d.porConta && it.contaPor === 'eliminacao' && !it.contaManual ? ' · conta deduzida: confira' : '')),
           h('td', {}, sel), h('td', {}, conta), h('td', { class: 'num' }, folhas),
           h('td', { class: 'num' }, n && assinantes.length && d.carimbo !== 'nenhum' ? (d.carimbo === 'todas' ? 'Todas' : 'Última') : '–'),
           h('td', { class: 'num' }, incl),
-          h('td', {}, h('button', { type: 'button', class: 'btn small', 'aria-label': `Tirar ${it.nome} da lista`, title: 'Tirar da lista', onclick: () => { itens.splice(itens.indexOf(it), 1); B.marcarRepetidos(itens); mudou(); desenhar(); } }, '✕')));
+          h('td', {}, h('button', { type: 'button', class: 'btn small', 'aria-label': `Tirar ${it.nome} da lista`, title: 'Tirar da lista', onclick: () => { itens.splice(itens.indexOf(it), 1); refazer(); } }, '✕')));
       };
       por($tabela, h('table', { class: 'tabela bal' },
         h('thead', {}, h('tr', {}, ['Nº', 'Arquivo', 'Documento', 'Conta', 'Folhas', 'Carimbo', 'Incluir', ''].map((t) => h('th', {}, t)))),
@@ -186,6 +188,7 @@
     async function gerar() {
       if (gerado && gerado.versao === versao) return gerado.res;
       if (!itens.some((it) => it.incluir && !it.erro)) throw new Error('Escolha os PDFs do balancete.');
+      if (B.semConta(itens, modelo).length) { const falta = $tabela.querySelector('.bal-conta.falta'); if (falta) falta.focus(); } // B.montar recusa e diz qual
       const v = versao;
       const timbrado = selTimb.value ? ativos.find((t) => t.id === selTimb.value) || null : null;
       const res = await B.montar(itens, modelo, {

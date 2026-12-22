@@ -896,6 +896,7 @@ table.bal select { max-width: 270px; font-size: 13px; }
 table.bal .bal-arq { word-break: break-all; font-weight: 600; }
 table.bal tr.bal-fora td { opacity: .62; }
 .bal-conta { width: 92px; border: 1px solid #b0bec5; border-radius: 4px; padding: 2px 4px; }
+table.bal .bal-conta.falta { border: 2px solid #b00020; background: #fff1f1; }
 .bal-prog { min-height: 1.2em; font-weight: 600; }
 .bal-carimbos { display: flex; flex-wrap: wrap; gap: 18px; align-items: flex-end; margin: 4px 0 10px; }
 .bal-carimbos figure { margin: 0; }
