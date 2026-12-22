@@ -70,8 +70,7 @@ function conferirAssinaturas(bytes, pastaCerts, rotulo) {
   const brs = [...s.matchAll(/\/ByteRange\s*\[\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s*\]/g)].map((m) => m.slice(1).map(Number));
   if (!temComando('openssl')) { console.log('  (openssl não instalado)'); return brs; }
   brs.forEach(([a, b, c, d], i) => {
-    const hex = s.slice(b + 1, c - 1).replace(/0+$/, '');
-    const der = Buffer.from(hex.length % 2 ? hex + '0' : hex, 'hex');
+    const der = Simulado.derDoContents(s.slice(b + 1, c - 1));
     const dados = Buffer.concat([Buffer.from(bytes.subarray(a, a + b)), Buffer.from(bytes.subarray(c, c + d))]);
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'assin-e2e-'));
     try {

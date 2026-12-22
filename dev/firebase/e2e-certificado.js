@@ -55,8 +55,7 @@ function conferirForaDoNavegador(bytes, pastaCerts, rotulo) {
   ok(!!m, `${rotulo}: o PDF tem /ByteRange`);
   const [a, b, c, d] = m.slice(1).map(Number);
   ok(a === 0 && c + d === bytes.length, `${rotulo}: a assinatura cobre o arquivo inteiro`);
-  const hex = s.slice(b + 1, c - 1).replace(/0+$/, '');
-  const der = Buffer.from(hex.length % 2 ? hex + '0' : hex, 'hex');
+  const der = Simulado.derDoContents(s.slice(b + 1, c - 1));
   const dados = Buffer.concat([Buffer.from(bytes.subarray(a, a + b)), Buffer.from(bytes.subarray(c, c + d))]);
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cert-e2e-'));
   try {

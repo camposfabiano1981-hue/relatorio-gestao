@@ -169,7 +169,18 @@ async function iniciar(o) {
   return S;
 }
 
-module.exports = { iniciar, TITULAR, TITULAR2 };
+/**
+ * Assinatura (DER) gravada no /Contents, sem os zeros de preenchimento. O tamanho vem do próprio cabeçalho: cortar os zeros
+ * do fim tirava um byte verdadeiro quando a assinatura termina em 00 (1 caso em 256).
+ */
+function derDoContents(hex) {
+  const tudo = Buffer.from(hex, 'hex');
+  const n = tudo[1] & 0x7f; // quantos bytes tem o tamanho, na forma longa
+  const tam = tudo[1] < 0x80 ? 2 + tudo[1] : 2 + n + parseInt(tudo.subarray(2, 2 + n).toString('hex'), 16);
+  return tudo.subarray(0, tam);
+}
+
+module.exports = { iniciar, derDoContents, TITULAR, TITULAR2 };
 
 if (require.main === module) {
   iniciar().then((S) => {
