@@ -17,6 +17,21 @@
     { key: 'termosParceria', titulo: 'Termos de Parceria (Lei nº 9.790/1999 – OSCIP)', textoNao: 'parceriaNao' },
   ];
 
+  // Brasão da capa: caixa máxima (largura × altura, em pontos) de cada tamanho. O logotipo horizontal é limitado pela
+  // largura, e o brasão quadrado, pela altura. As três saídas usam a mesma medida (b.logoPt).
+  const CAIXA_LOGO = { medio: [220, 110], grande: [330, 160], maximo: [450, 210] };
+
+  function tamanhoLogo(logo, tamanho) {
+    const w = Number(logo && logo.w), h = Number(logo && logo.h);
+    if (!(w > 0 && h > 0)) return null;
+    const [maxW, maxH] = CAIXA_LOGO[tamanho] || CAIXA_LOGO.grande;
+    const f = Math.min(maxW / w, maxH / h);
+    return { w: Math.round(w * f * 10) / 10, h: Math.round(h * f * 10) / 10 };
+  }
+
+  /** Quanto cada um dos três vãos da capa encolhe (em pontos) para compensar o brasão com mais de 110 pt de altura. */
+  const recuoCapa = (b) => Math.max(0, ((b.logoPt && b.logoPt.h) || 0) - 110) / 3;
+
   function loaTexto(s2) {
     if (!s2.loaNumero) return '';
     return `nº ${s2.loaNumero}` + (s2.loaData ? `, de ${U.dateExtenso(s2.loaData)}` : '');
@@ -112,6 +127,7 @@
     add({
       t: 'cover',
       logo: c.logo,
+      logoPt: tamanhoLogo(c.logo, c.logoTamanho),
       estado: (c.estado || '').toUpperCase(),
       orgaoSuperior: (c.orgaoSuperior || '').toUpperCase(),
       denominacao: (id.denominacao || '').toUpperCase(),
@@ -563,5 +579,5 @@
     return out;
   }
 
-  RG.builder = { build, validate, variables, execRatio, rpCalculado, folhaLiquida, competencia, modeloOrganograma, QUADROS };
+  RG.builder = { build, validate, variables, execRatio, rpCalculado, folhaLiquida, competencia, modeloOrganograma, tamanhoLogo, recuoCapa, QUADROS };
 })(window.RG = window.RG || {});

@@ -71,6 +71,8 @@
       'auth/user-disabled': 'Este usuário está bloqueado.',
       'auth/email-already-in-use': 'Já existe uma conta com este e-mail.',
       'auth/weak-password': 'Senha fraca: use pelo menos 8 caracteres.',
+      'auth/expired-action-code': 'Este link não vale mais: o prazo dele terminou.',
+      'auth/invalid-action-code': 'Este link não vale mais: ele já foi usado ou foi substituído por um mais recente.',
       'auth/requires-recent-login': 'Por segurança, saia e entre novamente antes de alterar a senha.',
       'auth/network-request-failed': 'Sem conexão com o servidor. Verifique a internet.',
       'auth/operation-not-allowed': 'O login por e-mail e senha não está ativado no projeto do Firebase.',
@@ -142,6 +144,13 @@
       }
       motivoSaida = '';
       usuario = Object.assign({ uid: u.uid }, p, { email: u.email || p.email });
+      // A conta nasce com o e-mail não confirmado, e só o link recebido no e-mail o confirma: quem entra assim já
+      // criou a própria senha por ele, e não há senha provisória a trocar.
+      if (usuario.trocarSenha && u.emailVerified) {
+        usuario.trocarSenha = false;
+        db.doc('usuarios/' + u.uid).update({ trocarSenha: false }).catch(() => {});
+        registrarLog('senha_alterada', 'Criou a própria senha pelo link enviado ao e-mail do cadastro').catch(() => {});
+      }
       pararPerfil = db.doc('usuarios/' + u.uid).onSnapshot((s) => {
         const d = s.data();
         if (!d || d.ativo !== true) {
@@ -185,8 +194,43 @@
     await auth.signOut();
   }
 
+  /**
+   * Envia ao e-mail o link do Firebase para criar uma nova senha. O link leva o endereço do site, para o botão de volta;
+   * se o domínio não estiver nos "Domínios autorizados" do Firebase, vai sem ele.
+   */
   async function redefinirSenha(email) {
-    try { await auth.sendPasswordResetEmail(String(email).trim()); } catch (e) { throw erro(e); }
+    const para = String(email).trim();
+    try {
+      try {
+        await auth.sendPasswordResetEmail(para, { url: location.origin + location.pathname });
+      } catch (e) {
+        if (!/continue-uri|argument-error/.test(e.code || '')) throw e;
+        await auth.sendPasswordResetEmail(para);
+      }
+    } catch (e) {
+      if (e.code === 'auth/user-not-found') {
+        if (!usuario) return; // na tela de entrada não se revela se o e-mail tem conta
+        throw new Error('Não há conta de acesso com este e-mail.');
+      }
+      if (e.code === 'auth/too-many-requests') throw new Error('Muitos pedidos de link em pouco tempo. Aguarde alguns minutos e tente de novo.');
+      throw erro(e);
+    }
+  }
+
+  /** Link pedido pela própria pessoa, já conectada. */
+  async function pedirLinkSenha() {
+    await redefinirSenha(usuario.email);
+    if (usuario.perfil === 'master') registrarLog('senha_redefinicao', 'Pediu o link para alterar a própria senha', { alvoUid: usuario.uid }).catch(() => {});
+    return usuario.email;
+  }
+
+  /** Página do link: confere o código e devolve o e-mail da conta; depois grava a nova senha. */
+  async function emailDoLink(codigo) {
+    try { return await auth.verifyPasswordResetCode(codigo); } catch (e) { throw erro(e); }
+  }
+
+  async function criarSenhaPeloLink(codigo, nova) {
+    try { await auth.confirmPasswordReset(codigo, nova); } catch (e) { throw erro(e); }
   }
 
   async function alterarSenha(atual, nova) {
@@ -337,7 +381,10 @@
 
   async function enviarRedefinicao(u) {
     await redefinirSenha(u.email);
-    registrarLog('senha_redefinicao', `Enviou a ${u.nome} o e-mail de redefinição de senha`, { alvoUid: u.uid }).catch(() => {});
+    const b = db.batch();
+    b.update(db.doc('usuarios/' + u.uid), { linkSenhaEm: ST(), linkSenhaPorNome: usuario.nome });
+    b.set(novoLog(), logDoc('senha_redefinicao', `Enviou a ${u.nome} (${u.email}) o link para criar a senha`, { alvoUid: u.uid }));
+    await b.commit().catch(() => {}); // o e-mail já foi enviado: a falta do registro não é erro para quem enviou
   }
 
   // ---------- Unidades gestoras ----------
@@ -1056,7 +1103,7 @@
 
   RG.nuvem = {
     ativo, STATUS, STATUS_EDITAVEL, PERFIS, PERFIS_CURTOS, SECOES,
-    iniciar, entrar, sair, instalar, redefinirSenha, alterarSenha, lerPublico,
+    iniciar, entrar, sair, instalar, redefinirSenha, pedirLinkSenha, emailDoLink, criarSenhaPeloLink, alterarSenha, lerPublico,
     usuario: () => usuario,
     ehMaster: () => !!(usuario && usuario.perfil === 'master'),
     motivoSaida: () => motivoSaida,

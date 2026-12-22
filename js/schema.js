@@ -229,6 +229,9 @@
 
   const folhaPadrao = () => Array.from({ length: 12 }, (_, i) => ({ mes: i + 1, bruta: '', naoComputadas: '' }));
 
+  /** Tamanho do brasão na capa (as medidas ficam em builder.js, CAIXA_LOGO). */
+  const TAMANHOS_LOGO = { medio: 'Médio', grande: 'Grande', maximo: 'Extra grande' };
+
   function newReport(opts) {
     const o = Object.assign({ tipo: 'direta', consolidado: false, uf: 'MS', municipio: '', denominacao: '', exercicio: new Date().getFullYear() - 1 }, opts);
     const ano = +o.exercicio;
@@ -254,6 +257,7 @@
         dataRelatorio: U.todayISO(),
         incluirSumario: false,
         logo: null,
+        logoTamanho: 'grande',
       },
       identificacao: {
         denominacao: o.denominacao, sigla: '', cnpj: '', naturezaJuridica: NATUREZA_PADRAO[o.tipo] || '',
@@ -417,7 +421,7 @@
   }
 
   RG.schema = {
-    SCHEMA_VERSION, TIPOS, NATUREZAS, ESTADOS, SITUACOES, MODALIDADES, MARCADORES,
+    SCHEMA_VERSION, TIPOS, NATUREZAS, ESTADOS, SITUACOES, MODALIDADES, MARCADORES, TAMANHOS_LOGO,
     textosPadrao, newReport, migrate, duplicateForNextYear,
     /** Chave do texto-padrão da estrutura organizacional para o botão "Restaurar texto-padrão". */
     chaveEstrutura: (r) => (r.s1.organograma && r.s1.organograma.aplica && vinculadaCorumba(r.config.tipoEntidade, r.config.municipio, r.config.uf) ? 'estruturaVinculada' : 'estrutura'),

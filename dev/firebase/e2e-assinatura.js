@@ -160,6 +160,41 @@ async function main() {
       ok(plano.includes('auto-organização') && plano.includes('e-Sfinge') && !texto.includes('\u2011'), 'a palavra com hífen é achada com o hífen comum (o inseparável do desenho vale como hífen)');
     }
 
+    // brasão da capa: envio pela tela, corte das margens, tamanho nas três saídas
+    console.log('1b. Brasão da capa');
+    {
+      const png = await page.evaluate(() => {
+        const c = document.createElement('canvas');
+        c.width = 2400; c.height = 1200; // logotipo horizontal de 1800 × 600 com 300 px de margem branca
+        const g = c.getContext('2d');
+        g.fillStyle = '#fff'; g.fillRect(0, 0, 2400, 1200);
+        g.fillStyle = '#1f5c9e'; g.fillRect(300, 300, 1800, 600);
+        return c.toDataURL('image/png').split(',')[1];
+      });
+      await page.locator('#editor-main input[type=file]').setInputFiles({ name: 'brasao.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64') });
+      await page.locator('.logo-medida', { hasText: 'Na capa: 11,6 × 3,9 cm' }).waitFor();
+      ok(!(await page.locator('.logo-fraca').count()), 'logotipo horizontal: margens cortadas e 11,6 × 3,9 cm na capa (eram 3,9 × 1,3 cm)');
+      await page.waitForTimeout(1200); // gravação com atraso
+      const guardado = await page.evaluate((i) => { const c = RG.storage.load(i).config; return { w: c.logo.w, h: c.logo.h, n: c.logo.data.length, t: c.logoTamanho }; }, id);
+      ok(guardado.t === 'grande' && guardado.w === 1000 && Math.abs(guardado.h - 333) <= 1 && guardado.n <= 200000, `imagem guardada com ${guardado.w} × ${guardado.h} pixels (nítida no impresso e abaixo do limite)`);
+      const antigo = await page.evaluate((i) => { const r = RG.storage.load(i); delete r.config.logoTamanho; return RG.schema.migrate(r).config.logoTamanho; }, id);
+      ok(antigo === 'grande', 'relatórios anteriores passam ao tamanho “Grande”');
+      for (const [tam, larg, cm] of [['grande', 330, '11,6'], ['maximo', 450, '15,9'], ['medio', 220, '7,8'], ['grande', 330, '11,6']]) {
+        await page.locator('#editor-main label.field', { hasText: 'Tamanho do brasão na capa' }).locator('select').selectOption(tam);
+        await page.locator('.logo-medida', { hasText: `Na capa: ${cm} ×` }).waitFor();
+        const [dlD] = await Promise.all([page.waitForEvent('download'), page.locator('#btn-docx').click()]);
+        const arqD = path.join(SAIDA, 'assin-01-brasao.docx');
+        await dlD.saveAs(arqD);
+        const [dlP] = await Promise.all([page.waitForEvent('download'), page.locator('#btn-pdf').click()]);
+        const arqP = path.join(SAIDA, 'assin-01-brasao.pdf');
+        await dlP.saveAs(arqP);
+        if (!temComando('unzip') || !temComando('pdftotext')) continue;
+        const ext = /<wp:extent cx="(\d+)" cy="(\d+)"/.exec(execFileSync('unzip', ['-p', arqD, 'word/document.xml'], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 }));
+        const capa = execFileSync('pdftotext', ['-f', '1', '-l', '1', arqP, '-'], { encoding: 'utf8' });
+        ok(Math.abs(+ext[1] / 12700 - larg) < 1 && /RELATÓRIO DE GESTÃO/.test(capa) && /\d{4}\s*$/.test(capa.trim()), `tamanho “${tam}”: ${cm} cm de largura no Word e capa numa folha só no PDF`);
+      }
+    }
+
     // 2) versão para assinatura e 1ª assinatura no editor
     console.log('2. Assinar (ICP-Brasil) no editor');
     await page.locator('#btn-assinar').click();

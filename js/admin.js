@@ -196,19 +196,32 @@
 
   // ---------- Usuários ----------
 
-  async function mostrarCredenciais(nome, email, senha) {
-    const endereco = location.origin + location.pathname;
-    const texto = `Acesso ao Relatório de Gestão – Anexo II\nEndereço: ${endereco}\nE-mail: ${email}\nSenha provisória: ${senha}\nNo primeiro acesso, o sistema pedirá a troca da senha.`;
-    const caixa = h('textarea', { rows: 6, readonly: true, value: texto });
-    await UI.dialogo({
-      titulo: 'Usuário cadastrado',
-      corpo: [h('p', {}, `Envie a ${nome} os dados de acesso abaixo (por e-mail institucional ou mensagem). A senha provisória não fica gravada no sistema.`),
-        caixa,
-        h('button', {
-          type: 'button', class: 'btn small',
-          onclick: async () => { try { await navigator.clipboard.writeText(texto); RG.toast('Dados de acesso copiados.'); } catch (e) { caixa.select(); } },
-        }, 'Copiar')],
-    });
+  /** Texto para copiar e enviar por mensagem ao usuário. */
+  function caixaCopiar(texto, linhas) {
+    const caixa = h('textarea', { rows: linhas, readonly: true, value: texto });
+    return [caixa, h('button', {
+      type: 'button', class: 'btn small',
+      onclick: async () => { try { await navigator.clipboard.writeText(texto); RG.toast('Texto copiado.'); } catch (e) { caixa.select(); } },
+    }, 'Copiar')];
+  }
+
+  /** Depois do cadastro. o = { link: o link foi enviado ao e-mail, erroLink: por que não foi }. */
+  async function mostrarCredenciais(u, o) {
+    const cab = `Acesso ao Relatório de Gestão – Anexo II\nEndereço: ${location.origin + location.pathname}\nE-mail: ${u.email}`;
+    const provisoria = `${cab}\nSenha provisória: ${u.senha}\nNo primeiro acesso, o sistema pedirá a troca da senha.`;
+    const corpo = o.link ? [
+      RG.acesso.avisoLink(u.email, { nome: u.nome }),
+      h('p', {}, `Se quiser, avise ${u.nome} por mensagem:`),
+      caixaCopiar(`${cab}\nEnviamos a esse e-mail um link para você criar a sua senha. Procure também na caixa de spam.`, 5),
+      h('details', { class: 'plano-b' }, h('summary', {}, 'O e-mail não chegou?'),
+        h('p', { class: 'help' }, 'Na lista de usuários, use “Enviar link de senha” para mandar outro. Se o e-mail da pessoa não estiver recebendo, repasse a senha provisória abaixo. Ela não fica gravada no sistema: depois de fechar esta janela, não há como vê-la.'),
+        caixaCopiar(provisoria, 6)),
+    ] : [
+      o.erroLink ? h('div', { class: 'notice warn' }, `O usuário foi cadastrado, mas o link não pôde ser enviado: ${o.erroLink} Tente de novo na lista de usuários (“Enviar link de senha”) ou repasse a senha provisória abaixo.`) : null,
+      h('p', {}, `Envie a ${u.nome} os dados de acesso abaixo (por e-mail institucional ou mensagem). A senha provisória não fica gravada no sistema.`),
+      caixaCopiar(provisoria, 6),
+    ];
+    await UI.dialogo({ titulo: 'Usuário cadastrado', corpo });
   }
 
   /** Atualiza nas UGs o nome denormalizado do usuário (gerente ou contador responsável). */
@@ -250,37 +263,49 @@
       servidor: 'Servidor de setor (Liquidação, Compras, Almoxarifado…): usa só os Fluxos, com a caixa pessoal e a dos setores de que é membro; não acessa os relatórios de gestão. Inclua-o no setor, com o cargo, na página Setores.',
       ordenador: 'Ordenador de despesa: usa só os Fluxos, para assinar os documentos que lhe são pedidos (como o balancete mensal), pelo computador ou pelo celular. Vincule-o à UG na página UGs (campo “Login do ordenador”).',
     };
+    const blocoProvisoria = h('div', { class: 'bloco-senha' },
+      h('div', { class: 'grid' },
+        campo('Senha provisória', h('span', { class: 'com-botao' }, senha, h('button', { type: 'button', class: 'btn small', onclick: () => { senha.value = UI.senhaAleatoria(); } }, 'Gerar')),
+          { wide: true, ajuda: `Mínimo de ${RG.acesso.SENHA_MIN} caracteres. Será mostrada para você repassar ao usuário.` })),
+      h('label', { class: 'check' }, trocar, h('span', {}, 'Exigir a troca da senha no primeiro acesso (recomendado)')));
+    const ajustarSenha = () => { const r = document.querySelector('dialog[open] input[name=primeira]:checked'); blocoProvisoria.hidden = !r || r.value === 'link'; senha.disabled = blocoProvisoria.hidden; };
     const ajustar = () => { blocoUG.hidden = perfil.value !== 'gerente'; explicaPerfil.textContent = EXPLICA[perfil.value] || ''; };
     perfil.addEventListener('change', ajustar);
+    let envio = {};
     const r = await UI.dialogo({
       titulo: novo ? 'Novo usuário' : `Editar usuário – ${u.nome}`,
       largo: true,
       corpo: [
         h('div', { class: 'grid' },
           campo('Nome completo', nome, { wide: true, obrigatorio: true }),
-          campo('E-mail (login)', email, { wide: true, obrigatorio: novo }),
+          campo('E-mail (login)', email, { wide: true, obrigatorio: novo, ajuda: novo ? 'Confira a grafia: é para ele que vão os links de senha, e ele não pode ser trocado depois.' : 'Não pode ser trocado. Se estiver errado, desative este usuário e cadastre outro com o e-mail certo.' }),
           campo('Cargo / função', cargo, { wide: true }),
           campo('Telefone', telefone),
           campo('Perfil', perfil, { ajuda: proprio ? 'Você não pode alterar o próprio perfil.' : 'Contadores têm perfil master: cadastram e acompanham tudo.' })),
         explicaPerfil,
-        novo ? h('div', { class: 'grid' },
-          campo('Senha provisória', h('span', { class: 'com-botao' }, senha, h('button', { type: 'button', class: 'btn small', onclick: () => { senha.value = UI.senhaAleatoria(); } }, 'Gerar')),
-            { wide: true, ajuda: `Mínimo de ${RG.acesso.SENHA_MIN} caracteres. Será mostrada para você repassar ao usuário.` })) : null,
-        novo ? h('label', { class: 'check' }, trocar, h('span', {}, 'Exigir a troca da senha no primeiro acesso (recomendado)')) : null,
+        novo ? h('div', { class: 'field full modo-senha' }, h('span', { class: 'lbl' }, 'Primeira senha'),
+          h('label', { class: 'check' }, h('input', { type: 'radio', name: 'primeira', value: 'link', checked: true, onchange: () => ajustarSenha() }),
+            h('span', {}, 'Enviar ao e-mail acima um link para a pessoa criar a própria senha (recomendado)')),
+          h('label', { class: 'check' }, h('input', { type: 'radio', name: 'primeira', value: 'provisoria', onchange: () => ajustarSenha() }),
+            h('span', {}, 'Gerar uma senha provisória para eu repassar'))) : null,
+        novo ? blocoProvisoria : null,
         blocoUG,
         novo ? null : h('label', { class: 'check' }, ativo, h('span', {}, 'Usuário ativo (desmarque para bloquear o acesso)')),
       ],
       botoes: [{ rotulo: 'Cancelar', valor: null }, { rotulo: novo ? 'Cadastrar usuário' : 'Salvar alterações', valor: true, primario: true, enviar: true }],
-      aoAbrir: ajustar,
+      aoAbrir: () => { ajustar(); ajustarSenha(); },
       validar: async (d, form) => {
         const ids = perfil.value === 'gerente' ? [...form.querySelectorAll('input[name=ugs]:checked')].map((i) => i.value) : [];
         const nomeV = d.nome.trim();
         try {
           if (novo) {
             if (est.usuarios.some((x) => x.email === d.email.trim().toLowerCase())) return 'Já existe usuário com este e-mail.';
-            const uid = await N.criarUsuario({ nome: nomeV, email: d.email, senha: d.senha, perfil: perfil.value, cargo: d.cargo.trim(), telefone: d.telefone.trim(), trocarSenha: trocar.checked });
+            const link = d.primeira === 'link';
+            const uid = await N.criarUsuario({ nome: nomeV, email: d.email, senha: senha.value, perfil: perfil.value, cargo: d.cargo.trim(), telefone: d.telefone.trim(), trocarSenha: link || trocar.checked });
             if (ids.length) await N.vincularGerente(uid, nomeV, ids, est.ugs);
-            u = { uid, nome: nomeV, email: d.email.trim().toLowerCase(), senha: d.senha };
+            u = { uid, nome: nomeV, email: d.email.trim().toLowerCase(), senha: senha.value };
+            // a conta já existe: se o e-mail falhar, a senha provisória é mostrada para repassar
+            if (link) { try { await N.enviarRedefinicao(u); envio = { link: true }; } catch (e) { envio = { erroLink: e.message }; } }
           } else {
             const campos = { nome: nomeV, cargo: d.cargo.trim(), telefone: d.telefone.trim() };
             if (!proprio) { campos.perfil = perfil.value; campos.ativo = ativo.checked; }
@@ -295,7 +320,7 @@
       },
     });
     if (!r) return;
-    if (novo) await mostrarCredenciais(u.nome, u.email, u.senha);
+    if (novo) await mostrarCredenciais(u, envio);
     else RG.toast('Usuário atualizado.');
   }
 
@@ -318,8 +343,13 @@
     }
 
     async function redefinir(u) {
-      if (!(await UI.confirmar(`Enviar para ${u.email} um e-mail com o link para ${u.nome} criar uma nova senha?`, { ok: 'Enviar e-mail' }))) return;
-      try { await N.enviarRedefinicao(u); RG.toast(`E-mail de redefinição enviado para ${u.email}.`); } catch (e) { RG.toast(e.message, 'erro'); }
+      const ok = await UI.confirmar([
+        `Enviar para ${u.email} um link para ${u.nome} criar uma nova senha?`,
+        h('p', { class: 'help' }, 'O link só chega se este e-mail existir e receber mensagens. Enquanto a pessoa não criar a nova senha, a atual continua valendo.'),
+      ], { titulo: 'Enviar link de senha', ok: 'Enviar link' });
+      if (!ok) return;
+      try { await N.enviarRedefinicao(u); } catch (e) { RG.toast(e.message, 'erro'); return; }
+      await UI.dialogo({ titulo: 'Link enviado', corpo: RG.acesso.avisoLink(u.email, { nome: u.nome }), botoes: [{ rotulo: 'Entendi', valor: true, primario: true }] });
     }
 
     function desenhar() {
@@ -338,11 +368,12 @@
               : u.perfil === 'ordenador' ? (est.ugs.filter((x) => x.ordenadorUid === u.uid).map((x) => `${x.sigla || x.nome} (ordenador)`).join(', ') || h('span', { class: 'n-erro' }, 'nenhuma (vincule na página UGs)'))
                 : ugs.join(', ') || h('span', { class: 'n-erro' }, 'nenhuma')),
             h('td', {}, h('span', { class: 'selo ' + (u.ativo ? 'sit-ok' : 'sit-inativo') }, u.ativo ? 'Ativo' : 'Desativado'),
-              u.trocarSenha ? h('div', { class: 'help' }, 'aguardando 1º acesso') : null),
+              u.trocarSenha ? h('div', { class: 'help' }, 'aguardando 1º acesso') : null,
+              u.linkSenhaEm ? h('div', { class: 'help' }, `link de senha enviado em ${UI.dataHora(u.linkSenhaEm)}`) : null),
             h('td', {}, u.ultimoAcesso ? UI.dataHora(u.ultimoAcesso) : h('span', { class: 'help' }, 'nunca')),
             h('td', { class: 'acoes' },
               h('button', { type: 'button', class: 'btn small', onclick: () => dialogoUsuario(est, u) }, 'Editar'),
-              h('button', { type: 'button', class: 'btn small', onclick: () => redefinir(u) }, 'Redefinir senha'),
+              h('button', { type: 'button', class: 'btn small', onclick: () => redefinir(u), title: 'Envia ao e-mail do cadastro um link para a pessoa criar uma nova senha' }, 'Enviar link de senha'),
               u.uid === eu.uid ? null : h('button', { type: 'button', class: 'btn small' + (u.ativo ? ' danger' : ''), onclick: () => alternarAtivo(u) }, u.ativo ? 'Desativar' : 'Reativar')));
         })))));
     }

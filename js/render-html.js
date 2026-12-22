@@ -34,7 +34,9 @@
   const LOGO_VALIDO = /^data:image\/(png|jpe?g);base64,[A-Za-z0-9+/=]+$/;
 
   function coverHTML(b) {
-    const logo = b.logo && LOGO_VALIDO.test(String(b.logo.data)) ? `<img class="cover-logo" src="${esc(b.logo.data)}" alt="">` : '';
+    // a folha da prévia tem 692 px de conteúdo para os 482 pt do A4: o brasão acompanha essa proporção
+    const px = b.logoPt ? Math.round(b.logoPt.w * 692 / 482) : 0;
+    const logo = b.logo && b.logoPt && LOGO_VALIDO.test(String(b.logo.data)) ? `<img class="cover-logo" src="${esc(b.logo.data)}" alt="" style="width:${px}px">` : '';
     return `<div class="cover">${logo}
       <div class="cv-estado">${esc(b.estado)}</div>
       ${b.orgaoSuperior ? `<div class="cv-sup">${esc(b.orgaoSuperior)}</div>` : ''}

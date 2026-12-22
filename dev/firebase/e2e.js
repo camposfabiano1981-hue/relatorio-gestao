@@ -24,6 +24,7 @@ const FS_REST = `http://127.0.0.1:8080/v1/projects/${PROJETO}/databases/(default
 const ANA = { nome: 'Ana Contadora', email: 'ana.contadora@exemplo.gov.br', senha: 'SenhaDaAna2025' };
 const BRUNO = { nome: 'Bruno Gerente', email: 'bruno.gaf@exemplo.gov.br', senhaNova: 'SenhaDoBruno2025' };
 const DIEGO = { nome: 'Diego Gerente', email: 'diego.gaf@exemplo.gov.br' };
+const EVA = { nome: 'Eva Liquidante', email: 'eva.liquidacao@exemplo.gov.br', senha: 'SenhaDaEva2025' };
 
 const CONFIG = `window.RG_CONFIG = {
   firebase: { apiKey: 'demo-chave', authDomain: '${PROJETO}.firebaseapp.com', projectId: '${PROJETO}', appId: '1:1:web:1' },
@@ -81,6 +82,19 @@ async function esperarConteudo(relId, cond, ms = 20000) {
 async function contar(colecao) {
   const r = await rest('GET', colecao + '?pageSize=300');
   return (r.documents || []).length;
+}
+
+/** Links de senha "enviados" (o emulador do Auth não manda e-mail: guarda os códigos). */
+async function linksDeSenha(email) {
+  const r = await (await fetch('http://127.0.0.1:9099/emulator/v1/projects/demo-rg/oobCodes', { headers: { Authorization: 'Bearer owner' } })).json();
+  return (r.oobCodes || []).filter((c) => c.requestType === 'PASSWORD_RESET' && c.email === email);
+}
+/** Como o e-mail aponta quando o Firebase está configurado para abrir os links no site. */
+const linkNoSite = (c) => `${BASE}?mode=resetPassword&oobCode=${encodeURIComponent(c.oobCode)}&apiKey=demo&lang=pt-BR`;
+async function usuarioNoServidor(email) {
+  const r = await rest('GET', '/usuarios');
+  const d = r.documents.find((x) => x.fields.email.stringValue === email);
+  return Object.fromEntries(Object.entries(d.fields).map(([k, v]) => [k, v.timestampValue ?? valor(v)]));
 }
 
 // ---------- Auxiliares de navegação ----------
@@ -201,33 +215,84 @@ async function editarCampo(page, rotulo, texto) {
     await d.locator('input[name=nome]').fill(u.nome);
     await d.locator('input[name=email]').fill(u.email);
     await d.locator('input[name=cargo]').fill('Gerente de GAF');
+    if (u === BRUNO) {
+      afirmar(!(await d.locator('input[name=senha]').isVisible()), 'o cadastro propõe enviar o link por e-mail e não mostra a senha provisória');
+      await foto(ana, '03a-novo-usuario');
+      await d.locator('input[name=primeira][value=provisoria]').check();
+      await d.locator('input[name=senha]').waitFor();
+    }
     await d.locator('button[type=submit]').click();
-    const cred = dialogo(ana).locator('textarea');
-    await cred.waitFor();
-    senhas[u.email] = /Senha provisória: (\S+)/.exec(await cred.inputValue())[1];
-    if (u === BRUNO) await foto(ana, '03-credenciais');
+    if (u === BRUNO) {
+      const cred = dialogo(ana).locator('textarea');
+      await cred.waitFor();
+      senhas[u.email] = /Senha provisória: (\S+)/.exec(await cred.inputValue())[1];
+      await foto(ana, '03-credenciais');
+    } else {
+      await dialogo(ana).locator('p', { hasText: `Enviamos para ${u.email} o link para ${u.nome} criar a senha` }).waitFor();
+      const aviso = await dialogo(ana).locator('textarea').first().inputValue();
+      afirmar(!/Senha provisória/.test(aviso) && !(await dialogo(ana).locator('textarea').last().isVisible()),
+        'cadastro com link: a mensagem para a pessoa não leva senha, e a provisória fica recolhida em “O e-mail não chegou?”');
+      await foto(ana, '03b-link-enviado');
+    }
     await dialogo(ana).locator('button', { hasText: 'Fechar' }).click();
   }
   await ana.locator('td', { hasText: DIEGO.email }).waitFor();
-  ok('gerentes de GAF cadastrados com senha provisória');
+  {
+    const links = await linksDeSenha(DIEGO.email);
+    afirmar(links.length === 1 && new URL(links[0].oobLink).searchParams.get('continueUrl') === BASE && !(await linksDeSenha(BRUNO.email)).length,
+      'o link foi enviado só ao e-mail de quem foi cadastrado com ele, com o endereço do site para voltar');
+  }
   // servidor de setor (Liquidação): perfil que usa só os Fluxos, sem UG
   await ana.click('text=+ Novo usuário');
   {
     const d = dialogo(ana);
-    await d.locator('input[name=nome]').fill('Eva Liquidante');
-    await d.locator('input[name=email]').fill('eva.liquidacao@exemplo.gov.br');
+    await d.locator('input[name=nome]').fill(EVA.nome);
+    await d.locator('input[name=email]').fill(EVA.email);
     await d.locator('input[name=cargo]').fill('Assistente administrativo – Liquidação');
     await d.locator('select[name=perfil]').selectOption('servidor');
     await d.locator('.perfil-explica', { hasText: 'usa só os Fluxos' }).waitFor();
     afirmar(!(await d.locator('.field', { hasText: 'UGs em que preenche o relatório' }).isVisible()), 'no perfil servidor de setor o cadastro explica o perfil e não pede UG');
     await d.locator('button[type=submit]').click();
-    await dialogo(ana).locator('textarea').waitFor();
+    await dialogo(ana).locator('p', { hasText: 'Enviamos para' }).waitFor();
     await dialogo(ana).locator('button', { hasText: 'Fechar' }).click();
   }
-  const linhaEva = ana.locator('tr', { hasText: 'eva.liquidacao@exemplo.gov.br' });
+  const linhaEva = ana.locator('tr', { hasText: EVA.email });
   await linhaEva.waitFor();
   afirmar((await linhaEva.textContent()).includes('Servidor de setor') && (await linhaEva.textContent()).includes('não se aplica (só Fluxos)'), 'servidor de setor cadastrado, sem UG vinculada');
+  // novo link pela lista de usuários
+  await linhaEva.locator('button', { hasText: 'Enviar link de senha' }).click();
+  await dialogo(ana).locator('button[type=submit]').click();
+  await dialogo(ana).locator('h2', { hasText: 'Link enviado' }).waitFor();
+  await foto(ana, '04a-link-enviado');
+  await dialogo(ana).locator('button', { hasText: 'Entendi' }).click();
+  await linhaEva.locator('text=link de senha enviado em').waitFor();
+  afirmar((await linksDeSenha(EVA.email)).length === 2 && (await linhaEva.textContent()).includes('aguardando 1º acesso'), 'o contador envia outro link pela lista de usuários, que mostra quando ele foi enviado');
   await foto(ana, '04-usuarios');
+
+  console.log('Servidora: primeiro acesso pelo link do e-mail');
+  const eva = await novaPagina(browser, 'eva');
+  await eva.goto(BASE);
+  await eva.locator('button', { hasText: 'Esqueci minha senha' }).click();
+  await dialogo(eva).locator('input[name=email]').fill('ninguem@exemplo.gov.br');
+  await dialogo(eva).locator('button[type=submit]').click();
+  await dialogo(eva).locator('p', { hasText: 'Se ninguem@exemplo.gov.br estiver cadastrado' }).waitFor();
+  ok('na entrada, o pedido de link não revela se o e-mail tem conta');
+  await dialogo(eva).locator('button', { hasText: 'Entendi' }).click();
+  {
+    // página padrão do Firebase (aqui, a do emulador): a senha é criada fora do site
+    const [, ultimo] = await linksDeSenha(EVA.email);
+    const r = await fetch(`${ultimo.oobLink}&newPassword=${EVA.senha}`, { redirect: 'manual' });
+    afirmar(r.status >= 300 && r.status < 400 && r.headers.get('location').startsWith(BASE), 'senha criada na página padrão do Firebase, que devolve a pessoa ao site');
+  }
+  await entrar(eva, EVA.email, EVA.senha);
+  await eva.locator('h1', { hasText: 'Fluxos' }).waitFor();
+  {
+    const fim = Date.now() + 10000;
+    let u;
+    do { u = await usuarioNoServidor(EVA.email); if (u.trocarSenha === false) break; await new Promise((r) => setTimeout(r, 200)); } while (Date.now() < fim);
+    afirmar(u.trocarSenha === false && !!u.linkSenhaEm, 'quem criou a senha pelo link entra direto: não se pede a senha provisória');
+  }
+  await eva.context().close();
 
   // UGs
   await ana.click('.topnav a:has-text("UGs")');
@@ -287,6 +352,59 @@ async function editarCampo(page, rotulo, texto) {
   afirmar((await bruno.locator('.rep-card').count()) === 1 && (await bruno.locator('.rep-card', { hasText: 'FMS' }).count()) === 1,
     'gerente troca a senha provisória e vê apenas o relatório da sua UG');
   afirmar((await bruno.locator('.topnav a', { hasText: 'Usuários' }).count()) === 0, 'menu de cadastros não aparece para o gerente');
+
+  console.log('Gerente: altera a própria senha');
+  const abrirSenha = async () => {
+    await bruno.locator('.menu-botao').first().click();
+    await bruno.locator('.menu-lista button', { hasText: 'Alterar minha senha' }).click();
+    await dialogo(bruno).locator('input[name=modo][value=link]').waitFor();
+  };
+  await abrirSenha();
+  afirmar((await dialogo(bruno).textContent()).includes(BRUNO.email) && !(await dialogo(bruno).locator('input[name=atual]').isVisible()), '“Alterar minha senha” propõe o link e mostra o e-mail do cadastro');
+  await foto(bruno, '06a-alterar-senha');
+  await dialogo(bruno).locator('button', { hasText: 'Enviar link' }).click();
+  await dialogo(bruno).locator('h2', { hasText: 'Confira o seu e-mail' }).waitFor();
+  await foto(bruno, '06b-link-enviado');
+  await dialogo(bruno).locator('button', { hasText: 'Entendi' }).click();
+  const [linkBruno] = await linksDeSenha(BRUNO.email);
+  afirmar(!!linkBruno, 'link enviado ao e-mail do cadastro do gerente');
+  // página do link no próprio site
+  await bruno.goto(linkNoSite(linkBruno));
+  await bruno.locator('h1', { hasText: 'Crie a sua senha' }).waitFor();
+  afirmar((await bruno.locator('.acesso-form').textContent()).includes(BRUNO.email), 'a página do link mostra a conta');
+  await foto(bruno, '06c-criar-senha');
+  await bruno.fill('input[name=nova]', 'OutraSenha2025');
+  await bruno.fill('input[name=nova2]', 'OutraSenha2026');
+  await bruno.click('.acesso-form button[type=submit]');
+  await bruno.locator('.dlg-erro', { hasText: 'não conferem' }).waitFor();
+  await bruno.fill('input[name=nova2]', 'OutraSenha2025');
+  await bruno.click('.acesso-form button[type=submit]');
+  await bruno.locator('.rep-card').first().waitFor();
+  afirmar(!/oobCode|mode=/.test(bruno.url()), 'senha criada na página do site: a pessoa já entra, e o código sai do endereço');
+  await sair(bruno);
+  await entrar(bruno, BRUNO.email, BRUNO.senhaNova);
+  await bruno.locator('.dlg-erro', { hasText: 'E-mail ou senha incorretos' }).waitFor();
+  ok('a senha anterior deixa de valer');
+  await bruno.goto(linkNoSite(linkBruno));
+  await bruno.locator('h1', { hasText: 'Link sem validade' }).waitFor();
+  await foto(bruno, '06d-link-usado');
+  await bruno.locator('button', { hasText: 'Ir para a entrada' }).click();
+  await bruno.locator('.acesso-form input[name=senha]').waitFor();
+  ok('link já usado é recusado, com a opção de receber outro');
+  await entrar(bruno, BRUNO.email, 'OutraSenha2025');
+  await bruno.locator('.rep-card').first().waitFor();
+  await abrirSenha();
+  await dialogo(bruno).locator('input[name=modo][value=atual]').check();
+  await dialogo(bruno).locator('input[name=atual]').fill('senha-errada-123');
+  await dialogo(bruno).locator('input[name=nova]').fill(BRUNO.senhaNova);
+  await dialogo(bruno).locator('input[name=nova2]').fill(BRUNO.senhaNova);
+  await dialogo(bruno).locator('button', { hasText: 'Alterar senha' }).click();
+  await dialogo(bruno).locator('.dlg-erro', { hasText: 'incorretos' }).waitFor();
+  await dialogo(bruno).locator('input[name=atual]').fill('OutraSenha2025');
+  await dialogo(bruno).locator('button', { hasText: 'Alterar senha' }).click();
+  await toast(bruno, 'Senha alterada');
+  ok('com a senha atual, a troca é feita na hora (senha errada recusada)');
+
   await bruno.goto(BASE + '#/ugs');
   await bruno.locator('h1', { hasText: 'Relatórios de gestão' }).waitFor();
   ok('gerente que digita o endereço da página de UGs é levado de volta aos relatórios');

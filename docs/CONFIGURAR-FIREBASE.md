@@ -10,7 +10,7 @@ Enquanto o arquivo `js/config.js` não for preenchido, o site funciona como ante
 
 | | Contador (perfil **master**) | Gerente de GAF |
 |---|---|---|
-| Entrar com e-mail e senha | ✔ | ✔ (troca a senha provisória no 1º acesso) |
+| Entrar com e-mail e senha | ✔ | ✔ (cria a própria senha pelo link do e-mail ou troca a provisória no 1º acesso) |
 | Cadastrar UGs, usuários e configurações | ✔ | — |
 | Criar os relatórios de cada UG no exercício (um a um ou em lote) | ✔ | — |
 | Ver e editar relatórios | todos | só os das UGs a que está vinculado |
@@ -78,9 +78,16 @@ O console do Firebase pode aparecer em português ou em inglês; os nomes em ing
 
 O login por e-mail e senha não exige esse passo, mas ele deixa o projeto pronto para outros recursos de login no futuro.
 
-**3.5 – Idioma dos e-mails (opcional)**
+**3.5 – E-mail com o link de senha (recomendado)**
 
-O próprio sistema já pede o e-mail de "Esqueci minha senha" em português. Para que o português também seja o idioma padrão do projeto, use a aba **Modelos** (*Templates*) e altere o idioma do modelo.
+O sistema envia, pelo Firebase, o link para a pessoa criar ou trocar a senha. Funciona sem configurar nada, mas estes ajustes deixam a mensagem mais clara e diminuem a chance de ela ser tomada por spam.
+
+1. **Nome que aparece no e-mail:** clique na engrenagem › **Configurações do projeto** (*Project settings*) › **Geral** (*General*) e preencha o **Nome voltado ao público** (*Public-facing name*), por exemplo `Relatório de Gestão – Corumbá`. Sem isso, o e-mail cita um nome técnico, como `project-000000000000`.
+2. **Idioma:** o sistema já pede o e-mail em português. Para que ele também seja o padrão do projeto, use **Authentication › Modelos** (*Templates*) e altere o idioma do modelo.
+3. **Nome do remetente:** ainda em **Modelos › Redefinição de senha** (*Password reset*), clique no lápis e preencha o **Nome do remetente** (*Sender name*).
+4. **Abrir o link no próprio site (opcional):** na mesma tela, clique em **Personalizar URL de ação** (*Customize action URL*) e informe `https://camposfabiano1981-hue.github.io/relatorio-gestao/`. A pessoa passa a criar a senha numa página da plataforma, que exige 8 caracteres e já a deixa conectada. Sem esse ajuste, o link abre a página padrão do Firebase, e depois a pessoa volta ao site e entra com a nova senha.
+
+O link chega do endereço `noreply@relatorio-gestao-corumba.firebaseapp.com`. Se os e-mails da prefeitura o bloquearem, peça ao setor de informática que libere esse remetente. O plano gratuito envia até 150 desses e-mails por dia.
 
 ## Passo 4 – Criar o banco de dados (Firestore)
 
@@ -165,7 +172,7 @@ const firebaseConfig = {
 
 1. **UGs › Configurações gerais:** informe a entidade (por exemplo, "Prefeitura Municipal de Corumbá"), o município, a UF, o prazo padrão e o brasão. Esses valores entram nos relatórios novos.
 2. **UGs › + Nova UG**, para cada unidade gestora: denominação, sigla, CNPJ, tipo, ordenador de despesas e cargo, contador responsável e gerente(s) de GAF.
-3. **Usuários › + Novo usuário:** cadastre os demais contadores (perfil *Contador (master)*) e os gerentes de GAF. O sistema gera uma senha provisória e mostra os dados de acesso para você repassar. No primeiro acesso, o usuário troca a senha.
+3. **Usuários › + Novo usuário:** cadastre os demais contadores (perfil *Contador (master)*) e os gerentes de GAF. O sistema envia ao e-mail informado um link para a pessoa criar a própria senha; confira a grafia do e-mail, porque ele não pode ser trocado depois. Se preferir, marque **Gerar uma senha provisória** e repasse os dados de acesso: nesse caso, o usuário troca a senha no primeiro acesso.
 4. **Relatórios › Criar relatórios em lote:** cria de uma vez o relatório do exercício de todas as UGs, com o prazo de envio. Quando existe relatório do ano anterior, ele é copiado: os valores são zerados e o saldo de Restos a Pagar é levado adiante.
 5. Acompanhe tudo pela página **Acompanhamento**. A planilha pode ser exportada pelo botão **Exportar planilha (CSV)**.
 
@@ -181,7 +188,7 @@ O modo local continua disponível pelo link "Usar sem login" da tela de entrada.
 - **Dois administradores no Firebase:** em *Configurações do projeto › Usuários e permissões*, adicione outro contador como **Proprietário**, para não depender de uma só pessoa.
 - **Saída de servidores:** em *Usuários › Desativar*, o acesso é bloqueado na hora. O histórico é preservado.
 - **Cópias de segurança:** o botão **Exportar dados** de cada relatório baixa o conteúdo completo em `.json`. No servidor, todas as versões ficam guardadas e podem ser vistas, comparadas e restauradas em **Histórico**.
-- **Esqueci minha senha:** fica na tela de entrada. O contador também pode enviar o link em *Usuários › Redefinir senha*.
+- **Senhas:** cada pessoa troca a sua no menu do próprio nome (*Alterar minha senha*), com um link enviado ao e-mail do cadastro. Quem não consegue entrar usa *Esqueci minha senha* na tela de entrada. O contador também pode enviar o link em *Usuários › Enviar link de senha*.
 
 ---
 

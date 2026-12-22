@@ -33,7 +33,28 @@
     setTimeout(() => el.remove(), tempo + 500);
   };
 
-  /** Lê e reduz a imagem do brasão para no máximo 400 px, preservando PNG/JPG. */
+  // Brasão da capa: guardado com até 1000 px (cerca de 220 pontos por polegada no tamanho "Grande"), limitado em bytes
+  // porque vai dentro do relatório (1 MB no servidor) e se repete em cada versão do histórico.
+  const LOGO_LARGURAS = [1000, 800, 640, 500, 400, 300];
+  const LOGO_MAX = 200000;
+
+  /** Área com desenho (sem as margens transparentes ou brancas), em pixels do canvas. */
+  function areaDesenhada(ctx, w, hgt) {
+    const px = ctx.getImageData(0, 0, w, hgt).data;
+    let x0 = w, y0 = hgt, x1 = -1, y1 = -1;
+    for (let y = 0, i = 0; y < hgt; y++) {
+      for (let x = 0; x < w; x++, i += 4) {
+        if (px[i + 3] < 12 || Math.min(px[i], px[i + 1], px[i + 2]) > 244) continue;
+        if (x < x0) x0 = x;
+        if (x > x1) x1 = x;
+        if (y < y0) y0 = y;
+        if (y > y1) y1 = y;
+      }
+    }
+    return x1 < x0 ? { x: 0, y: 0, w, h: hgt } : { x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1 };
+  }
+
+  /** Lê a imagem do brasão, corta as margens vazias e a reduz ao tamanho guardado no relatório, preservando PNG/JPG. */
   RG.loadLogo = function (file) {
     return new Promise((resolve, reject) => {
       if (!/^image\/(png|jpeg)$/.test(file.type)) { reject(new Error('Use uma imagem PNG ou JPG.')); return; }
@@ -43,13 +64,26 @@
         const img = new Image();
         img.onerror = () => reject(new Error('Imagem inválida.'));
         img.onload = () => {
-          const scale = Math.min(1, 400 / Math.max(img.width, img.height));
-          const w = Math.round(img.width * scale), hgt = Math.round(img.height * scale);
-          const canvas = document.createElement('canvas');
-          canvas.width = w; canvas.height = hgt;
-          canvas.getContext('2d').drawImage(img, 0, 0, w, hgt);
+          const desenhar = (origem, a, escala) => {
+            const canvas = document.createElement('canvas');
+            canvas.width = Math.max(1, Math.round(a.w * escala));
+            canvas.height = Math.max(1, Math.round(a.h * escala));
+            const ctx = canvas.getContext('2d', { willReadFrequently: true });
+            ctx.imageSmoothingQuality = 'high';
+            ctx.drawImage(origem, a.x, a.y, a.w, a.h, 0, 0, canvas.width, canvas.height);
+            return canvas;
+          };
+          const inteira = { x: 0, y: 0, w: img.width, h: img.height };
+          const base = desenhar(img, inteira, Math.min(1, 2000 / Math.max(img.width, img.height)));
+          const area = areaDesenhada(base.getContext('2d'), base.width, base.height);
           const png = file.type === 'image/png';
-          resolve({ data: canvas.toDataURL(png ? 'image/png' : 'image/jpeg', 0.9), w, h: hgt, type: png ? 'png' : 'jpg' });
+          let r = null;
+          for (const lado of LOGO_LARGURAS) {
+            const c = desenhar(base, area, Math.min(1, lado / Math.max(area.w, area.h)));
+            r = { data: c.toDataURL(png ? 'image/png' : 'image/jpeg', 0.9), w: c.width, h: c.height, type: png ? 'png' : 'jpg' };
+            if (r.data.length <= LOGO_MAX) break;
+          }
+          resolve(r);
         };
         img.src = reader.result;
       };
@@ -389,6 +423,9 @@
     if (!(m && sessao && sessao.id === m[1] && u)) fecharSessao();
     if (limparPagina) { limparPagina(); limparPagina = null; }
     document.querySelectorAll('dialog[open]').forEach((d) => d.close());
+    // link recebido por e-mail para criar a senha, quando o Firebase aponta os links para o site
+    const link = RG.acesso.linkDoEmail();
+    if (link) { window.scrollTo(0, 0); RG.acesso.renderNovaSenha($app, link, () => route()); return; }
     // conferência pública de assinaturas e carimbos (QR code): não exige login
     const conf = /^#\/(?:c|conferir)(?:\/([^/?]*))?\/?(?:\?.*)?$/.exec(location.hash);
     if (conf) { window.scrollTo(0, 0); RG.conferencia.render($app, decodeURIComponent(conf[1] || '')); return; }

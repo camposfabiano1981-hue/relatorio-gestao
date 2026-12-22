@@ -60,22 +60,25 @@
 
   function coverNode(b) {
     const stack = [];
-    if (b.logo && b.logo.data) stack.push({ image: b.logo.data, fit: [110, 110], alignment: 'center', margin: [0, 0, 0, 14] });
+    const lg = b.logo && b.logo.data ? b.logoPt : null;
+    // brasão maior: os vãos da capa encolhem na mesma medida, para ela continuar numa folha só
+    const vao = (pt) => pt - RG.builder.recuoCapa(b);
+    if (lg) stack.push({ image: b.logo.data, width: lg.w, height: lg.h, alignment: 'center', margin: [0, 0, 0, 14] });
     else stack.push({ text: '', margin: [0, 60, 0, 0] });
     stack.push({ text: b.estado, bold: true, fontSize: 13, color: NAVY });
     if (b.orgaoSuperior) stack.push({ text: b.orgaoSuperior, bold: true, fontSize: 12, color: NAVY, margin: [0, 4, 0, 0] });
     stack.push({ text: b.denominacao, bold: true, fontSize: 15, color: NAVY, margin: [0, 8, 0, 0] });
-    stack.push({ text: b.linha1, bold: true, fontSize: 16, margin: [0, 130, 0, 4] });
+    stack.push({ text: b.linha1, bold: true, fontSize: 16, margin: [0, vao(130), 0, 4] });
     stack.push({ text: b.linha2, bold: true, fontSize: 14 });
     stack.push({
-      margin: [0, 120, 0, 6],
+      margin: [0, vao(120), 0, 6],
       table: { widths: ['*'], body: [[{ text: b.titulo, bold: true, fontSize: 15, color: NAVY, margin: [0, 6, 0, 6] }]] },
       layout: {
         hLineWidth: () => 1.5, vLineWidth: () => 0, hLineColor: () => NAVY,
       },
     });
     if (b.subtitulo) stack.push({ text: inline(RG.util.runs(b.subtitulo)), italics: true, fontSize: 11 });
-    if (b.localData) stack.push({ text: b.localData, fontSize: 11, margin: [0, 110, 0, 0] });
+    if (b.localData) stack.push({ text: b.localData, fontSize: 11, margin: [0, vao(110), 0, 0] });
     return { stack, alignment: 'center' };
   }
 

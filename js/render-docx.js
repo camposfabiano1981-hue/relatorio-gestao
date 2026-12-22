@@ -113,16 +113,17 @@
         spacing: Object.assign({ before: 0, after: 80 }, spacing || {}),
         children: [new TextRun(Object.assign({ text }, opts))],
       });
-      if (b.logo && b.logo.data) {
-        const maxW = 110, maxH = 110;
-        const ratio = Math.min(maxW / b.logo.w, maxH / b.logo.h, 1);
+      const lg = b.logo && b.logo.data ? b.logoPt : null;
+      const vao = (dxa) => Math.round(dxa - RG.builder.recuoCapa(b) * 20);
+      if (lg) {
         els.push(new Paragraph({
           alignment: AlignmentType.CENTER,
-          spacing: { after: 200 },
+          spacing: { after: 200, line: 240, lineRule: 'auto' },
           children: [new ImageRun({
             type: b.logo.type === 'jpg' ? 'jpg' : 'png',
             data: dataUrlToBytes(b.logo.data),
-            transformation: { width: Math.round(b.logo.w * ratio), height: Math.round(b.logo.h * ratio) },
+            // o docx mede as imagens em pixels de 96 por polegada
+            transformation: { width: Math.round(lg.w * 96 / 72), height: Math.round(lg.h * 96 / 72) },
           })],
         }));
       } else {
@@ -131,16 +132,16 @@
       els.push(center(b.estado, { bold: true, size: 26, color: NAVY }));
       if (b.orgaoSuperior) els.push(center(b.orgaoSuperior, { bold: true, size: 24, color: NAVY }));
       els.push(center(b.denominacao, { bold: true, size: 30, color: NAVY }, { before: 120 }));
-      els.push(center(b.linha1, { bold: true, size: 32 }, { before: 2600 }));
+      els.push(center(b.linha1, { bold: true, size: 32 }, { before: vao(2600) }));
       els.push(center(b.linha2, { bold: true, size: 28 }));
       els.push(new Paragraph({
         alignment: AlignmentType.CENTER,
-        spacing: { before: 2400, after: 120 },
+        spacing: { before: vao(2400), after: 120 },
         border: { top: { style: BorderStyle.SINGLE, size: 12, color: NAVY, space: 8 }, bottom: { style: BorderStyle.SINGLE, size: 12, color: NAVY, space: 8 } },
         children: [new TextRun({ text: b.titulo, bold: true, size: 30, color: NAVY })],
       }));
       if (b.subtitulo) els.push(new Paragraph({ alignment: AlignmentType.CENTER, spacing: { after: 80 }, children: textRuns(RG.util.runs(b.subtitulo), { size: 22, italics: true }) }));
-      if (b.localData) els.push(center(b.localData, { size: 22 }, { before: 2200 }));
+      if (b.localData) els.push(center(b.localData, { size: 22 }, { before: vao(2200) }));
       return els;
     }
 

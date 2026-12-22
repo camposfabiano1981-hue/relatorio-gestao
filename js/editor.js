@@ -349,8 +349,15 @@
       logoBox.innerHTML = '';
       const lg = ctx.report.config.logo;
       if (lg) {
+        const pt = RG.builder.tamanhoLogo(lg, ctx.report.config.logoTamanho);
+        const cm = (v) => (v * 2.54 / 72).toFixed(1).replace('.', ',');
+        // menos de 130 pontos de imagem por polegada: o impresso perde nitidez
+        const fraca = pt && lg.w / (pt.w / 72) < 130;
         logoBox.append(h('img', { src: lg.data, alt: 'Brasão/logotipo' }),
-          h('button', { type: 'button', class: 'btn small', onclick: () => { setVal('config.logo', null); drawLogo(); } }, 'Remover'));
+          h('div', { class: 'logo-info' },
+            pt ? h('span', { class: 'help logo-medida' }, `Na capa: ${cm(pt.w)} × ${cm(pt.h)} cm`) : null,
+            fraca ? h('span', { class: 'help logo-fraca' }, `A imagem guardada é pequena (${lg.w} × ${lg.h} pixels) e pode sair sem nitidez neste tamanho. Envie de novo o arquivo original do brasão, de preferência com 1000 pixels ou mais de largura.`) : null,
+            h('button', { type: 'button', class: 'btn small', onclick: () => { setVal('config.logo', null); drawLogo(); } }, 'Remover')));
       } else {
         logoBox.append(h('span', { class: 'help' }, 'Nenhuma imagem. Formatos PNG ou JPG.'));
       }
@@ -394,7 +401,9 @@
           field('Local de emissão', c + 'localEmissao', { placeholder: 'Município-UF' }),
           field('Data do relatório', c + 'dataRelatorio', { type: 'date' }))),
       card('Identidade visual e opções', null,
-        h('div', { class: 'field full' }, h('span', { class: 'lbl' }, 'Brasão ou logotipo (capa)'), logoBox, fileIn),
+        h('div', { class: 'field full' }, h('span', { class: 'lbl' }, 'Brasão ou logotipo (capa)'), logoBox, fileIn,
+          h('span', { class: 'help' }, 'As margens em branco em volta da imagem são cortadas ao enviar, para o brasão aproveitar todo o espaço.')),
+        grid(field('Tamanho do brasão na capa', c + 'logoTamanho', { type: 'select', options: S.TAMANHOS_LOGO, onchange: drawLogo })),
         toggle('Incluir sumário (no Word, atualize o campo ao abrir: clique com o botão direito › Atualizar campo)', c + 'incluirSumario', { rerender: false })),
     ];
   };

@@ -150,7 +150,7 @@
     'config.estado': 'Estado (por extenso)', 'config.municipio': 'Município', 'config.orgaoSuperior': 'Órgão superior',
     'config.exercicio': 'Exercício financeiro', 'config.resolucao': 'Norma do Tribunal de Contas',
     'config.tribunal': 'Tribunal de Contas', 'config.localEmissao': 'Local de emissão', 'config.dataRelatorio': 'Data do relatório',
-    'config.incluirSumario': 'Incluir sumário', 'config.logo': 'Brasão ou logotipo',
+    'config.incluirSumario': 'Incluir sumário', 'config.logo': 'Brasão ou logotipo', 'config.logoTamanho': 'Tamanho do brasão na capa',
     'identificacao.denominacao': 'Denominação da unidade', 'identificacao.sigla': 'Sigla', 'identificacao.cnpj': 'CNPJ',
     'identificacao.naturezaJuridica': 'Natureza jurídica', 'identificacao.esfera': 'Esfera de governo',
     'identificacao.endereco': 'Endereço', 'identificacao.cep': 'CEP', 'identificacao.telefone': 'Telefone',
