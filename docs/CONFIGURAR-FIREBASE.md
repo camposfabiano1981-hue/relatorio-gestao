@@ -182,18 +182,20 @@ O modo local continua disponível pelo link "Usar sem login" da tela de entrada.
 - **Saída de servidores:** em *Usuários › Desativar*, o acesso é bloqueado na hora. O histórico é preservado.
 - **Cópias de segurança:** o botão **Exportar dados** de cada relatório baixa o conteúdo completo em `.json`. No servidor, todas as versões ficam guardadas e podem ser vistas, comparadas e restauradas em **Histórico**.
 - **Senhas:** o contador cadastra o usuário com uma senha provisória e a repassa; a pessoa a troca no primeiro acesso e, depois, sempre que quiser, em *Alterar minha senha*, no menu do próprio nome.
-- **Esqueci minha senha:** fica na tela de entrada, e o contador também pode enviar o link em *Usuários › Redefinir senha*. Os dois dependem de um e-mail do Firebase, que pode não chegar às caixas da prefeitura. Se não chegar, veja abaixo **Nova senha sem depender do e-mail**.
+- **Quem perdeu a senha:** em *Usuários › Redefinir senha*, o site cria outra senha provisória, sem depender de e-mail (veja abaixo).
+- **Esqueci minha senha**, na tela de entrada, depende de um e-mail do Firebase, que pode não chegar às caixas da prefeitura.
 
-### Nova senha sem depender do e-mail
+### Nova senha para quem perdeu a sua
 
-Serve para quem não sabe a senha (inclusive quem foi cadastrado entre 22 e 29/12/2026 com a opção do link e não o recebeu). O Firebase não deixa ver nem definir a senha de outra pessoa; por isso, o acesso é apagado e cadastrado de novo, com o mesmo e-mail:
+O Firebase guarda cada pessoa em dois lugares: a **conta de login** (*Authentication*) e o **cadastro** (*Firestore*, coleção `usuarios`). O site não consegue ver nem trocar a senha de outra pessoa, mas refaz o acesso depois que a conta de login é excluída:
 
-1. No [console do Firebase](https://console.firebase.google.com/), abra **Authentication › Usuários** (*Users*), localize o e-mail da pessoa, clique nos três pontos da linha e em **Excluir conta** (*Delete account*).
-2. Ainda no console, abra **Firestore Database › Dados** (*Data*), coleção `usuarios`, e abra os documentos até achar o que tem esse e-mail. Confira o nome, clique nos três pontos do documento e em **Excluir documento** (*Delete document*).
-3. No site, **Usuários › + Novo usuário:** cadastre a pessoa com o mesmo e-mail e repasse a senha provisória que aparece.
-4. Refaça os vínculos: a UG do gerente de GAF (no próprio cadastro) ou do ordenador (*UGs › Editar*) e o setor (*Setores › Editar*: remova o nome antigo e inclua o novo, com o cargo).
+1. No site, em **Usuários**, clique em **Redefinir senha** na linha da pessoa.
+2. Na janela que se abre, clique em **Abrir as contas do Firebase**. Localize o e-mail, clique nos três pontos no fim da linha e em **Excluir conta** (*Delete account*). Não mexa no Firestore.
+3. Volte ao site e clique em **Criar a nova senha**. Copie o texto com o endereço, o e-mail e a senha provisória e repasse à pessoa.
 
-Para o sistema, é um acesso novo: os processos que estavam só na caixa pessoal da pessoa não passam para ele (o contador os encontra em *Todos os processos*). Os relatórios da UG e a caixa do setor voltam a aparecer com os vínculos do item 4.
+O perfil, as UGs, os setores e o carimbo de assinatura passam para o acesso novo. Não passam os processos que estavam só com a pessoa (na caixa pessoal, em rascunho ou à espera da assinatura dela): a janela avisa quais são. Se ela ainda não os abriu, quem enviou pode cancelar o envio e mandar de novo.
+
+Se o cadastro responder que o e-mail **ainda tem uma conta de login no Firebase**, falta só o item 2: exclua a conta e clique de novo em **Cadastrar usuário**. Para tirar alguém do sistema, use **Usuários › Excluir**; os relatórios, os processos e as assinaturas da pessoa continuam guardados.
 
 ---
 

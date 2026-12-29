@@ -288,32 +288,50 @@
 
   // ---------- Usuários (perfil master) ----------
 
+  /** Usuários do sistema. O excluído (ou o acesso trocado por outro) continua gravado, bloqueado, e sai da lista. */
   function assinarUsuarios(cb, falha) {
     return db.collection('usuarios').onSnapshot(
-      (s) => cb(s.docs.map((d) => Object.assign(docDados(d), { uid: d.id })).sort((a, b) => String(a.nome || '').localeCompare(String(b.nome || ''), 'pt-BR'))),
+      (s) => cb(s.docs.map((d) => Object.assign(docDados(d), { uid: d.id })).filter((u) => !u.excluidoEm).sort((a, b) => String(a.nome || '').localeCompare(String(b.nome || ''), 'pt-BR'))),
       (e) => falha && falha(mensagem(e)));
   }
 
-  /** Cria a conta de acesso numa instância secundária, para não desconectar o contador. */
+  /**
+   * Cria a conta de acesso numa instância secundária, para não desconectar o contador. O login (Firebase Authentication) e
+   * o cadastro (usuarios/{uid}) são separados: se o e-mail já tem login, ele só é aproveitado quando a senha informada é a
+   * dele. Senão, o erro 'conta-existente' avisa que é preciso excluir a conta no console, o que o site não pode fazer.
+   */
   async function criarContaAuth(email, senha) {
     const app2 = firebase.initializeApp(CFG.firebase, 'cadastro-' + Date.now());
     try {
       const a2 = app2.auth();
       if (CFG.emuladores) a2.useEmulator(CFG.emuladores.auth, { disableWarnings: true });
       await a2.setPersistence(firebase.auth.Auth.Persistence.NONE);
-      const cred = await a2.createUserWithEmailAndPassword(email, senha);
+      let cred;
+      try {
+        cred = await a2.createUserWithEmailAndPassword(email, senha);
+      } catch (e) {
+        if (e.code !== 'auth/email-already-in-use') throw e;
+        try { cred = await a2.signInWithEmailAndPassword(email, senha); } catch (e2) {
+          if (e2.code === 'auth/network-request-failed') throw e2;
+          throw Object.assign(new Error('A conta de login deste e-mail ainda existe no Firebase.'), { code: 'conta-existente' });
+        }
+      }
+      const uid = cred.user.uid;
       await a2.signOut();
-      return cred.user.uid;
+      return uid;
     } finally {
       app2.delete().catch(() => {});
     }
   }
 
-  async function criarUsuario(d) {
+  /** Cadastra o usuário. anterior: cadastro do mesmo e-mail cuja conta de login foi excluída; o novo toma o lugar dele. */
+  async function criarUsuario(d, anterior) {
     const email = String(d.email).trim().toLowerCase();
     let uid;
     try { uid = await criarContaAuth(email, d.senha); } catch (e) { throw erro(e); }
+    if (anterior && uid === anterior.uid) throw Object.assign(new Error('Já existe usuário com este e-mail.'), { code: 'conta-existente' });
     const b = db.batch();
+    if (anterior) b.update(db.doc('usuarios/' + anterior.uid), marcaExclusao({ substituidoPor: uid }));
     b.set(db.doc('usuarios/' + uid), {
       nome: d.nome, email, perfil: d.perfil, ativo: true, cargo: d.cargo || '', telefone: d.telefone || '',
       trocarSenha: d.trocarSenha !== false,
@@ -323,6 +341,44 @@
     try { await b.commit(); } catch (e) { throw erro(e); }
     return uid;
   }
+
+  const marcaExclusao = (mais) => Object.assign({
+    ativo: false, excluidoEm: ST(), excluidoPorNome: usuario.nome, atualizadoEm: ST(), atualizadoPor: usuario.uid,
+  }, mais);
+
+  /**
+   * Nova senha provisória para quem perdeu a sua, sem e-mail. O navegador não troca a senha de outra pessoa: depois de o
+   * contador excluir a conta de login no console, é criada outra, com o mesmo e-mail, e o cadastro passa para ela. Devolve
+   * o uid, que muda; é o mesmo se a senha informada já era a da conta (só volta a exigir a troca no próximo acesso).
+   */
+  async function novaSenhaProvisoria(u, senha) {
+    let uid;
+    try { uid = await criarContaAuth(u.email, senha); } catch (e) { throw erro(e); }
+    const b = db.batch();
+    if (uid === u.uid) {
+      b.update(db.doc('usuarios/' + uid), { ativo: true, trocarSenha: true, atualizadoEm: ST(), atualizadoPor: usuario.uid });
+    } else {
+      b.set(db.doc('usuarios/' + uid), {
+        nome: u.nome, email: u.email, perfil: u.perfil, ativo: true, cargo: u.cargo || '', telefone: u.telefone || '', trocarSenha: true,
+        criadoEm: ST(), criadoPor: usuario.uid, criadoPorNome: usuario.nome, atualizadoEm: ST(), atualizadoPor: usuario.uid,
+      });
+      b.update(db.doc('usuarios/' + u.uid), marcaExclusao({ substituidoPor: uid }));
+    }
+    b.set(novoLog(), logDoc('senha_redefinicao', `Criou uma nova senha provisória para ${u.nome} (${u.email})`, { alvoUid: uid }));
+    try { await b.commit(); } catch (e) { throw erro(e); }
+    return uid;
+  }
+
+  /** Tira o usuário do sistema: o acesso é bloqueado e ele sai da lista. O histórico e as assinaturas continuam. */
+  async function excluirUsuario(u) {
+    const b = db.batch();
+    b.update(db.doc('usuarios/' + u.uid), marcaExclusao());
+    b.set(novoLog(), logDoc('usuario_excluido', `Excluiu o usuário ${u.nome} (${u.email})`, { alvoUid: u.uid }));
+    try { await b.commit(); } catch (e) { throw erro(e); }
+  }
+
+  /** Página do console do Firebase em que a conta de login é excluída. */
+  const enderecoContas = () => `https://console.firebase.google.com/project/${CFG.firebase.projectId}/authentication/users`;
 
   async function atualizarUsuario(uid, campos, anterior) {
     const b = db.batch();
@@ -417,6 +473,26 @@
       const gerentes = deve ? (ug.gerentes || []).concat(uid) : (ug.gerentes || []).filter((x) => x !== uid);
       const gerentesNomes = (ug.gerentesNomes || []).filter((x) => x.uid !== uid).concat(deve ? [{ uid, nome }] : []);
       await salvarUG(Object.assign({}, ug, { gerentes, gerentesNomes }));
+    }
+  }
+
+  /**
+   * Passa para o acesso novo (novo: { uid, nome, perfil }) as UGs do acesso antigo, mais as marcadas no cadastro. Sem novo,
+   * a pessoa só sai das UGs. Cada UG é gravada uma vez, com a propagação aos relatórios.
+   */
+  async function passarUGs(antigo, novo, todasUGs, marcadas) {
+    for (const ug of todasUGs) {
+      const era = (ug.gerentes || []).includes(antigo);
+      const deve = !!novo && novo.perfil === 'gerente' && (era || (marcadas || []).includes(ug.id));
+      const campos = {};
+      if (era || deve) {
+        const fora = (x) => x !== antigo && !(novo && x === novo.uid);
+        campos.gerentes = (ug.gerentes || []).filter(fora).concat(deve ? novo.uid : []);
+        campos.gerentesNomes = (ug.gerentesNomes || []).filter((x) => fora(x.uid)).concat(deve ? [{ uid: novo.uid, nome: novo.nome }] : []);
+      }
+      if (ug.ordenadorUid === antigo) campos.ordenadorUid = novo ? novo.uid : '';
+      if (ug.contadorUid === antigo) Object.assign(campos, novo && novo.perfil === 'master' ? { contadorUid: novo.uid, contadorNome: novo.nome } : { contadorUid: '', contadorNome: '' });
+      if (Object.keys(campos).length) await salvarUG(Object.assign({}, ug, campos));
     }
   }
 
@@ -1062,7 +1138,7 @@
     motivoSaida: () => motivoSaida,
     aoMudarUsuario: (fn) => { ouvintes.add(fn); return () => ouvintes.delete(fn); },
     registrarLog, listarLogs, lerConfig, salvarConfig,
-    assinarUsuarios, criarUsuario, atualizarUsuario, enviarRedefinicao, vincularGerente,
+    assinarUsuarios, criarUsuario, atualizarUsuario, enviarRedefinicao, novaSenhaProvisoria, excluirUsuario, enderecoContas, vincularGerente, passarUGs,
     assinarUGs, assinarTodasUGs, salvarUG,
     assinarRelatorios, existeRelatorio, lerConteudo, criarRelatorio, arquivar, definirPrazo, abrirRelatorio,
     confirmarSenha, excluirRelatorio,

@@ -28,7 +28,7 @@
   const TIPOS_LOG = {
     instalacao: 'Configuração inicial', login: 'Entrada no sistema', logout: 'Saída do sistema', senha_alterada: 'Senha alterada',
     senha_redefinicao: 'Redefinição de senha', usuario_criado: 'Usuário cadastrado', usuario_alterado: 'Usuário alterado',
-    usuario_desativado: 'Usuário desativado', usuario_reativado: 'Usuário reativado', ug_criada: 'UG cadastrada', ug_alterada: 'UG alterada',
+    usuario_desativado: 'Usuário desativado', usuario_reativado: 'Usuário reativado', usuario_excluido: 'Usuário excluído', ug_criada: 'UG cadastrada', ug_alterada: 'UG alterada',
     config_alterada: 'Configurações gerais', relatorio_criado: 'Relatório criado', relatorio_enviado: 'Relatório enviado',
     relatorio_envio_cancelado: 'Envio cancelado', relatorio_devolvido: 'Relatório devolvido', relatorio_aprovado: 'Relatório aprovado',
     relatorio_reaberto: 'Relatório reaberto', relatorio_arquivado: 'Relatório arquivado', relatorio_desarquivado: 'Relatório desarquivado',

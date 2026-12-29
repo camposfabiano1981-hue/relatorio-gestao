@@ -54,7 +54,9 @@ async function rest(metodo, caminho, corpo) {
   if (!r.ok) throw new Error(`${metodo} ${caminho}: ${r.status} ${await r.text()}`);
   return r.json();
 }
-const valor = (f) => (f.stringValue ?? f.integerValue ?? f.booleanValue ?? f.doubleValue ?? f.nullValue);
+const valor = (f) => (f.arrayValue ? (f.arrayValue.values || []).map(valor)
+  : f.mapValue ? Object.fromEntries(Object.entries(f.mapValue.fields || {}).map(([k, v]) => [k, valor(v)]))
+    : f.stringValue ?? f.integerValue ?? f.booleanValue ?? f.doubleValue ?? f.nullValue);
 async function relatorios() {
   const r = await rest('GET', '/relatorios');
   return (r.documents || []).map((d) => {
@@ -211,7 +213,7 @@ async function editarCampo(page, rotulo, texto) {
   await ana.locator('td', { hasText: DIEGO.email }).waitFor();
   ok('gerentes de GAF cadastrados com senha provisória');
   // servidor de setor (Liquidação): perfil que usa só os Fluxos, sem UG
-  const cadastrarEva = async () => {
+  const preencherEva = async () => {
     await ana.click('text=+ Novo usuário');
     const d = dialogo(ana);
     await d.locator('input[name=nome]').fill('Eva Liquidante');
@@ -221,6 +223,9 @@ async function editarCampo(page, rotulo, texto) {
     await d.locator('.perfil-explica', { hasText: 'usa só os Fluxos' }).waitFor();
     afirmar(!(await d.locator('.field', { hasText: 'UGs em que preenche o relatório' }).isVisible()), 'no perfil servidor de setor o cadastro explica o perfil e não pede UG');
     await d.locator('button[type=submit]').click();
+  };
+  const cadastrarEva = async () => {
+    await preencherEva();
     const cred = dialogo(ana).locator('textarea');
     await cred.waitFor();
     const senha = /Senha provisória: (\S+)/.exec(await cred.inputValue())[1];
@@ -232,21 +237,82 @@ async function editarCampo(page, rotulo, texto) {
   await linhaEva.waitFor();
   afirmar((await linhaEva.textContent()).includes('Servidor de setor') && (await linhaEva.textContent()).includes('não se aplica (só Fluxos)'), 'servidor de setor cadastrado, sem UG vinculada');
   await foto(ana, '04-usuarios');
+  // senha perdida, sem e-mail: o contador só exclui a conta de login no console do Firebase; o site refaz o resto
+  const uidDe = async (email) => (await rest('GET', '/usuarios')).documents.filter((x) => x.fields.email.stringValue === email && !x.fields.excluidoEm).map((x) => x.name.split('/').pop())[0];
+  const excluirConta = (uid) => fetch(`http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/projects/${PROJETO}/accounts:delete`, {
+    method: 'POST', headers: { Authorization: 'Bearer owner', 'Content-Type': 'application/json' }, body: JSON.stringify({ localId: uid }),
+  });
+  const lerCredenciais = async (titulo) => {
+    await dialogo(ana).locator('h2', { hasText: titulo }).waitFor();
+    const texto = await dialogo(ana).locator('textarea').inputValue();
+    await dialogo(ana).locator('button', { hasText: 'Fechar' }).click();
+    return texto;
+  };
+  const EVA = 'eva.liquidacao@exemplo.gov.br';
   {
-    // senha perdida e e-mail que não chega: conta e perfil apagados no console do Firebase, e novo cadastro com o mesmo e-mail
-    const uid = (await rest('GET', '/usuarios')).documents.find((x) => x.fields.email.stringValue === 'eva.liquidacao@exemplo.gov.br').name.split('/').pop();
-    await fetch(`http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/projects/${PROJETO}/accounts:delete`, {
-      method: 'POST', headers: { Authorization: 'Bearer owner', 'Content-Type': 'application/json' }, body: JSON.stringify({ localId: uid }),
-    });
+    const antigo = await uidDe(EVA);
+    await fetch(`${FS_REST}/setores/liquidacao`, { method: 'PATCH', headers: { Authorization: 'Bearer owner', 'Content-Type': 'application/json' }, body: JSON.stringify({ fields: {
+      nome: { stringValue: 'Liquidação' }, abrev: { stringValue: 'LIQ' }, ativo: { booleanValue: true }, superior: { stringValue: '' },
+      membros: { arrayValue: { values: [{ mapValue: { fields: { uid: { stringValue: antigo }, nome: { stringValue: 'Eva Liquidante' }, cargo: { stringValue: 'Assistente administrativo' } } } }] } },
+      membrosUids: { arrayValue: { values: [{ stringValue: antigo }] } },
+    } }) });
+    await linhaEva.locator('button', { hasText: 'Redefinir senha' }).click();
+    const d = dialogo(ana);
+    afirmar((await d.locator('a', { hasText: 'Abrir as contas do Firebase' }).getAttribute('href')) === `https://console.firebase.google.com/project/${PROJETO}/authentication/users`, '“Redefinir senha” mostra os dois passos e abre a lista de contas do Firebase');
+    await d.locator('button[type=submit]').click();
+    await d.locator('.dlg-erro', { hasText: 'ainda existe no Firebase' }).waitFor();
+    await foto(ana, '04a-nova-senha');
+    ok('sem excluir a conta de login, o site diz o que falta e mantém o diálogo aberto');
+    await excluirConta(antigo);
+    await d.locator('button[type=submit]').click();
+    const texto = await lerCredenciais('Nova senha criada');
+    afirmar(new RegExp(`^Acesso ao Relatório de Gestão – Anexo II\\nEndereço: ${BASE}\\nE-mail: ${EVA}\\nSenha provisória: \\S+\\nNo primeiro acesso, o sistema pedirá a troca da senha\\.$`).test(texto), 'depois de excluída, sai o texto de acesso com a nova senha provisória');
+    await linhaEva.waitFor();
+    const novo = await uidDe(EVA);
+    const setor = await rest('GET', '/setores/liquidacao');
+    afirmar(novo !== antigo && (await linhaEva.count()) === 1 && valor(setor.fields.membrosUids)[0] === novo && valor(setor.fields.membros)[0].cargo === 'Assistente administrativo', 'a pessoa aparece uma vez na lista, e o setor passou para o acesso novo com o cargo');
+    const eva = await novaPagina(browser, 'eva');
+    await entrar(eva, EVA, /Senha provisória: (\S+)/.exec(texto)[1]);
+    await eva.locator('input[name=nova]').waitFor();
+    ok('ela entra com a nova senha provisória, que o sistema manda trocar');
+    await eva.context().close();
+  }
+  {
+    // o perfil foi apagado no Firestore, mas a conta de login ficou: o cadastro explica o que falta
+    const uid = await uidDe(EVA);
     await fetch(`${FS_REST}/usuarios/${uid}`, { method: 'DELETE', headers: { Authorization: 'Bearer owner' } });
     await linhaEva.waitFor({ state: 'detached' });
-    const senha = await cadastrarEva();
+    await ana.click('text=+ Novo usuário');
+    const d = dialogo(ana);
+    await d.locator('input[name=nome]').fill('Eva Liquidante');
+    await d.locator('input[name=email]').fill(EVA);
+    await d.locator('select[name=perfil]').selectOption('servidor');
+    await d.locator('button[type=submit]').click();
+    await d.locator('.dlg-erro', { hasText: 'ainda tem uma conta de login no Firebase' }).waitFor();
+    await foto(ana, '04b-conta-existente');
+    await excluirConta(uid);
+    await d.locator('button[type=submit]').click();
+    await lerCredenciais('Usuário cadastrado');
     await linhaEva.waitFor();
-    const eva = await novaPagina(browser, 'eva');
-    await entrar(eva, 'eva.liquidacao@exemplo.gov.br', senha);
-    await eva.locator('input[name=nova]').waitFor();
-    ok('quem perdeu a senha é cadastrado de novo com o mesmo e-mail e entra com a nova senha provisória');
-    await eva.context().close();
+    ok('perfil apagado e login esquecido: o cadastro diz o que excluir e, feito isso, conclui sem preencher de novo');
+  }
+  {
+    // o contrário: login excluído e cadastro ainda na lista; “+ Novo usuário” põe o novo no lugar do antigo
+    const antigo = await uidDe(EVA);
+    await excluirConta(antigo);
+    await cadastrarEva();
+    await linhaEva.waitFor();
+    afirmar((await uidDe(EVA)) !== antigo && (await linhaEva.count()) === 1, 'login excluído e cadastro ainda na lista: o novo cadastro toma o lugar do antigo');
+    await linhaEva.locator('button', { hasText: 'Excluir' }).click();
+    await foto(ana, '04c-excluir-usuario');
+    await dialogo(ana).locator('button', { hasText: 'Excluir usuário' }).click();
+    await ana.locator('dialog[open]').waitFor({ state: 'detached' }); // a janela só fecha depois de o servidor confirmar
+    await linhaEva.waitFor({ state: 'detached' });
+    ok('o contador exclui um usuário pela lista');
+    afirmar(!(await uidDe(EVA)), 'o usuário excluído fica bloqueado no servidor');
+    await preencherEva();
+    await dialogo(ana).locator('.dlg-erro', { hasText: 'ainda tem uma conta de login' }).waitFor();
+    await dialogo(ana).locator('button', { hasText: 'Cancelar' }).click();
   }
 
   // UGs
@@ -292,6 +358,28 @@ async function editarCampo(page, rotulo, texto) {
   const c0 = await conteudo(idFMS);
   afirmar(c0.declaracao.nome === 'Carla Souza' && c0.config.municipio === 'Cidade Exemplo' && c0.config.orgaoSuperior === 'Prefeitura Municipal de Cidade Exemplo',
     'relatório novo já vem com ordenador, município e órgão superior cadastrados');
+  // nova senha para quem já é gerente de uma UG com relatório: o vínculo e o acesso ao relatório acompanham
+  await ana.click('.topnav a:has-text("Usuários")');
+  {
+    const linha = ana.locator('tr', { hasText: DIEGO.email });
+    const antigo = await uidDe(DIEGO.email);
+    const T = (v) => ({ stringValue: v }), L = (...v) => ({ arrayValue: { values: v } }), M = (f) => ({ mapValue: { fields: f } });
+    await rest('PATCH', `/carimbosPessoais/${antigo}`, { fields: { versao: { integerValue: 1 }, linhas: L(M({ t: T('Diego Gerente'), negrito: { booleanValue: true }, tam: T('normal') })), cor: T('#1a3c8c') } });
+    await rest('PATCH', '/assuntos/rotina', { fields: { nome: T('Rotina'), layout: T('geral'), ativo: { booleanValue: true }, campos: L(), roteiro: L(M({ destino: M({ tipo: T('usuario'), id: T(antigo), nome: T(DIEGO.nome) }) })) } });
+    await rest('PATCH', '/fluxos/2026-7', { fields: { numero: { integerValue: 7 }, ano: { integerValue: 2026 }, status: T('tramitando'), titulo: T('Processo de teste'), comUids: L(T(antigo)), acesso: L(T(antigo)) } });
+    await excluirConta(antigo);
+    await linha.locator('button', { hasText: 'Redefinir senha' }).click();
+    await dialogo(ana).locator('.notice', { hasText: 'há 1 processo que está só com Diego Gerente' }).waitFor();
+    afirmar((await dialogo(ana).locator('.notice').first().textContent()).includes('7/2026'), 'a janela avisa o processo que está só com a pessoa e não passa para o acesso novo');
+    await dialogo(ana).locator('button[type=submit]').click();
+    await lerCredenciais('Nova senha criada');
+    afirmar((await linha.textContent()).includes('FME'), 'gerente com nova senha continua vinculado à UG');
+    const novo = await uidDe(DIEGO.email);
+    const carimbo = await rest('GET', `/carimbosPessoais/${novo}`), assunto = await rest('GET', '/assuntos/rotina');
+    afirmar(valor(carimbo.fields.linhas)[0].t === 'Diego Gerente' && valor(assunto.fields.roteiro)[0].destino.id === novo, 'o carimbo de assinatura e a etapa de roteiro passam para o acesso novo');
+    for (const c of ['/fluxos/2026-7', '/assuntos/rotina']) await fetch(FS_REST + c, { method: 'DELETE', headers: { Authorization: 'Bearer owner' } });
+    afirmar((await relatorios()).find((r) => r.ugSigla === 'FME').gerentes.join() === await uidDe(DIEGO.email), 'e o relatório da UG passa para o acesso novo');
+  }
   await sair(ana);
 
   console.log('Gerente: primeiro acesso, isolamento e preenchimento');

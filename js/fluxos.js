@@ -1535,6 +1535,42 @@
     return { id: ref.id, ajustados };
   }
 
+  /**
+   * Leva para o acesso novo (novo: { uid, nome }) os setores, o carimbo de assinatura e as etapas de roteiro do acesso antigo; sem novo, a pessoa
+   * só sai dos setores. A caixa do setor acompanha (sincronizarSetor).
+   */
+  async function trocarPessoa(antigo, novo) {
+    const { db, docDados, erro } = I();
+    let setores;
+    try { setores = (await db.collection('setores').where('membrosUids', 'array-contains', antigo).get({ source: 'server' })).docs.map(docDados); } catch (e) { throw erro(e); }
+    for (const s of setores) {
+      const membros = (s.membros || []).filter((m) => !novo || m.uid !== novo.uid)
+        .map((m) => (m.uid !== antigo ? m : novo ? { uid: novo.uid, nome: novo.nome, cargo: m.cargo } : null)).filter(Boolean);
+      await salvarSetor(Object.assign({}, s, { membros }), s);
+    }
+    if (!novo) return;
+    const carimbo = await lerCarimboPessoal(antigo);
+    if (carimbo) await salvarCarimboPessoal(novo.uid, carimbo, novo.nome);
+    // roteiros de assuntos com destino fixo nesta pessoa
+    try {
+      const doAntigo = (p) => p.destino && p.destino.tipo === 'usuario' && p.destino.id === antigo;
+      for (const d of (await db.collection('assuntos').get({ source: 'server' })).docs) {
+        const roteiro = d.data().roteiro || [];
+        if (roteiro.some(doAntigo)) await d.ref.update({ roteiro: roteiro.map((p) => (doAntigo(p) ? Object.assign({}, p, { destino: Object.assign({}, p.destino, { id: novo.uid, nome: novo.nome }) }) : p)) });
+      }
+    } catch (e) { throw erro(e); }
+  }
+
+  /** Processos que só a própria pessoa move (na caixa pessoal, à espera da assinatura dela ou em rascunho): não mudam de acesso. */
+  async function processosPessoais(uid) {
+    const { db, docDados, erro } = I();
+    try {
+      return (await db.collection('fluxos').where('acesso', 'array-contains', uid).get({ source: 'server' })).docs.map(docDados)
+        .filter((f) => (f.status === 'rascunho' ? f.criadoPor === uid
+          : f.status === 'tramitando' && ((f.comUids || []).includes(uid) || (f.assinar || []).includes(uid))));
+    } catch (e) { throw erro(e); }
+  }
+
   async function salvarAssunto(a) {
     const { db, usuario, ST, erro, novoLog, logDoc } = I();
     const nome = String(a.nome || '').trim();
@@ -1627,7 +1663,7 @@
     assinarCarimboPessoal, lerCarimboPessoal, assinarCarimbosPessoais, salvarCarimboPessoal, salvarCarimboOrdenador, carimboDoOrdenador,
     marcarVisto, marcarLido, marcarLidos, favoritar, arquivarParaMim, arquivarNoSetor,
     anexar, limiteAnexo, removerAnexo, lerAnexo, cadeiaIcp, anexarVersaoIcp, verificarSelos,
-    salvarSetor, sincronizarSetor, salvarAssunto, instalarAssuntoReinf, instalarAssuntoGeral, instalarAssuntoComunicacoes, garantirAssuntoGeral,
+    salvarSetor, sincronizarSetor, trocarPessoa, processosPessoais, salvarAssunto, instalarAssuntoReinf, instalarAssuntoGeral, instalarAssuntoComunicacoes, garantirAssuntoGeral,
     instalarAssuntoBalancete, lerFluxo, lerTramites, lerArquivos,
   };
 })(window.RG = window.RG || {});

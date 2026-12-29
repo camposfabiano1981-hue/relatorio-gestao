@@ -301,6 +301,9 @@ mark.pend { background: #fff59d; color: inherit; padding: 0 2px; }
 .dlg-erro[hidden] { display: none; }
 .dlg-erro.com-aviso { background: none; border: 0; padding: 0; color: inherit; }
 .dlg-erro.com-aviso .notice { margin: 0; }
+.acoes-conta { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0 10px; }
+.passos-senha { counter-reset: passo; }
+.passos-senha .passo p { margin: 4px 0 8px; }
 
 /* ---------- Modo online: barra superior ---------- */
 .topnav { display: flex; gap: 2px; flex-wrap: wrap; margin-left: 12px; }

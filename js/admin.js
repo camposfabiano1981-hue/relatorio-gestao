@@ -196,13 +196,43 @@
 
   // ---------- Usuários ----------
 
-  async function mostrarCredenciais(nome, email, senha) {
+  const botaoCopiar = (rotulo, texto, aviso) => h('button', {
+    type: 'button', class: 'btn small',
+    onclick: async () => { try { await navigator.clipboard.writeText(texto); RG.toast(aviso); } catch (e) { RG.toast('Não foi possível copiar. Selecione o texto e use Ctrl+C.', 'erro'); } },
+  }, rotulo);
+
+  /** Como excluir a conta de login no console do Firebase, a única parte que o site não faz. */
+  const passoConta = (email) => [
+    h('p', {}, 'Abra a lista de contas do Firebase (Authentication › Usuários), localize o e-mail ', h('strong', {}, email),
+      ', clique nos três pontos no fim da linha e em ', h('strong', {}, 'Excluir conta'), '. Não é preciso mexer no Firestore.'),
+    h('div', { class: 'acoes-conta' },
+      h('a', { class: 'btn small', href: N.enderecoContas(), target: '_blank', rel: 'noopener' }, 'Abrir as contas do Firebase ↗'),
+      botaoCopiar('Copiar o e-mail', email, 'E-mail copiado.')),
+  ];
+
+  /** Aviso, dentro do diálogo, de que o e-mail ainda tem conta de login. */
+  const avisoConta = (email, texto, botao) => h('div', { class: 'notice warn' },
+    h('p', {}, h('strong', {}, texto)), passoConta(email), h('p', {}, `Depois volte aqui e clique de novo em “${botao}”: o que você preencheu continua na tela.`));
+
+  /** Leva os vínculos do acesso antigo para o novo. Devolve o aviso do que não deu certo (o acesso novo já existe). */
+  async function passarVinculos(antigo, novo, est, marcadas) {
+    try {
+      await N.passarUGs(antigo, novo, est.ugs, marcadas);
+      await RG.fluxos.trocarPessoa(antigo, novo);
+      return null;
+    } catch (e) {
+      return `O acesso foi criado, mas nem todos os vínculos passaram para ele (${e.message}). Confira a pessoa em UGs e em Setores.`;
+    }
+  }
+
+  async function mostrarCredenciais(nome, email, senha, o) {
+    o = o || {};
     const endereco = location.origin + location.pathname;
     const texto = `Acesso ao Relatório de Gestão – Anexo II\nEndereço: ${endereco}\nE-mail: ${email}\nSenha provisória: ${senha}\nNo primeiro acesso, o sistema pedirá a troca da senha.`;
     const caixa = h('textarea', { rows: 6, readonly: true, value: texto });
     await UI.dialogo({
-      titulo: 'Usuário cadastrado',
-      corpo: [h('p', {}, `Envie a ${nome} os dados de acesso abaixo (por e-mail institucional ou mensagem). A senha provisória não fica gravada no sistema.`),
+      titulo: o.titulo || 'Usuário cadastrado',
+      corpo: [o.aviso ? h('div', { class: 'notice warn' }, o.aviso) : null, h('p', {}, `Envie a ${nome} os dados de acesso abaixo (por e-mail institucional ou mensagem). A senha provisória não fica gravada no sistema.`),
         caixa,
         h('button', {
           type: 'button', class: 'btn small',
@@ -277,10 +307,21 @@
         const nomeV = d.nome.trim();
         try {
           if (novo) {
-            if (est.usuarios.some((x) => x.email === d.email.trim().toLowerCase())) return 'Já existe usuário com este e-mail.';
-            const uid = await N.criarUsuario({ nome: nomeV, email: d.email, senha: d.senha, perfil: perfil.value, cargo: d.cargo.trim(), telefone: d.telefone.trim(), trocarSenha: trocar.checked });
-            if (ids.length) await N.vincularGerente(uid, nomeV, ids, est.ugs);
-            u = { uid, nome: nomeV, email: d.email.trim().toLowerCase(), senha: d.senha };
+            const emailV = d.email.trim().toLowerCase();
+            // cadastro cuja conta de login já foi excluída no console: o novo toma o lugar dele, com as UGs e os setores
+            const anterior = est.usuarios.find((x) => x.email === emailV);
+            if (anterior && anterior.uid === eu.uid) return 'Este é o seu próprio e-mail.';
+            let uid;
+            try {
+              uid = await N.criarUsuario({ nome: nomeV, email: emailV, senha: d.senha, perfil: perfil.value, cargo: d.cargo.trim(), telefone: d.telefone.trim(), trocarSenha: trocar.checked }, anterior);
+            } catch (e) {
+              if (e.code !== 'conta-existente') throw e;
+              return avisoConta(emailV, anterior ? `${anterior.nome} já está na lista de usuários com este e-mail. Para dar uma nova senha, falta excluir a conta de login:`
+                : 'Este e-mail ainda tem uma conta de login no Firebase, de um cadastro anterior. Falta excluí-la:', 'Cadastrar usuário');
+            }
+            u = { uid, nome: nomeV, email: emailV, senha: d.senha };
+            if (anterior) u.aviso = await passarVinculos(anterior.uid, { uid, nome: nomeV, perfil: perfil.value }, est, ids);
+            else if (ids.length) await N.vincularGerente(uid, nomeV, ids, est.ugs);
           } else {
             const campos = { nome: nomeV, cargo: d.cargo.trim(), telefone: d.telefone.trim() };
             if (!proprio) { campos.perfil = perfil.value; campos.ativo = ativo.checked; }
@@ -295,7 +336,7 @@
       },
     });
     if (!r) return;
-    if (novo) await mostrarCredenciais(u.nome, u.email, u.senha);
+    if (novo) await mostrarCredenciais(u.nome, u.email, u.senha, { aviso: u.aviso });
     else RG.toast('Usuário atualizado.');
   }
 
@@ -317,9 +358,76 @@
       try { await N.atualizarUsuario(u.uid, { ativo: !u.ativo }, u); } catch (e) { RG.toast(e.message, 'erro'); }
     }
 
+    /** Processos que ficam presos ao acesso antigo: aviso preenchido depois de o diálogo abrir. */
+    function avisoProcessos(u) {
+      const el = h('div', { class: 'notice warn', hidden: true });
+      RG.fluxos.processosPessoais(u.uid).then((l) => {
+        if (!l.length) return;
+        const nomes = l.slice(0, 5).map((f) => RG.fluxos.identificacao(f)).join(', ') + (l.length > 5 ? ` e mais ${l.length - 5}` : '');
+        el.textContent = `Atenção: ${l.length === 1 ? 'há 1 processo que está' : `há ${l.length} processos que estão`} só com ${u.nome} (caixa pessoal, rascunho ou assinatura pendente) e não ${l.length === 1 ? 'passa' : 'passam'} para outro acesso: ${nomes}. Se ainda não foi aberto, quem enviou pode cancelar o envio e mandar de novo.`;
+        el.hidden = false;
+      }).catch(() => {});
+      return el;
+    }
+
+    /** Nova senha provisória, sem e-mail: o contador exclui a conta de login no console, e o site refaz o acesso. */
     async function redefinir(u) {
+      const senha = h('input', { name: 'senha', required: true, minlength: RG.acesso.SENHA_MIN, value: UI.senhaAleatoria() });
+      let feito = null;
+      const r = await UI.dialogo({
+        titulo: `Nova senha provisória – ${u.nome}`,
+        largo: true,
+        corpo: [
+          h('p', {}, 'O Firebase não deixa trocar a senha de outra pessoa pelo site. Por isso são dois passos:'),
+          avisoProcessos(u),
+          h('div', { class: 'passos-senha' },
+            h('div', { class: 'passo' }, h('strong', {}, 'Exclua a conta de login'), passoConta(u.email)),
+            h('div', { class: 'passo' }, h('strong', {}, 'Volte aqui e crie a nova senha'),
+              h('p', {}, 'O cadastro, as UGs, os setores e o carimbo passam para o acesso novo, com o mesmo e-mail.'),
+              campo('Senha provisória', h('span', { class: 'com-botao' }, senha, h('button', { type: 'button', class: 'btn small', onclick: () => { senha.value = UI.senhaAleatoria(); } }, 'Gerar')),
+                { ajuda: `Mínimo de ${RG.acesso.SENHA_MIN} caracteres. Será mostrada para você repassar, e a pessoa a troca no primeiro acesso.` }))),
+          h('p', { class: 'help' }, 'Se os e-mails do Firebase chegam a essa pessoa, você também pode ',
+            h('button', { type: 'button', class: 'link', onclick: (e) => { e.target.closest('dialog').close(); enviarLink(u); } }, 'enviar um link'), ' para ela criar a senha.'),
+        ],
+        botoes: [{ rotulo: 'Cancelar', valor: null }, { rotulo: 'Criar a nova senha', valor: true, primario: true, enviar: true }],
+        validar: async (d) => {
+          let uid;
+          try { uid = await N.novaSenhaProvisoria(u, d.senha); } catch (e) {
+            if (e.code !== 'conta-existente') return e.message;
+            return h('div', { class: 'notice warn' }, h('strong', {}, `A conta de login de ${u.email} ainda existe no Firebase.`), ' Faça o passo 1 e clique de novo em “Criar a nova senha”.');
+          }
+          feito = { senha: d.senha, aviso: uid === u.uid ? null : await passarVinculos(u.uid, { uid, nome: u.nome, perfil: u.perfil }, est) };
+          return null;
+        },
+      });
+      if (r && feito) await mostrarCredenciais(u.nome, u.email, feito.senha, { titulo: 'Nova senha criada', aviso: feito.aviso });
+    }
+
+    async function enviarLink(u) {
       if (!(await UI.confirmar(`Enviar para ${u.email} um e-mail com o link para ${u.nome} criar uma nova senha?`, { ok: 'Enviar e-mail' }))) return;
       try { await N.enviarRedefinicao(u); RG.toast(`E-mail de redefinição enviado para ${u.email}.`); } catch (e) { RG.toast(e.message, 'erro'); }
+    }
+
+    async function excluir(u) {
+      const r = await UI.dialogo({
+        titulo: `Excluir ${u.nome}`,
+        corpo: [
+          h('p', {}, 'O acesso é bloqueado, e a pessoa sai desta lista, das UGs e dos setores. Os relatórios, os processos e as assinaturas que ela já fez continuam guardados.'),
+          est.ugs.some((x) => x.contadorUid === u.uid) ? h('div', { class: 'notice warn' }, `${u.nome} responde pela contabilidade de UGs, que ficarão sem contador responsável. Escolha outra pessoa na página UGs.`) : null,
+          avisoProcessos(u),
+          h('p', { class: 'help' }, `Para cadastrar de novo o e-mail ${u.email}, será preciso excluir também a conta de login no Firebase; o cadastro mostra como.`),
+        ],
+        botoes: [{ rotulo: 'Cancelar', valor: null }, { rotulo: 'Excluir usuário', valor: true, perigo: true, enviar: true }],
+        validar: async () => {
+          try {
+            await N.passarUGs(u.uid, null, est.ugs);
+            await RG.fluxos.trocarPessoa(u.uid, null);
+            await N.excluirUsuario(u);
+          } catch (e) { return e.message; }
+          return null;
+        },
+      });
+      if (r) RG.toast(`${u.nome} foi excluído(a) da lista de usuários.`);
     }
 
     function desenhar() {
@@ -342,8 +450,10 @@
             h('td', {}, u.ultimoAcesso ? UI.dataHora(u.ultimoAcesso) : h('span', { class: 'help' }, 'nunca')),
             h('td', { class: 'acoes' },
               h('button', { type: 'button', class: 'btn small', onclick: () => dialogoUsuario(est, u) }, 'Editar'),
-              h('button', { type: 'button', class: 'btn small', onclick: () => redefinir(u) }, 'Redefinir senha'),
-              u.uid === eu.uid ? null : h('button', { type: 'button', class: 'btn small' + (u.ativo ? ' danger' : ''), onclick: () => alternarAtivo(u) }, u.ativo ? 'Desativar' : 'Reativar')));
+              u.uid === eu.uid ? h('button', { type: 'button', class: 'btn small', onclick: () => RG.acesso.dialogoSenha() }, 'Alterar senha') : [
+                h('button', { type: 'button', class: 'btn small', onclick: () => redefinir(u) }, 'Redefinir senha'),
+                h('button', { type: 'button', class: 'btn small', onclick: () => alternarAtivo(u) }, u.ativo ? 'Desativar' : 'Reativar'),
+                h('button', { type: 'button', class: 'btn small danger', onclick: () => excluir(u) }, 'Excluir')]));
         })))));
     }
 
