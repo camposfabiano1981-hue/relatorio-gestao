@@ -423,9 +423,6 @@
     if (!(m && sessao && sessao.id === m[1] && u)) fecharSessao();
     if (limparPagina) { limparPagina(); limparPagina = null; }
     document.querySelectorAll('dialog[open]').forEach((d) => d.close());
-    // link recebido por e-mail para criar a senha, quando o Firebase aponta os links para o site
-    const link = RG.acesso.linkDoEmail();
-    if (link) { window.scrollTo(0, 0); RG.acesso.renderNovaSenha($app, link, () => route()); return; }
     // conferência pública de assinaturas e carimbos (QR code): não exige login
     const conf = /^#\/(?:c|conferir)(?:\/([^/?]*))?\/?(?:\?.*)?$/.exec(location.hash);
     if (conf) { window.scrollTo(0, 0); RG.conferencia.render($app, decodeURIComponent(conf[1] || '')); return; }

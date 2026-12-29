@@ -297,15 +297,6 @@ mark.pend { background: #fff59d; color: inherit; padding: 0 2px; }
 .check { display: flex; align-items: flex-start; gap: 8px; font-size: 14px; margin: 4px 0 8px; cursor: pointer; }
 .check input { margin-top: 3px; flex: none; }
 .check small { color: var(--muted); }
-/* Troca de senha: link por e-mail ou senha atual */
-.dicas-link { margin: 8px 0 12px; padding-left: 20px; }
-.dicas-link li { margin: 0 0 6px; }
-.opcao-senha { padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; }
-.opcao-senha:has(input:checked) { border-color: var(--navy-2); }
-.opcao-senha strong, .opcao-senha .help { display: block; }
-.bloco-senha { margin-top: 8px; }
-.plano-b { margin-top: 14px; }
-.plano-b summary { cursor: pointer; color: var(--navy-2); }
 .dlg-erro { background: var(--err-bg); color: var(--err); border: 1px solid #f5c2bd; border-radius: 6px; padding: 8px 10px; font-size: 13.5px; margin: 6px 0; }
 .dlg-erro[hidden] { display: none; }
 .dlg-erro.com-aviso { background: none; border: 0; padding: 0; color: inherit; }
